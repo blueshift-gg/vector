@@ -31,9 +31,9 @@ pub enum VectorError {
     /// signs and closes from the next, so it is never created again at a
     /// nonce it held.
     FreshNonce,
-    /// `Close`: the vector account was created in this slot. It closes from
-    /// the next, so an account closed and created again never starts from a
-    /// nonce it held before.
+    /// `Close`, or `Withdraw` of every lamport: the vector account was created
+    /// in this slot. It can only be removed in a later slot, so it is never
+    /// created again at a nonce it held.
     FreshVector,
     /// `Advance`: the transaction's `valid_until` slot has passed.
     Expired,
