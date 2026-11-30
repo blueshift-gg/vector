@@ -41,7 +41,7 @@ export enum VectorError {
   KeyRotates = 6,
   /** `advance`, `close`: the nonce account was created in this slot. */
   FreshNonce = 7,
-  /** `close`: the vector account was created in this slot. */
+  /** `close`, or `withdraw` of every lamport: the vector account was created in this slot. */
   FreshVector = 8,
   /** `advance`: the transaction's `validUntil` slot has passed. */
   Expired = 9,
@@ -102,7 +102,7 @@ export function vectorAccountLen(scheme: Scheme): number {
 export interface VectorAccount {
   nonce: Uint8Array; // 32 bytes
   seed: Uint8Array; // 32 bytes
-  /** The slot the account was created in. It cannot close in that slot. */
+  /** The slot the account was created in. It cannot close or be emptied in that slot. */
   created: bigint;
   scheme: number; // 1 byte
   bump: number; // 1 byte

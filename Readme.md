@@ -211,7 +211,7 @@ A bad signature is `MissingRequiredSignature`, and every other standard `Program
 | `5` | `ForeignNonce` | `Advance`, `Close`: the nonce account belongs to another vector |
 | `6` | `KeyRotates` | `InitializeNonce`, `Close`, or `Withdraw` of every lamport: the vector is Winternitz or XMSS |
 | `7` | `FreshNonce` | `Advance`, `Close`: the nonce account was created in this slot |
-| `8` | `FreshVector` | `Close`: the vector account was created in this slot |
+| `8` | `FreshVector` | `Close`, or `Withdraw` of every lamport: the vector account was created in this slot |
 | `9` | `Expired` | `Advance`: the slot is past the transaction's `valid_until` |
 
 ## Security Model
@@ -330,10 +330,10 @@ funds only the shortfall.
 
 For Ed25519, the pubkey must be a valid curve point. For EIP-191, the 20-byte address must be non-zero. For Secp256k1, the compressed pubkey must start with `0x02` or `0x03` and its x coordinate must lift to a point on the curve (a key that does not could never sign, and would hold the account for good). For Falcon-512, the wire pubkey is validated and expanded into the 1024-byte prepared form at init time. For ML-DSA-44, the public key is stored verbatim and expanded across the three `initialize` calls.
 
-The initial nonce is derived entirely onchain using the `sol_get_sysvar` syscall to read the most recent slot hash and height from the `SlotHashes` sysvar: `sha256(seed || latest_slot_entry)`. If an account is closed and the same identity is later re-initialized, the nonce differs, as the slot hash changes in every slot. The header records the slot the account was created in, and `Close` refuses the account in that slot (`FreshVector`), so an account is never closed and created again within one slot, and never starts from a nonce it held before.
+The initial nonce is derived entirely onchain using the `sol_get_sysvar` syscall to read the most recent slot hash and height from the `SlotHashes` sysvar: `sha256(seed || latest_slot_entry)`. If an account is closed and the same identity is later re-initialized, the nonce differs, as the slot hash changes in every slot. The header records the slot the account was created in. `Close` or a `Withdraw` that empties it refuses the account in that slot (`FreshVector`), so an account is never closed and created again within one slot, and never starts from a nonce it held before.
 
 ## Closing and Partial Withdraw
-`Close` empties the PDA's lamports into a `close_to` account; the runtime removes an account with no lamports at the end of the transaction. `Withdraw` moves a fixed amount of lamports out; the runtime refuses to leave the account below rent-exemption unless it leaves it empty. A Winternitz or XMSS account never closes: `Close` and a `Withdraw` that would empty it fail with `KeyRotates` (see [Key rotation](#key-rotation)).
+`Close` empties the PDA's lamports into a `close_to` account; the runtime removes an account with no lamports at the end of the transaction. `Withdraw` moves a fixed amount of lamports out; the runtime refuses to leave the account below rent-exemption unless it leaves it empty. A vector is not emptied in the slot it was created in: both `Close` and a `Withdraw` that would empty it fail with `FreshVector`, so a re-created account never starts from a nonce it held before. A Winternitz or XMSS account never closes: after its creation slot, `Close` and a `Withdraw` that would empty it fail with `KeyRotates` (see [Key rotation](#key-rotation)).
 
 Both instructions take only `[vector_pda, receiver]` as accounts and gate on `vector.is_signer()`. They are not directly callable: the user authorises them by embedding the close/withdraw sub-instruction in a `Passthrough` instruction and signing an `Advance` whose digest commits to it. Advance verifies the offchain signature and advances the nonce; the sibling Passthrough then re-enters this program with the PDA promoted to signer — that re-entry is what trips the gate.
 

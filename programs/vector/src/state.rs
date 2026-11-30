@@ -33,9 +33,9 @@ pub const VECTOR_SEED: &[u8] = b"vector";
 /// _pad:    u8        // offset 75
 /// ```
 ///
-/// `Close` refuses the account in its creation slot, so an account closed
-/// and created again starts from a slot hash it never had: its first nonce
-/// is never one it held before.
+/// `Close` or a `Withdraw` that empties it refuses the account in its creation
+/// slot, so an account closed and created again starts from a slot hash it
+/// never had: its first nonce is never one it held before.
 ///
 /// The system PDA, `[vector address, system_bump]`, belongs to the System
 /// program: `Passthrough` can sign as it, for what only a system account can

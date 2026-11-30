@@ -1,13 +1,20 @@
-use pinocchio::{error::ProgramError, AccountView, ProgramResult};
+use pinocchio::{
+    error::ProgramError,
+    sysvars::{clock::Clock, Sysvar},
+    AccountView, ProgramResult,
+};
 
 use crate::{error::VectorError, state::VectorAccount};
 
 /// # Withdraw
 ///
-/// Send lamports from the account to the receiver. The runtime refuses to
-/// leave it with less than rent-exemption but more than nothing, and a
-/// Winternitz or XMSS account refuses nothing: it would close, which `Close`
-/// refuses it.
+/// Send lamports from the account to the receiver. A withdrawal leaves it
+/// rent-exempt or empty, and the runtime removes it when empty.
+///
+/// Emptying is refused in the creation slot: the first nonce is derived from
+/// the slot's hash, so a re-created account repeats a nonce. It is refused
+/// for a Winternitz or XMSS account in any slot: the address is its first
+/// key's, so a re-created account starts over at a key that has signed.
 ///
 /// It only runs inside a `Passthrough`, which is what makes the account a
 /// signer. The owner's signature on the `Advance` covers it.
@@ -73,8 +80,14 @@ impl<'a> Withdraw<'a> {
             .lamports()
             .checked_sub(self.lamports)
             .ok_or(ProgramError::InsufficientFunds)?;
-        if self.rotates && remaining == 0 {
-            return Err(VectorError::KeyRotates.into());
+        if remaining == 0 {
+            let (_, header) = VectorAccount::load(self.vector)?;
+            if header.created() >= Clock::get()?.slot {
+                return Err(VectorError::FreshVector.into());
+            }
+            if self.rotates {
+                return Err(VectorError::KeyRotates.into());
+            }
         }
         let received = self
             .receiver

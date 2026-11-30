@@ -1,7 +1,7 @@
 //! What the 2.0 review closed: a signature is only ever over `"vector:" ||
 //! digest`; a nonce account is not a vector account; a vector does not close
-//! in its creation slot; a transaction expires at its `valid_until`; EIP-191
-//! takes a wallet's `v`; and a secp256k1 key must be a point.
+//! or empty in its creation slot; a transaction expires at its `valid_until`;
+//! EIP-191 takes a wallet's `v`; and a secp256k1 key must be a point.
 
 use ed25519_dalek::{Signer, SigningKey};
 use k256::ecdsa::SigningKey as Secp256k1SigningKey;
@@ -13,14 +13,16 @@ use solana_program_error::ProgramError;
 use vector_core::{
     advance_message, create_close_subinstruction, create_initialize_instruction,
     create_initialize_nonce_instruction, create_multi_advance_instruction,
-    create_passthrough_instruction, ed25519_pubkey, find_vector_pda, secp256k1_eip191_eth_address,
-    sign_advance_instruction_secp256k1_eip191, signed, signer_digest, AdvanceSigner, NonceAccount,
-    VectorError, ED25519, EIP191, PROGRAM_ID, SECP256K1,
+    create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
+    find_vector_pda, secp256k1_eip191_eth_address, sign_advance_instruction_secp256k1_eip191,
+    signed, signer_digest, AdvanceSigner, NonceAccount, VectorError, ED25519, EIP191, PROGRAM_ID,
+    SECP256K1,
 };
 
 use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
 
 const RENT: u64 = 1_500_000;
+const FUNDS: u64 = 10_000_000_000;
 
 fn at(slot: u64) -> Mollusk {
     let mut mollusk = mollusk();
@@ -56,7 +58,7 @@ impl World {
         let accounts = vec![
             (
                 vector,
-                build_vector_account(NONCE, &ED25519, &identity, 10_000_000_000, &identity),
+                build_vector_account(NONCE, &ED25519, &identity, FUNDS, &identity),
             ),
             (receiver, Account::new(1_000_000, 0, &Address::default())),
         ];
@@ -77,6 +79,19 @@ impl World {
                 &ED25519,
                 &self.identity,
                 &self.receiver,
+            )],
+        )
+    }
+
+    fn withdraw(&self, lamports: u64) -> Instruction {
+        create_passthrough_instruction(
+            &ED25519,
+            &self.identity,
+            &[create_withdraw_subinstruction(
+                &ED25519,
+                &self.identity,
+                &self.receiver,
+                lamports,
             )],
         )
     }
@@ -192,6 +207,52 @@ fn a_vector_closes_after_the_slot_it_was_created_in() {
 }
 
 #[test]
+fn a_vector_withdraws_in_the_slot_it_was_created_in() {
+    let world = World::new();
+    // A partial withdrawal leaves the account in place.
+    let withdraw = world.withdraw(1_000);
+    let transaction = world.advance(u64::MAX, &[withdraw], |d| world.signs(d));
+    let transaction: Vec<_> = transaction.iter().collect();
+
+    process_transaction(&at(0), &transaction, &world.accounts, &[Check::success()]);
+}
+
+#[test]
+fn a_vector_empties_after_the_slot_it_was_created_in() {
+    let world = World::new();
+    let withdraw = world.withdraw(FUNDS);
+    let transaction = world.advance(u64::MAX, &[withdraw], |d| world.signs(d));
+    let transaction: Vec<_> = transaction.iter().collect();
+
+    // Created in slot 0.
+    process_transaction(
+        &at(1),
+        &transaction,
+        &world.accounts,
+        &[
+            Check::success(),
+            Check::account(&world.vector).lamports(0).build(),
+        ],
+    );
+}
+
+#[test]
+fn a_vector_does_not_empty_in_the_slot_it_was_created_in() {
+    let world = World::new();
+    let withdraw = world.withdraw(FUNDS);
+    let transaction = world.advance(u64::MAX, &[withdraw], |d| world.signs(d));
+    let transaction: Vec<_> = transaction.iter().collect();
+
+    // Created in slot 0.
+    process_transaction(
+        &at(0),
+        &transaction,
+        &world.accounts,
+        &[Check::err(VectorError::FreshVector.into())],
+    );
+}
+
+#[test]
 fn a_signature_is_good_through_its_valid_until_slot() {
     let world = World::new();
     let post = [world.close()];
@@ -225,7 +286,7 @@ fn eip191_takes_a_wallets_v() {
     let key = Secp256k1SigningKey::from_bytes(&[3u8; 32].into()).unwrap();
     let address = secp256k1_eip191_eth_address(&key);
     let (vector, _) = find_vector_pda(&EIP191, &address);
-    let account = build_vector_account(NONCE, &EIP191, &address, 10_000_000_000, &address);
+    let account = build_vector_account(NONCE, &EIP191, &address, FUNDS, &address);
     let receiver = Address::new_unique();
     let post = create_passthrough_instruction(
         &EIP191,
