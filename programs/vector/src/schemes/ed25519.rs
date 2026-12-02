@@ -1,6 +1,7 @@
-use brine_ed25519::{hasher::FastSha512, verify};
+use brine_ed25519::verify_prehashed;
 use pinocchio::error::ProgramError;
 use solana_address::{bytes_are_curve_point, Address};
+use solana_sha512_hasher::hashv;
 
 use crate::scheme::{write, SigningScheme};
 
@@ -29,7 +30,12 @@ unsafe impl SigningScheme for Ed25519 {
         signature: &[u8; 64],
         _next_key: &[u8; 0],
     ) -> Result<(), ProgramError> {
-        verify::<FastSha512>(&self.public_key, signature, &[digest])
+        // The challenge `SHA512(R || A || digest)`, by syscall.
+        let r = signature
+            .first_chunk::<32>()
+            .ok_or(ProgramError::InvalidInstructionData)?;
+        let challenge = hashv(&[r, self.public_key.as_ref(), digest]).to_bytes();
+        verify_prehashed(&self.public_key, signature, &challenge)
             .map_err(|_| ProgramError::MissingRequiredSignature)
     }
 }

@@ -5640,6 +5640,7 @@ dependencies = [
  "solana-nostd-sha256",
  "solana-secp256k1",
  "solana-secp256k1-ecdsa",
+ "solana-sha512-hasher",
  "solana-winternitz",
 ]
 
