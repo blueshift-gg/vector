@@ -30,7 +30,9 @@ solana-pubkey = "4.2.0"
 solana-nostd-sha256 = "0.2.0"
 solana-nostd-keccak = "0.2.0"
 pinocchio-system = "0.6.1"
-brine-ed25519 = { version = "0.7.0", features = ["fast-sha512"] }
+brine-ed25519 = "0.7.0"
+# Hashes in software off chain, where vector-core runs the program to verify.
+solana-sha512-hasher = { version = "1.0.1", features = ["sha2"] }
 solana-falcon512 = "0.1.2"
 solana-ml-dsa = { git = "https://github.com/blueshift-gg/solana-ml-dsa", rev = "e61fac4920bd7ca21464ab4ed04afa2259227e0d" }
 solana-winternitz = { git = "https://github.com/blueshift-gg/solana-winternitz", rev = "d6c381a46929d2f8973619f38b66d79058c39b5a", default-features = false }
