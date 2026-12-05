@@ -34,8 +34,8 @@ k256 = { version = "0.13", features = ["ecdsa"] }
 ed25519-dalek = "=2.1.1"
 solana-falcon512 = { workspace = true }
 solana-mayo2 = { workspace = true }
-# MAYO-2 signer. Not on crates.io yet: a sibling checkout of rust-mayo2.
-mayo2 = { path = "../../rust-mayo2" }
+# MAYO-2 signer.
+mayo2 = "0.0.1"
 solana-ml-dsa = { workspace = true }
 fips204 = "0.4"
 solana-winternitz = { workspace = true, features = ["sign"] }

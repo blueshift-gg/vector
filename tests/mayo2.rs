@@ -166,7 +166,10 @@ fn registration_survives_a_third_party() {
     let mut accounts = vec![
         (owner, Account::new(10_000_000_000, 0, &system_program)),
         (attacker, Account::new(10_000_000_000, 0, &system_program)),
-        (vector, Account::new(1, 0, &system_program)),
+        (
+            vector,
+            Account::new(mollusk.sysvars.rent.minimum_balance(0), 0, &system_program),
+        ),
         (system_program, system_program_account),
     ];
     let send = |transaction: &[Instruction], accounts: &mut Vec<(Address, Account)>| {

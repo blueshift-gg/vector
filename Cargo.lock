@@ -1438,7 +1438,9 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "mayo2"
-version = "0.1.0"
+version = "0.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a73a931458adea70b615e34965c10289fca4537fd6913e5c781b896421d25d7"
 dependencies = [
  "aes",
  "rand_core 0.6.4",
@@ -2692,7 +2694,9 @@ dependencies = [
 
 [[package]]
 name = "solana-mayo2"
-version = "0.1.0"
+version = "0.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec9b71dfdd328a8a35f7c47dbdb99e6aee49d3be1765c613dd3f7cc1a7a648d6"
 dependencies = [
  "solana-define-syscall 5.4.0",
  "solana-program-error",

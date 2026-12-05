@@ -15,7 +15,7 @@
       "name": "@blueshift-gg/vector",
       "version": "2.0.0",
       "dependencies": {
-        "@blueshift-gg/mayo2": "file:../../../ts-mayo2",
+        "@blueshift-gg/mayo2": "^0.0.1",
         "@blueshift-gg/solana-winternitz": "^0.3.0",
         "@blueshift-gg/solana-xmss": "^0.1.0",
         "@noble/curves": "^1.8.0",
@@ -29,6 +29,8 @@
   },
   "packages": {
     "@babel/runtime": ["@babel/runtime@7.29.14", "", {}, "sha512-Y5tqevQaUAZhhj82BpYMNC1ssvLQTVAfwKdm8iy8qwmhvC2/CpcAu8OC+QEtjM7pMk7knx83u1Qj8gzkicyelw=="],
+
+    "@blueshift-gg/mayo2": ["@blueshift-gg/mayo2@0.0.1", "", { "dependencies": { "@noble/ciphers": "~2.2.0", "@noble/hashes": "~2.2.0" } }, "sha512-bzrB4EBrq4RqBHTsvONk5Dto8xwUjNct2oh/LNj+xaZbswGPeNgOAWN5pxXMnNWcg6xYnu835RHS5CSAcS5zew=="],
 
     "@blueshift-gg/solana-winternitz": ["@blueshift-gg/solana-winternitz@0.3.0", "", { "dependencies": { "@noble/hashes": "^2.4.0" } }, "sha512-TPvdPDT6xDVVHy/ekO5dqtjDpTf3dS2wSro7+ZFI/P2L1ZRLw3gZ3kfUC0SA7p8G/7naDXbUoV47uehstiNl1g=="],
 
@@ -430,9 +432,9 @@
 
     "ws": ["ws@7.5.14", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": "^5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-u9Oi2nQ8SZnTUAf6spLLKF5TyqoG3Nbbrd4ai6Sjo4P24bycDewhQqtNMIg4bFpnpH/TD4qk4IuAVhT0HIIqug=="],
 
-    "@blueshift-gg/solana-winternitz/@noble/hashes": ["@noble/hashes@2.4.0", "", {}, "sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA=="],
+    "@blueshift-gg/mayo2/@noble/hashes": ["@noble/hashes@2.2.0", "", {}, "sha512-IYqDGiTXab6FniAgnSdZwgWbomxpy9FtYvLKs7wCUs2a8RkITG+DFGO1DM9cr+E3/RgADRpFjrKVaJ1z6sjtEg=="],
 
-    "@blueshift-gg/vector/@blueshift-gg/mayo2": ["@blueshift-gg/mayo2@file:../ts-mayo2", { "dependencies": { "@noble/ciphers": "~2.2.0", "@noble/hashes": "~2.2.0" }, "devDependencies": { "@types/node": "^22", "typescript": "^6.0.3", "vitest": "^4.0.0" } }],
+    "@blueshift-gg/solana-winternitz/@noble/hashes": ["@noble/hashes@2.4.0", "", {}, "sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA=="],
 
     "@noble/post-quantum/@noble/curves": ["@noble/curves@2.2.0", "", { "dependencies": { "@noble/hashes": "2.2.0" } }, "sha512-T/BoHgFXirb0ENSPBquzX0rcjXeM6Lo892a2jlYJkqk83LqZx0l1Of7DzlKJ6jkpvMrkHSnAcgb5JegL8SeIkQ=="],
 
@@ -515,10 +517,6 @@
     "rpc-websockets/@types/ws": ["@types/ws@8.18.2", "", { "dependencies": { "@types/node": "*" } }, "sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w=="],
 
     "rpc-websockets/ws": ["ws@8.23.0", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ=="],
-
-    "@blueshift-gg/vector/@blueshift-gg/mayo2/@noble/hashes": ["@noble/hashes@2.2.0", "", {}, "sha512-IYqDGiTXab6FniAgnSdZwgWbomxpy9FtYvLKs7wCUs2a8RkITG+DFGO1DM9cr+E3/RgADRpFjrKVaJ1z6sjtEg=="],
-
-    "@blueshift-gg/vector/@blueshift-gg/mayo2/typescript": ["typescript@6.0.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@solana/accounts/@solana/codecs-strings/@solana/codecs-numbers": ["@solana/codecs-numbers@8.6.0", "", { "dependencies": { "@solana/codecs-core": "8.6.0", "@solana/errors": "8.6.0" }, "peerDependencies": { "typescript": ">=5.4.0" }, "optionalPeers": ["typescript"] }, "sha512-GRIArvWJiYxH5w1RMKn7IOCLy0uYB/WRT2kFW/uyXHzL1VNFyud2BIzG0D3iM+AxTd85SdS/x93aV7NEw0mTOQ=="],
 

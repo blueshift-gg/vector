@@ -31,8 +31,7 @@ solana-nostd-keccak = "0.2.0"
 pinocchio-system = "0.6.1"
 brine-ed25519 = { version = "0.7.0", features = ["fast-sha512"] }
 solana-falcon512 = "0.2.1"
-# Not on crates.io yet: a sibling checkout of blueshift-gg/solana-mayo2.
-solana-mayo2 = { path = "../solana-mayo2" }
+solana-mayo2 = "0.0.1"
 solana-ml-dsa = "0.1.0"
 solana-winternitz = { version = "0.3.0", default-features = false }
 solana-xmss = { version = "0.1.0", default-features = false }

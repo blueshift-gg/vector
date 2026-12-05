@@ -75,7 +75,7 @@
     "prepublishOnly": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@blueshift-gg/mayo2": "file:../../../ts-mayo2",
+    "@blueshift-gg/mayo2": "^0.0.1",
     "@blueshift-gg/solana-winternitz": "^0.3.0",
     "@blueshift-gg/solana-xmss": "^0.1.0",
     "@noble/curves": "^1.8.0",

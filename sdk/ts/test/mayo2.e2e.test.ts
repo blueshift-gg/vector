@@ -15,6 +15,7 @@ import {
   findVectorPda,
   fetchVectorAccount,
   createInitializeMayo2,
+  resumeInitializeMayo2,
   createCloseSubinstruction,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
@@ -137,5 +138,89 @@ describe("vector-mayo2", () => {
     );
     await sendTx(connection, [advance, passthrough], [feePayer]);
     expect(await connection.getAccountInfo(vectorPda)).toBeNull();
+  });
+});
+
+// Anyone can create or grow any account. A third party who gets in first
+// pays the rent and can only move registration forward: the owner finishes
+// from wherever the account is, and gets that rent on close.
+describe("vector-mayo2 registration with a third party", () => {
+  const owner = mayo2Keygen(new Uint8Array(24).fill(0x89));
+  let connection: Connection;
+  let feePayer: Keypair;
+  let other: Keypair;
+  let vectorPda: PublicKey;
+
+  beforeAll(async () => {
+    connection = new Connection(RPC_URL, { commitment: "confirmed", wsEndpoint: WS_URL });
+    feePayer = await Keypair.fromSeed(FEE_PAYER_SEED);
+    [vectorPda] = findVectorPda(MAYO2, owner.publicKey);
+    other = await Keypair.generate();
+    await sendTx(
+      connection,
+      [
+        SystemProgram.transfer({
+          fromPubkey: feePayer.publicKey,
+          toPubkey: other.publicKey,
+          lamports: 2_000_000_000,
+        }),
+      ],
+      [feePayer]
+    );
+  });
+
+  afterAll(() => {
+    (connection as any)._rpcWebSocket?.close();
+  });
+
+  test("someone else funds, creates and part-grows it; the owner finishes", async () => {
+    // Lamports at the address first, which a plain CreateAccount refuses.
+    const lamports = await connection.getMinimumBalanceForRentExemption(0);
+    await sendTx(
+      connection,
+      [SystemProgram.transfer({ fromPubkey: other.publicKey, toPubkey: vectorPda, lamports })],
+      [other]
+    );
+    for (const instructions of createInitializeMayo2(other.publicKey, owner.publicKey).slice(0, 2)) {
+      await sendTx(connection, instructions, [other]);
+    }
+    const partial = (await connection.getAccountInfo(vectorPda))!;
+    expect(partial.data.length).toBe(4 * 10_240);
+    expect(partial.lamports).toBeGreaterThanOrEqual(
+      await connection.getMinimumBalanceForRentExemption(vectorAccountLen(MAYO2))
+    );
+
+    // The owner's fixed plan now fails at its first, creating, transaction.
+    const plan = createInitializeMayo2(feePayer.publicKey, owner.publicKey);
+    await expect(sendTx(connection, plan[0], [feePayer])).rejects.toThrow();
+
+    // Resuming from the account's length completes it, paying only fees.
+    const before = await connection.getBalance(feePayer.publicKey);
+    const rest = resumeInitializeMayo2(feePayer.publicKey, owner.publicKey, partial.data.length);
+    expect(rest).toHaveLength(4);
+    for (const instructions of rest) {
+      await sendTx(connection, instructions, [feePayer]);
+    }
+    expect(before - (await connection.getBalance(feePayer.publicKey))).toBeLessThan(1_000_000);
+    const info = (await connection.getAccountInfo(vectorPda))!;
+    expect(info.data.length).toBe(vectorAccountLen(MAYO2));
+    expect(resumeInitializeMayo2(feePayer.publicKey, owner.publicKey, info.data.length)).toEqual([]);
+    await expect(
+      sendTx(connection, createInitializeMayo2(other.publicKey, owner.publicKey)[5], [other])
+    ).rejects.toThrow();
+  });
+
+  test("the owner advances and closes it, taking the rent", async () => {
+    const nonce = new Uint8Array(
+      (await fetchVectorAccount(connection, MAYO2, owner.publicKey)).nonce
+    );
+    const passthrough = createPassthroughInstruction(MAYO2, owner.publicKey, [
+      createCloseSubinstruction(MAYO2, owner.publicKey, feePayer.publicKey),
+    ]);
+    const advance = signAdvanceInstructionMayo2(owner, nonce, [], [passthrough], feePayer.publicKey);
+    const before = await connection.getBalance(feePayer.publicKey);
+    await sendTx(connection, [advance, passthrough], [feePayer]);
+    expect(await connection.getAccountInfo(vectorPda)).toBeNull();
+    expect((await connection.getBalance(feePayer.publicKey)) - before).toBeGreaterThan(800_000_000);
   });
 });
