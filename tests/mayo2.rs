@@ -10,13 +10,14 @@ use mollusk_svm::{
 };
 use solana_account::Account;
 use solana_address::Address;
+use solana_instruction::Instruction;
 use solana_mayo2::{Mayo2PreparedPubkey, Mayo2Pubkey};
 use solana_program_error::ProgramError;
 use vector_core::{
     advance_vector_digest, create_advance_instruction, create_initialize_mayo2,
     create_passthrough_instruction, create_withdraw_subinstruction, find_system_pda,
-    find_vector_pda, verify_advance_signature, AdvanceSigner, VerifyError, MAYO2,
-    MAYO2_INITIALIZE_PER_TRANSACTION,
+    find_vector_pda, resume_initialize_mayo2, verify_advance_signature, AdvanceSigner, VerifyError,
+    MAYO2, MAYO2_INITIALIZE_PER_TRANSACTION,
 };
 
 use crate::common::{
@@ -149,6 +150,92 @@ fn registered_key_signs() {
         &[registered],
     );
     println!("mayo2 advance: {} CUs", advanced.compute_units_consumed);
+}
+
+#[test]
+fn registration_survives_a_third_party() {
+    // Someone else funds the address first, creates the account and grows
+    // it part way. They pay its rent, can't make it hold anything but the
+    // owner's key, and the owner finishes it from where it is.
+    let mut mollusk = mollusk();
+    mollusk.compute_budget.compute_unit_limit = TRANSACTION_CU_LIMIT;
+    let (sk, pk) = keypair(5);
+    let (system_program, system_program_account) = keyed_account_for_system_program();
+    let (owner, attacker) = (Address::new_unique(), Address::new_unique());
+    let (vector, _) = find_vector_pda(&MAYO2, &pk);
+    let mut accounts = vec![
+        (owner, Account::new(10_000_000_000, 0, &system_program)),
+        (attacker, Account::new(10_000_000_000, 0, &system_program)),
+        (vector, Account::new(1, 0, &system_program)),
+        (system_program, system_program_account),
+    ];
+    let send = |transaction: &[Instruction], accounts: &mut Vec<(Address, Account)>| {
+        let result = process_transaction(
+            &mollusk,
+            &transaction.iter().collect::<Vec<_>>(),
+            accounts,
+            &[],
+        );
+        if result.program_result == TransactionProgramResult::Success {
+            *accounts = result.resulting_accounts;
+        }
+        result.program_result
+    };
+    let account = |accounts: &[(Address, Account)], key| {
+        accounts.iter().find(|(k, _)| *k == key).unwrap().1.clone()
+    };
+
+    for transaction in &create_initialize_mayo2(&attacker, &pk)[..2] {
+        assert_eq!(
+            send(transaction, &mut accounts),
+            TransactionProgramResult::Success
+        );
+    }
+    let partial = account(&accounts, vector).data;
+    assert_eq!(partial.len(), 4 * 10_240);
+    assert_eq!(&partial[76..], &stored_identity(&pk)[..partial.len() - 76]);
+
+    // The owner's own plan now fails at its first transaction, which creates.
+    let plan = create_initialize_mayo2(&owner, &pk);
+    assert_ne!(
+        send(&plan[0], &mut accounts),
+        TransactionProgramResult::Success
+    );
+
+    // Resuming from the account's length finishes it, at no rent to the owner.
+    let before = account(&accounts, owner).lamports;
+    let rest = resume_initialize_mayo2(&owner, &pk, partial.len());
+    assert_eq!(rest.iter().map(Vec::len).sum::<usize>(), 8);
+    for transaction in &rest {
+        assert_eq!(
+            send(transaction, &mut accounts),
+            TransactionProgramResult::Success
+        );
+    }
+    assert_eq!(account(&accounts, owner).lamports, before);
+    let registered = account(&accounts, vector);
+    assert_eq!(&registered.data[76..], &stored_identity(&pk)[..]);
+    assert!(resume_initialize_mayo2(&owner, &pk, registered.data.len()).is_empty());
+
+    // And it signs for the owner.
+    let nonce: [u8; 32] = registered.data[..32].try_into().unwrap();
+    let digest = advance_vector_digest(&MAYO2, &nonce, &pk, &[], &[], None);
+    let advance_ix = create_advance_instruction(&MAYO2, &pk, &sign(&digest, &sk));
+    mollusk.process_and_validate_instruction_chain(
+        &[(&advance_ix, &[Check::success()])],
+        &[(vector, registered)],
+    );
+}
+
+#[test]
+fn resume_counts_what_is_left() {
+    let (payer, pk) = (Address::new_unique(), random_key(6));
+    let left = |len| resume_initialize_mayo2(&payer, &pk, len).concat();
+    assert_eq!(left(0), create_initialize_mayo2(&payer, &pk).concat());
+    assert_eq!(left(10_240).len(), 11);
+    assert_eq!(left(11 * 10_240).len(), 1);
+    assert!(left(11 * 10_240)[0].data.len() == 1);
+    assert!(left(MAYO2.account_len).is_empty());
 }
 
 #[test]

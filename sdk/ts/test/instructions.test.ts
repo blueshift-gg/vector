@@ -2,11 +2,13 @@ import { expect, test } from "vitest";
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { readFileSync } from "fs";
 import {
+  createInitializeMayo2,
   createInitializeNonceInstruction,
   createPassthroughInstruction,
   NONCE_ACCOUNT_LEN,
   signedNonce,
   PROGRAM_ID,
+  resumeInitializeMayo2,
   ED25519,
   EIP191,
   FALCON512,
@@ -65,4 +67,16 @@ test("nonce accounts match the program", () => {
   const init = createInitializeNonceInstruction(nonce, PROGRAM_ID);
   expect(Array.from(init.data)).toEqual([5]);
   expect(init.keys[0]).toMatchObject({ isSigner: true, isWritable: true });
+});
+
+test("mayo2 registration resumes from the account's length", () => {
+  const payer = new PublicKey(new Uint8Array(32).fill(3));
+  const key = new Uint8Array(MAYO2.identityLen).fill(0x42);
+  const left = (length: number) => resumeInitializeMayo2(payer, key, length).flat();
+  expect(left(0)).toEqual(createInitializeMayo2(payer, key).flat());
+  expect(left(0)).toHaveLength(12);
+  expect(left(10_240)).toHaveLength(11);
+  expect(resumeInitializeMayo2(payer, key, 4 * 10_240)).toHaveLength(4);
+  expect(Array.from(left(11 * 10_240)[0].data)).toEqual([2]);
+  expect(left(122_720)).toEqual([]);
 });

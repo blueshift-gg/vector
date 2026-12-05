@@ -80,6 +80,24 @@ export function createInitializeInstructions(
   return [first, ...Array.from({ length: calls - 1 }, grow)];
 }
 
+/**
+ * The `initialize` instructions still to send for the account of
+ * `identity`, whose data is `dataLength` bytes: all of them for an account
+ * that does not exist yet (0), none for a complete one. Anyone can create or
+ * grow any account, and what each call writes depends only on the key, so an
+ * account found further along than a client left it resumes from there.
+ */
+export function remainingInitializeInstructions(
+  payer: PublicKey,
+  scheme: Scheme,
+  identity: Uint8Array,
+  dataLength: number
+): TransactionInstruction[] {
+  const all = createInitializeInstructions(payer, scheme, identity);
+  // Each call left the account a whole number of steps long, or complete.
+  return all.slice(Math.min(Math.ceil(dataLength / MAX_PERMITTED_DATA_INCREASE), all.length));
+}
+
 // ── Advance ──────────────────────────────────────────────────────────
 
 /**

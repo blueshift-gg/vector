@@ -7,7 +7,7 @@ import * as mayo from "@blueshift-gg/mayo2";
 
 import { Scheme } from "../scheme.js";
 import {
-  createInitializeInstructions,
+  remainingInitializeInstructions,
   createAdvanceInstruction,
 } from "../instructions.js";
 import { advanceVectorDigest, signedMessage } from "../digest.js";
@@ -52,17 +52,33 @@ export function mayo2Keygen(seed?: Uint8Array): Mayo2Keypair {
  * the six transactions to send in order, each with a 1.4M compute budget
  * (V1 transactions: the first carries the 2,930-byte key). The program
  * expands the key as the account grows, about 6.9M compute units in all;
- * the account signs once the last transaction lands. A transaction that
- * fails can be sent again.
+ * the account signs once the last transaction lands.
+ *
+ * Anyone can send these too, so one of them can find the account already
+ * created, or complete, and fail. Then read the account and carry on with
+ * {@link resumeInitializeMayo2}.
  */
 export function createInitializeMayo2(
   payer: PublicKey,
   publicKey: Uint8Array
 ): TransactionInstruction[][] {
-  const all = createInitializeInstructions(payer, MAYO2, publicKey);
+  return resumeInitializeMayo2(payer, publicKey, 0);
+}
+
+/**
+ * The rest of {@link createInitializeMayo2} for an account whose data is
+ * `dataLength` bytes (0 if it does not exist yet), grouped the same way.
+ * Nothing for a complete account.
+ */
+export function resumeInitializeMayo2(
+  payer: PublicKey,
+  publicKey: Uint8Array,
+  dataLength: number
+): TransactionInstruction[][] {
+  const rest = remainingInitializeInstructions(payer, MAYO2, publicKey, dataLength);
   const transactions: TransactionInstruction[][] = [];
-  for (let i = 0; i < all.length; i += MAYO2_INITIALIZE_PER_TRANSACTION) {
-    transactions.push(all.slice(i, i + MAYO2_INITIALIZE_PER_TRANSACTION));
+  for (let i = 0; i < rest.length; i += MAYO2_INITIALIZE_PER_TRANSACTION) {
+    transactions.push(rest.slice(i, i + MAYO2_INITIALIZE_PER_TRANSACTION));
   }
   return transactions;
 }
