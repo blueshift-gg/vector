@@ -148,7 +148,9 @@ describe("vector-mayo2 registration with a third party", () => {
   const owner = mayo2Keygen(new Uint8Array(24).fill(0x89));
   let connection: Connection;
   let feePayer: Keypair;
+  // Its own payers: the other suites share the fee payer's balance.
   let other: Keypair;
+  let payer: Keypair;
   let vectorPda: PublicKey;
 
   beforeAll(async () => {
@@ -156,15 +158,16 @@ describe("vector-mayo2 registration with a third party", () => {
     feePayer = await Keypair.fromSeed(FEE_PAYER_SEED);
     [vectorPda] = findVectorPda(MAYO2, owner.publicKey);
     other = await Keypair.generate();
+    payer = await Keypair.generate();
     await sendTx(
       connection,
-      [
+      [other, payer].map((keypair) =>
         SystemProgram.transfer({
           fromPubkey: feePayer.publicKey,
-          toPubkey: other.publicKey,
+          toPubkey: keypair.publicKey,
           lamports: 2_000_000_000,
-        }),
-      ],
+        })
+      ),
       [feePayer]
     );
   });
@@ -191,20 +194,20 @@ describe("vector-mayo2 registration with a third party", () => {
     );
 
     // The owner's fixed plan now fails at its first, creating, transaction.
-    const plan = createInitializeMayo2(feePayer.publicKey, owner.publicKey);
-    await expect(sendTx(connection, plan[0], [feePayer])).rejects.toThrow();
+    const plan = createInitializeMayo2(payer.publicKey, owner.publicKey);
+    await expect(sendTx(connection, plan[0], [payer])).rejects.toThrow();
 
     // Resuming from the account's length completes it, paying only fees.
-    const before = await connection.getBalance(feePayer.publicKey);
-    const rest = resumeInitializeMayo2(feePayer.publicKey, owner.publicKey, partial.data.length);
+    const before = await connection.getBalance(payer.publicKey);
+    const rest = resumeInitializeMayo2(payer.publicKey, owner.publicKey, partial.data.length);
     expect(rest).toHaveLength(4);
     for (const instructions of rest) {
-      await sendTx(connection, instructions, [feePayer]);
+      await sendTx(connection, instructions, [payer]);
     }
-    expect(before - (await connection.getBalance(feePayer.publicKey))).toBeLessThan(1_000_000);
+    expect(before - (await connection.getBalance(payer.publicKey))).toBeLessThan(1_000_000);
     const info = (await connection.getAccountInfo(vectorPda))!;
     expect(info.data.length).toBe(vectorAccountLen(MAYO2));
-    expect(resumeInitializeMayo2(feePayer.publicKey, owner.publicKey, info.data.length)).toEqual([]);
+    expect(resumeInitializeMayo2(payer.publicKey, owner.publicKey, info.data.length)).toEqual([]);
     await expect(
       sendTx(connection, createInitializeMayo2(other.publicKey, owner.publicKey)[5], [other])
     ).rejects.toThrow();
@@ -215,12 +218,12 @@ describe("vector-mayo2 registration with a third party", () => {
       (await fetchVectorAccount(connection, MAYO2, owner.publicKey)).nonce
     );
     const passthrough = createPassthroughInstruction(MAYO2, owner.publicKey, [
-      createCloseSubinstruction(MAYO2, owner.publicKey, feePayer.publicKey),
+      createCloseSubinstruction(MAYO2, owner.publicKey, payer.publicKey),
     ]);
-    const advance = signAdvanceInstructionMayo2(owner, nonce, [], [passthrough], feePayer.publicKey);
-    const before = await connection.getBalance(feePayer.publicKey);
-    await sendTx(connection, [advance, passthrough], [feePayer]);
+    const advance = signAdvanceInstructionMayo2(owner, nonce, [], [passthrough], payer.publicKey);
+    const before = await connection.getBalance(payer.publicKey);
+    await sendTx(connection, [advance, passthrough], [payer]);
     expect(await connection.getAccountInfo(vectorPda)).toBeNull();
-    expect((await connection.getBalance(feePayer.publicKey)) - before).toBeGreaterThan(800_000_000);
+    expect((await connection.getBalance(payer.publicKey)) - before).toBeGreaterThan(800_000_000);
   });
 });
