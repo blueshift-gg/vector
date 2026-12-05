@@ -29,3 +29,4 @@ export * from "./schemes/xmss.js";
 
 export * from "./schemes/falcon512.js";
 export * from "./schemes/mldsa44.js";
+export * from "./schemes/mayo2.js";

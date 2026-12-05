@@ -48,7 +48,8 @@ pub fn create_initialize_instruction(
 /// Every `initialize` that creates the account for `identity`: the first
 /// carries the key, and each later one grows the account by what one
 /// instruction can allocate until it is complete. One instruction for every
-/// scheme but ML-DSA-44, which takes three. They fit one transaction.
+/// scheme but ML-DSA-44, which takes three and fits one transaction, and
+/// MAYO-2, which takes twelve over six ([`crate::create_initialize_mayo2`]).
 pub fn create_initialize_instructions(
     payer: &Address,
     scheme: &Scheme,
@@ -61,6 +62,27 @@ pub fn create_initialize_instructions(
     std::iter::once(first)
         .chain(std::iter::repeat_n(grow, calls - 1))
         .collect()
+}
+
+/// The `initialize` instructions still to send for the account of
+/// `identity`, whose data is `data_len` bytes: all of them for an account
+/// that does not exist yet (0), none for a complete one.
+///
+/// Anyone can create or grow any account, and what each call writes depends
+/// only on the key, so an account found further along than a client left it
+/// is still the client's: it resumes from there.
+pub fn remaining_initialize_instructions(
+    payer: &Address,
+    scheme: &Scheme,
+    identity: &[u8],
+    data_len: usize,
+) -> Vec<Instruction> {
+    let mut all = create_initialize_instructions(payer, scheme, identity);
+    // Each call left the account a whole number of steps long, or complete.
+    let done = data_len
+        .div_ceil(MAX_PERMITTED_DATA_INCREASE)
+        .min(all.len());
+    all.split_off(done)
 }
 
 /// One signer of an `advance`: its account, the nonce account it signs
