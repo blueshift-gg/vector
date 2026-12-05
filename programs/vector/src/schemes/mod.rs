@@ -11,14 +11,15 @@ use crate::{
 pub mod ed25519;
 pub mod eip191;
 pub mod falcon512;
+pub mod mayo2;
 pub mod mldsa44;
 pub mod secp256k1;
 pub mod winternitz;
 pub mod xmss;
 
 use self::{
-    ed25519::Ed25519, eip191::Eip191, falcon512::Falcon512, mldsa44::MlDsa44, secp256k1::Secp256k1,
-    winternitz::Winternitz, xmss::Xmss,
+    ed25519::Ed25519, eip191::Eip191, falcon512::Falcon512, mayo2::Mayo2, mldsa44::MlDsa44,
+    secp256k1::Secp256k1, winternitz::Winternitz, xmss::Xmss,
 };
 
 // `Advance` tells a nonce account from a vector account by its length.
@@ -31,6 +32,7 @@ const _: () = {
         Scheme::of::<MlDsa44>(),
         Scheme::of::<Winternitz>(),
         Scheme::of::<Xmss>(),
+        Scheme::of::<Mayo2>(),
     ];
     let mut i = 0;
     while i < schemes.len() {
@@ -52,6 +54,7 @@ pub fn scheme(id: u8) -> Result<&'static Scheme, ProgramError> {
         MlDsa44::ID => &const { Scheme::of::<MlDsa44>() },
         Winternitz::ID => &const { Scheme::of::<Winternitz>() },
         Xmss::ID => &const { Scheme::of::<Xmss>() },
+        Mayo2::ID => &const { Scheme::of::<Mayo2>() },
         _ => return Err(ProgramError::InvalidInstructionData),
     })
 }

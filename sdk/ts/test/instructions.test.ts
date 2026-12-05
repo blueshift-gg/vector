@@ -11,6 +11,7 @@ import {
   EIP191,
   FALCON512,
   findVectorPda,
+  MAYO2,
   MLDSA44,
   SECP256K1,
   VECTOR_HEADER_LEN,
@@ -27,7 +28,7 @@ test("the SDK's numbers are the program's", () => {
   );
   expect({
     headerLen: VECTOR_HEADER_LEN,
-    schemes: [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS],
+    schemes: [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS, MAYO2],
     errors: Object.fromEntries(
       Object.entries(VectorError).filter(([, code]) => typeof code === "number")
     ),

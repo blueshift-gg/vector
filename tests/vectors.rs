@@ -25,13 +25,13 @@ use vector_core::{
     eip191_envelope_hash, find_system_pda, find_vector_pda, rotating_advance_vector_digest,
     secp256k1_compressed_pubkey, secp256k1_eip191_eth_address, signed, signed_nonce, signer_digest,
     vector_seed, verify_advance, AdvanceEntry, AdvanceSigner, Scheme, SignerNonce, ED25519, EIP191,
-    FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS,
+    FALCON512, MAYO2, MLDSA44, SECP256K1, WINTERNITZ, XMSS,
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
 const VALID_UNTIL: u64 = 1_234_567;
-const SCHEMES: [Scheme; 7] = [
-    ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS,
+const SCHEMES: [Scheme; 8] = [
+    ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS, MAYO2,
 ];
 
 fn hex(bytes: &[u8]) -> String {
@@ -225,8 +225,9 @@ fn regenerate_vectors() {
     let winternitz = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
     let winternitz_next = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
     let xmss = solana_xmss::hazmat::SecretKey::generate(fill(&mut state)).unwrap();
+    let (mayo_sk, mayo_pk) = mayo2::keypair_from_seed(&[8; mayo2::SECRET_KEY_BYTES]);
 
-    let identities: [Vec<u8>; 7] = [
+    let identities: [Vec<u8>; 8] = [
         ed25519_pubkey(&ed25519).to_vec(),
         secp256k1_eip191_eth_address(&eip191).to_vec(),
         secp256k1_compressed_pubkey(&secp256k1).to_vec(),
@@ -234,8 +235,9 @@ fn regenerate_vectors() {
         mldsa_pk.into_bytes().to_vec(),
         winternitz.verifying_key().to_bytes().to_vec(),
         xmss.verifying_key().to_bytes().to_vec(),
+        mayo_pk.as_bytes().to_vec(),
     ];
-    let next_keys: [Vec<u8>; 7] = [
+    let next_keys: [Vec<u8>; 8] = [
         vec![],
         vec![],
         vec![],
@@ -244,6 +246,7 @@ fn regenerate_vectors() {
         winternitz_next.verifying_key().to_bytes().to_vec(),
         // XMSS keeps its key.
         identities[6].clone(),
+        vec![],
     ];
     let signers: Vec<Signer> = SCHEMES
         .iter()
@@ -306,6 +309,9 @@ fn regenerate_vectors() {
         .unwrap()
         .as_bytes()
         .to_vec(),
+        mayo2::sign_with_randomness(&mayo_sk, &signed(&digests[7]), &[9; mayo2::R_BYTES])
+            .as_bytes()
+            .to_vec(),
     ];
     let json = setup.json(&signers, &signatures);
     std::fs::write(FILE, serde_json::to_string_pretty(&json).unwrap() + "\n").unwrap();

@@ -9,7 +9,7 @@ use solana_program_error::ProgramError;
 use vector_core::{
     create_initialize_instruction, create_initialize_mldsa44, create_passthrough_instruction,
     create_rotating_advance_instruction, find_vector_pda, VectorAccount, VectorError, ED25519,
-    EIP191, FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS,
+    EIP191, FALCON512, MAYO2, MLDSA44, SECP256K1, WINTERNITZ, XMSS,
 };
 
 use crate::common::{build_vector_account, mollusk, NONCE};
@@ -47,7 +47,7 @@ fn initialize_derives_the_address_from_the_scheme_it_is_given() {
     );
 
     // A scheme that does not exist has an address too, and nothing behind it.
-    for scheme in [0, 8] {
+    for scheme in [0, 9] {
         let (address, _) = Address::find_program_address(
             &[b"vector", &[scheme], &vector_core::vector_seed(&KEY)],
             &vector_core::PROGRAM_ID,
@@ -64,7 +64,7 @@ fn initialize_derives_the_address_from_the_scheme_it_is_given() {
     }
 }
 
-/// Only ML-DSA-44 grows after its first `Initialize`, and the account's
+/// Only ML-DSA-44 and MAYO-2 grow after their first `Initialize`, and the account's
 /// header decides.
 #[test]
 fn an_instruction_runs_as_the_scheme_in_the_account_header() {
@@ -119,7 +119,7 @@ fn an_instruction_runs_as_the_scheme_in_the_account_header() {
 /// program says they are, and the TypeScript tests check the SDK against it.
 #[test]
 fn the_program_fixture_is_the_programs() {
-    let schemes = [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS]
+    let schemes = [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS, MAYO2]
         .map(|scheme| {
             format!(
                 r#"    {{ "id": {}, "signatureLen": {}, "identityLen": {}, "storedIdentityLen": {}, "nextKeyLen": {} }}"#,

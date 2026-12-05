@@ -81,7 +81,7 @@ export interface Scheme {
   /**
    * Bytes the on-chain account stores after its header: the key in the
    * form the scheme verifies against. Equals `identityLen` for schemes that
-   * store the key as given; Falcon-512 and ML-DSA-44 prepare it.
+   * store the key as given; Falcon-512, ML-DSA-44 and MAYO-2 prepare it.
    */
   storedIdentityLen: number;
   /**

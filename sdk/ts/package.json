@@ -1,7 +1,7 @@
 {
   "name": "@blueshift-gg/vector",
   "version": "2.0.0",
-  "description": "TypeScript SDK for Vector: Solana accounts controlled by Ed25519, secp256k1, EIP-191, Falcon-512, ML-DSA-44, Winternitz or XMSS keys",
+  "description": "TypeScript SDK for Vector: Solana accounts controlled by Ed25519, secp256k1, EIP-191, Falcon-512, ML-DSA-44, MAYO-2, Winternitz or XMSS keys",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -52,6 +52,10 @@
       "types": "./dist/schemes/mldsa44.d.ts",
       "import": "./dist/schemes/mldsa44.js"
     },
+    "./mayo2": {
+      "types": "./dist/schemes/mayo2.d.ts",
+      "import": "./dist/schemes/mayo2.js"
+    },
     "./winternitz": {
       "types": "./dist/schemes/winternitz.d.ts",
       "import": "./dist/schemes/winternitz.js"
@@ -71,6 +75,7 @@
     "prepublishOnly": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@blueshift-gg/mayo2": "file:../../../ts-mayo2",
     "@blueshift-gg/solana-winternitz": "^0.3.0",
     "@blueshift-gg/solana-xmss": "^0.1.0",
     "@noble/curves": "^1.8.0",

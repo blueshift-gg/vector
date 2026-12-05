@@ -61,7 +61,8 @@ export function createInitializeInstruction(
  * Every `initialize` that creates the account for `identity`: the first
  * carries the key, and each later one grows the account by what one
  * instruction can allocate until it is complete. One instruction for every
- * scheme but ML-DSA-44, which takes three. They fit one transaction.
+ * scheme but ML-DSA-44, which takes three and fits one transaction, and
+ * MAYO-2, which takes twelve over six ({@link createInitializeMayo2}).
  */
 export function createInitializeInstructions(
   payer: PublicKey,

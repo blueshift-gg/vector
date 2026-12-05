@@ -12,6 +12,7 @@ import {
   ED25519,
   EIP191,
   FALCON512,
+  MAYO2,
   MLDSA44,
   SECP256K1,
   WINTERNITZ,
@@ -32,7 +33,7 @@ import {
   verifyAdvanceTransaction,
 } from "../src/index.js";
 
-const SCHEMES = [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS];
+const SCHEMES = [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS, MAYO2];
 
 const fixture = JSON.parse(
   readFileSync(new URL("../../../fixtures/vectors.json", import.meta.url), "utf8")

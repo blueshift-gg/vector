@@ -3,7 +3,7 @@ Vector is a Solana primitive for offchain transaction signing: it lets an accoun
 
 It works by computing a SHA-256 digest of a transaction offchain, signing `vector:` followed by that digest with one of several supported schemes, and then reproducing the same digest onchain from the instructions sysvar at execution time. The on-chain program verifies the signature before allowing execution to proceed.
 
-This means a Vector account can be controlled by a standard Solana Ed25519 keypair, a plain secp256k1 ECDSA key, an Ethereum (EIP-191) secp256k1 address, or a post-quantum ML-DSA-44, Falcon-512, Winternitz or XMSS key. One program serves every scheme; all of them share the account header and authorization flow. Winternitz and XMSS additionally support key rotation and require persistent signing state.
+This means a Vector account can be controlled by a standard Solana Ed25519 keypair, a plain secp256k1 ECDSA key, an Ethereum (EIP-191) secp256k1 address, or a post-quantum ML-DSA-44, Falcon-512, MAYO-2, Winternitz or XMSS key. One program serves every scheme; all of them share the account header and authorization flow. Winternitz and XMSS additionally support key rotation and require persistent signing state.
 
 ## Execution Model
 A Vector authorization flow proceeds as follows:
@@ -39,6 +39,7 @@ Vector is one program, `vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV`, serving ev
 | ML-DSA-44 | `5` | 1,312-byte public key | 2,420 bytes | 1,312 B pubkey + 20,544 B prepared key | `vector:` prefix |
 | Winternitz | `6` | 41-byte first public key | 849 bytes | 41 B current key | `vector:` prefix, SHA-256 |
 | XMSS | `7` | 41-byte first public key | 1,037 bytes | 41 B current key + 4 B next leaf | `vector:` prefix, SHA-256 |
+| MAYO-2 | `8` | 2,928-byte compact public key | 239 bytes | 2,928 B pubkey + 119,712 B prepared key | `vector:` prefix |
 
 The scheme byte is a field of the account header and a PDA seed. The program reads it from the account and routes to that scheme, so an account is always handled by the scheme that created it. Only `Initialize`, which has no account yet, takes the byte in its instruction data. Zero is not a scheme, so a zeroed account that someone assigns to the program belongs to none.
 
@@ -81,6 +82,14 @@ Vector verifies [ML-DSA-44 (FIPS 204)](https://csrc.nist.gov/pubs/fips/204/final
 The program prepares the key on chain once, following Falcon's approach. The 21,932-byte account holds the 76-byte header, then `public_key[1312] || prepared_key[20544]`. Registration is three `Initialize` calls: the first creates the account and carries the key, the next two are permissionless and grow it; each allocation grows by at most 10,240 bytes. Account length records progress, and `Advance` rejects incomplete accounts. The public key remains fixed.
 
 Registration takes about 1.1M CU and a subsequent `Advance` about 262K CU in local SBPF tests. Figures are approximate: the message hash grows with the transaction, so every `Advance` costs a little more or less than these. Registration and the 2,420-byte signature need a [V1 transaction](#transactions), as every Vector transaction is by default. Registration takes a compute limit of 1,400,000, the default.
+
+### MAYO-2
+
+Vector verifies [MAYO-2](https://pqmayo.org) (NIST additional-signatures Round 3, a multivariate Oil-and-Vinegar scheme) through [`solana-mayo2`](https://github.com/blueshift-gg/solana-mayo2). Its signature is the smallest of the post-quantum schemes here, 239 bytes, and its key the largest: the 2,928-byte compact public key is the identity, hashed for the PDA seed like every other. The reference is [MAYO-C](https://github.com/PQCMayo/MAYO-C) Round 3, whose KATs `solana-mayo2` and the signers are checked against. As for Falcon-512, any key that parses can be registered, and only strands the account of whoever registers it.
+
+Verifying against the compact key would mean expanding it, millions of compute units of AES, every time. So the account holds the key prepared once: the 122,720-byte account is the 76-byte header, then `public_key[2928] || pad[4] || prepared_key[119712]`, the pad keeping the prepared key at a multiple of 8, where it is read in place as 64-bit limbs. Registration is twelve `Initialize` calls: the first creates the account and carries the key, the other eleven are permissionless and grow it by 10,240 bytes each, filling in the prepared key as far as the account then reaches. Expanding takes about 6.9M CU, so the calls span six transactions of two (`create_initialize_mayo2` / `createInitializeMayo2` group them), each under 1.25M CU with a 1,400,000 limit. Send them in order; one that fails can be sent again. As for ML-DSA-44, account length records progress and `Advance` rejects an account until the last call completes it, so a partly expanded key never verifies anything.
+
+An `Advance` takes about 460K CU in local SBPF tests, the most of any scheme here, but it hardly varies: MAYO-2 always signs the same 39 bytes. Set the compute limit to at least 500,000, or leave the V1 default of 1,400,000. The first registration transaction carries the 2,930-byte key and needs a [V1 transaction](#transactions), the default. The rent is about 0.855 SOL, returned by `Close`. Rust callers sign with the `mayo` crate; the TypeScript SDK signs and verifies with `@blueshift-gg/mayo2`.
 
 ### Winternitz and XMSS
 
@@ -304,6 +313,7 @@ The seed is the SHA-256 of the key given to `Initialize`, for every scheme. It i
 | ML-DSA-44   | 21,932 B           | 1,312 B public key + 20,544 B prepared key |
 | Winternitz | 117 B | 41 B current public key |
 | XMSS | 121 B | 41 B current public key + 4 B next leaf (u32 LE) |
+| MAYO-2 | 122,720 B | 2,928 B public key + 4 B pad + 119,712 B prepared key |
 
 Two schemes cannot share a PDA: the scheme byte is one of the seeds, so the same identity bytes derive a different address under each scheme. The header's scheme byte is what the program routes on.
 
@@ -319,16 +329,17 @@ A Vector account is created via the `initialize` instruction, which allocates th
 | Secp256k1   | 33-byte compressed pubkey | the compressed pubkey verbatim              |
 | Winternitz | 41-byte public key | the current 41-byte key |
 | XMSS | 41-byte public key | the current 41-byte key, then the next leaf |
+| MAYO-2 | 2,928-byte compact public key | `pk[2928] \|\| pad[4] \|\| prepared[119712]`, over 12 × `initialize` in 6 transactions |
 
 `initialize` allocates the full `76 + stored_identity_len` bytes, and every
-scheme but ML-DSA-44 registers in one call. An instruction can grow an account
+scheme but ML-DSA-44 and MAYO-2 registers in one call. An instruction can grow an account
 by at most 10,240 bytes, so ML-DSA-44's first `initialize` creates that much
 and two more, with no data, grow and fill the rest; the three fit one
-transaction.
+transaction. MAYO-2 takes twelve, two per transaction for compute.
 An address that already holds lamports can still be initialized: the payer
 funds only the shortfall.
 
-For Ed25519, the pubkey must be a valid curve point. For EIP-191, the 20-byte address must be non-zero. For Secp256k1, the compressed pubkey must start with `0x02` or `0x03` and its x coordinate must lift to a point on the curve (a key that does not could never sign, and would hold the account for good). For Falcon-512, the wire pubkey is validated and expanded into the 1024-byte prepared form at init time. For ML-DSA-44, the public key is stored verbatim and expanded across the three `initialize` calls.
+For Ed25519, the pubkey must be a valid curve point. For EIP-191, the 20-byte address must be non-zero. For Secp256k1, the compressed pubkey must start with `0x02` or `0x03` and its x coordinate must lift to a point on the curve (a key that does not could never sign, and would hold the account for good). For Falcon-512, the wire pubkey is validated and expanded into the 1024-byte prepared form at init time. For ML-DSA-44, the public key is stored verbatim and expanded across the three `initialize` calls; for MAYO-2, across the twelve.
 
 The initial nonce is derived entirely onchain using the `sol_get_sysvar` syscall to read the most recent slot hash and height from the `SlotHashes` sysvar: `sha256(seed || latest_slot_entry)`. If an account is closed and the same identity is later re-initialized, the nonce differs, as the slot hash changes in every slot. The header records the slot the account was created in, and `Close` refuses the account in that slot (`FreshVector`), so an account is never closed and created again within one slot, and never starts from a nonce it held before.
 
@@ -343,10 +354,10 @@ Because the signed digest commits to the entire transaction, the recipient and s
 
 ### Rust (`vector-core`)
 
-The `vector-core` crate provides off-chain helpers for constructing Vector transactions. It depends on the program crate itself, so the program ID, the account header, the discriminators and every scheme's byte and lengths come from the program and cannot drift. It exposes `PROGRAM_ID` and the program's `Scheme` descriptor (`id`, `identity_len`, `stored_identity_len`, `signature_len`, `next_key_len`) with the constants `ED25519`, `EIP191`, `FALCON512`, `MLDSA44`, `SECP256K1`, `WINTERNITZ`, `XMSS`:
+The `vector-core` crate provides off-chain helpers for constructing Vector transactions. It depends on the program crate itself, so the program ID, the account header, the discriminators and every scheme's byte and lengths come from the program and cannot drift. It exposes `PROGRAM_ID` and the program's `Scheme` descriptor (`id`, `identity_len`, `stored_identity_len`, `signature_len`, `next_key_len`) with the constants `ED25519`, `EIP191`, `FALCON512`, `MAYO2`, `MLDSA44`, `SECP256K1`, `WINTERNITZ`, `XMSS`:
 
 - `find_vector_pda(&scheme, identity)` — derive the canonical Vector PDA (`["vector", [scheme], sha256(identity)]`).
-- `create_initialize_ed25519(payer, pubkey)` / `create_initialize_secp256k1_eip191(payer, eth_addr)` / `create_initialize_secp256k1_ecdsa(payer, compressed_pubkey)` / `create_initialize_falcon512(payer, wire_pubkey)` / `create_initialize_mldsa44(payer, public_key)` — convenience wrappers; ML-DSA-44's returns its three instructions.
+- `create_initialize_ed25519(payer, pubkey)` / `create_initialize_secp256k1_eip191(payer, eth_addr)` / `create_initialize_secp256k1_ecdsa(payer, compressed_pubkey)` / `create_initialize_falcon512(payer, wire_pubkey)` / `create_initialize_mldsa44(payer, public_key)` / `create_initialize_mayo2(payer, public_key)` — convenience wrappers; ML-DSA-44's returns its three instructions, MAYO-2's its twelve grouped into six transactions.
 - `create_initialize_instruction(payer, &scheme, identity)` — generic init-instruction builder; `create_initialize_instructions` returns every call the scheme needs.
 - `find_system_pda(&vector)` — the account's system PDA.
 - `create_close_subinstruction(&scheme, identity, close_to)` / `create_withdraw_subinstruction(&scheme, identity, receiver, lamports)` — sub-instruction builders for embedding inside a `passthrough` payload.
@@ -360,15 +371,15 @@ The `vector-core` crate provides off-chain helpers for constructing Vector trans
 - `verify_advance(valid_until, &[AdvanceEntry], pre, post, fee_payer, slot)` — verify every signer of an advance fully offline with the program's own code, for every scheme: several signers, nonce accounts (`SignerNonce::Account { account, vector }`), expiry (against `slot`) and a rotated Winternitz/XMSS key (`AdvanceEntry::current_key`). Returns each signer's digest (= its next nonce). `verify_advance_signature(AdvanceSigner::new(&scheme, identity), nonce, pre, post, fee_payer, signature)` is the one-signer shorthand. See [Offline verification](#offline-verification).
 - `ed25519_pubkey` / `secp256k1_eip191_eth_address` / `secp256k1_compressed_pubkey` / `eth_address_from_pubkey` / `eip191_envelope_hash(digest)` — identity/envelope utilities. `signed(digest)` / `SIGNED_PREFIX` — what a key signs.
 
-Falcon-512 and ML-DSA-44 signing are intentionally left to the caller (`solana-falcon512` and `solana-ml-dsa` are verify-only) — pair with an external signer such as `pqcrypto-falcon` or `fips204` (empty context) and feed the wire-format signature into `create_advance_instruction`.
+Falcon-512, ML-DSA-44 and MAYO-2 signing are intentionally left to the caller (`solana-falcon512`, `solana-ml-dsa` and `solana-mayo2` are verify-only) — pair with an external signer such as `pqcrypto-falcon`, `fips204` (empty context) or `mayo` and feed the wire-format signature into `create_advance_instruction`.
 
 ### TypeScript (`@blueshift-gg/vector`)
 
-The TypeScript SDK mirrors the Rust SDK and exposes the same `Scheme` objects (`ED25519`, `EIP191`, `FALCON512`, `MLDSA44`, `SECP256K1`, `WINTERNITZ`, `XMSS`):
+The TypeScript SDK mirrors the Rust SDK and exposes the same `Scheme` objects (`ED25519`, `EIP191`, `FALCON512`, `MAYO2`, `MLDSA44`, `SECP256K1`, `WINTERNITZ`, `XMSS`):
 
 - `findVectorPda(scheme, identity)` — derive the canonical Vector PDA.
 - `fetchVectorAccount(connection, scheme, identity)` — fetch and deserialize the 76-byte header (`created` is the slot it was created in).
-- `createInitializeEd25519(payer, pubkey)` / `createInitializeEip191(payer, ethAddress)` / `createInitializeSecp256k1(payer, compressedPubkey)` / `createInitializeFalcon512(payer, wirePubkey)` / `createInitializeMlDsa44(payer, publicKey)` — convenience wrappers; ML-DSA-44's returns its three instructions.
+- `createInitializeEd25519(payer, pubkey)` / `createInitializeEip191(payer, ethAddress)` / `createInitializeSecp256k1(payer, compressedPubkey)` / `createInitializeFalcon512(payer, wirePubkey)` / `createInitializeMlDsa44(payer, publicKey)` / `createInitializeMayo2(payer, publicKey)` — convenience wrappers; ML-DSA-44's returns its three instructions, MAYO-2's its twelve grouped into six transactions.
 - `createInitializeInstruction(payer, scheme, identity)` — generic init builder; `createInitializeInstructions` returns every call the scheme needs.
 - `findSystemPda(vector)` — the account's system PDA.
 - `createCloseSubinstruction(scheme, identity, closeTo)` / `createWithdrawSubinstruction(scheme, identity, receiver, lamports)` — sub-instruction builders.
@@ -380,7 +391,8 @@ The TypeScript SDK mirrors the Rust SDK and exposes the same `Scheme` objects (`
 - `signAdvanceInstructionSecp256k1(privateKey, nonce, pre, post, feePayer?)` — sign with plain secp256k1 ECDSA.
 - `signAdvanceInstructionFalcon512(keypair, nonce, pre, post, feePayer?)` — sign with Falcon-512 (post-quantum) via [`@noble/post-quantum/falcon.js`](https://github.com/paulmillr/noble-post-quantum); plus `falcon512Keygen`, `falcon512PublicKey`.
 - `signAdvanceInstructionMlDsa44(keypair, nonce, pre, post, feePayer?)` — sign with ML-DSA-44 (FIPS 204, post-quantum) via `@noble/post-quantum/ml-dsa.js`, empty context; plus `mldsa44Keygen`, `mldsa44PublicKey`.
-- `signDigestEd25519(key, digest)` / `signDigestSecp256k1` / `signDigestEip191` / `signDigestFalcon512` / `signDigestMlDsa44` — sign one signer's `signerDigest`, for an advance with several signers: pass the results to `createMultiAdvanceInstruction`.
+- `signAdvanceInstructionMayo2(keypair, nonce, pre, post, feePayer?)` — sign with MAYO-2 (post-quantum) via `@blueshift-gg/mayo2`; plus `mayo2Keygen(seed?)` (24-byte seed).
+- `signDigestEd25519(key, digest)` / `signDigestSecp256k1` / `signDigestEip191` / `signDigestFalcon512` / `signDigestMlDsa44` / `signDigestMayo2` — sign one signer's `signerDigest`, for an advance with several signers: pass the results to `createMultiAdvanceInstruction`.
 - `signedNonce(nonce, vectorNonce)` / `createInitializeNonceInstruction(nonceAccount, vector)` / `createCloseSubinstruction(scheme, identity, closeTo, nonceAccount?)` / `NONCE_ACCOUNT_LEN` / `NonceAccount.fromAccountData(data)` / `fetchNonceAccount(connection, nonceAccount)` — nonce accounts.
 - `verifyAdvanceSignature({ scheme, identity, nonceAccount? }, nonce, pre, post, signature, feePayer?)` — verify an advance signature fully offline, for every scheme; for Winternitz and XMSS pass `current: { key, nextLeaf }`, the key and XMSS leaf counter the account holds now (default: the identity, leaf 0), and the program's rules apply (`RejectedError` with `KeyReused`, `LeafUsed` or `TreeExhausted`). Returns the digest (= next nonce) or throws a named error. Plus `normalizeEip191RecoveryByte(v)` for converting Ethereum tooling's legacy 27/28 recovery byte at assembly time.
 - `verifyAdvanceTransaction({ transaction, vectors, nonceAccounts?, feePayer?, slot? })` — verify every signer of an assembled transaction (a V1 `VersionedTransaction` or legacy `Transaction`, the bytes of either, or its instructions): finds the `Advance`, parses each signer including a nonce account listed after its vector, recomputes the message and each digest, and returns per-signer `{ ok, error, digest, validUntil, .. }`. Pass `slot` to refuse an expired signature.
@@ -388,9 +400,9 @@ The TypeScript SDK mirrors the Rust SDK and exposes the same `Scheme` objects (`
 - Every sign, digest and builder function takes an optional trailing `validUntil` (default `NEVER_EXPIRES`); keys sign `signedMessage(digest)`, which is `"vector:" || digest` (`signedDigest` for Winternitz and XMSS). Requires `@solana/web3.js` ^3.2.1 as a peer dependency; the SDK runs in Node and browsers.
 - `ed25519Identity` / `eip191Identity` / `secp256k1Identity` / `eip191EnvelopeHash(digest)` — identity/envelope utilities.
 
-The TypeScript SDK implements signing for Ed25519, EIP-191, Secp256k1, Falcon-512 and ML-DSA-44, and takes a caller's persistent signer for Winternitz and XMSS (see [Key rotation](#key-rotation)); it verifies all seven, with [`@blueshift-gg/solana-winternitz`](https://www.npmjs.com/package/@blueshift-gg/solana-winternitz) and [`@blueshift-gg/solana-xmss`](https://www.npmjs.com/package/@blueshift-gg/solana-xmss) for the hash-based two. Falcon-512 uses `@noble/post-quantum`'s compressed detached signature zero-padded to the 666-byte wire format `solana-falcon512` reads. The plain Secp256k1 scheme uses [`@noble/curves/secp256k1`](https://github.com/paulmillr/noble-curves) `secp256k1.sign(...).toCompactRawBytes()` for the 64-byte `(r, s)` wire form.
+The TypeScript SDK implements signing for Ed25519, EIP-191, Secp256k1, Falcon-512, ML-DSA-44 and MAYO-2, and takes a caller's persistent signer for Winternitz and XMSS (see [Key rotation](#key-rotation)); it verifies all eight, with [`@blueshift-gg/solana-winternitz`](https://www.npmjs.com/package/@blueshift-gg/solana-winternitz) and [`@blueshift-gg/solana-xmss`](https://www.npmjs.com/package/@blueshift-gg/solana-xmss) for the hash-based two. Falcon-512 uses `@noble/post-quantum`'s compressed detached signature zero-padded to the 666-byte wire format `solana-falcon512` reads. The plain Secp256k1 scheme uses [`@noble/curves/secp256k1`](https://github.com/paulmillr/noble-curves) `secp256k1.sign(...).toCompactRawBytes()` for the 64-byte `(r, s)` wire form.
 
-Each scheme is its own importable entrypoint (the npm feature-flag analogue) so a consumer only pulls the crypto it uses: `import { signAdvanceInstructionFalcon512 } from "@blueshift-gg/vector/falcon512"` (Falcon + PQ lib only), `"@blueshift-gg/vector/mldsa44"` likewise vs `import { ... } from "@blueshift-gg/vector"` (everything).
+Each scheme is its own importable entrypoint (the npm feature-flag analogue) so a consumer only pulls the crypto it uses: `import { signAdvanceInstructionFalcon512 } from "@blueshift-gg/vector/falcon512"` (Falcon + PQ lib only), `"@blueshift-gg/vector/mldsa44"` and `"@blueshift-gg/vector/mayo2"` likewise vs `import { ... } from "@blueshift-gg/vector"` (everything).
 
 The signed digest doubles as the next on-chain nonce, so a successful advance always replaces `nonce` with the digest that authorized it.
 

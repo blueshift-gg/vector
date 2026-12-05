@@ -16,6 +16,7 @@ import { secp256k1 } from "@noble/curves/secp256k1";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { falcon512 as nobleFalcon } from "@noble/post-quantum/falcon.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
+import { verify as mayoVerify } from "@blueshift-gg/mayo2";
 import * as winternitz from "@blueshift-gg/solana-winternitz";
 import * as xmss from "@blueshift-gg/solana-xmss";
 
@@ -42,6 +43,7 @@ import { EIP191, eip191EnvelopeHash } from "./schemes/eip191.js";
 import { SECP256K1 } from "./schemes/secp256k1.js";
 import { FALCON512 } from "./schemes/falcon512.js";
 import { MLDSA44 } from "./schemes/mldsa44.js";
+import { MAYO2 } from "./schemes/mayo2.js";
 import { WINTERNITZ } from "./schemes/winternitz.js";
 import { XMSS } from "./schemes/xmss.js";
 
@@ -491,6 +493,8 @@ const VERIFIERS: Record<
   // The empty context, as on chain.
   [MLDSA44.id]: (identity, digest, signature) =>
     ml_dsa44.verify(signature, signedMessage(digest), identity),
+  [MAYO2.id]: (identity, digest, signature) =>
+    mayoVerify(identity, signedMessage(digest), signature),
   // Both sign the 32-byte `signedDigest`; `verify` throws when it fails.
   [WINTERNITZ.id]: (key, digest, signature) => {
     winternitz.VerifyingKey.fromBytes(key).verify(

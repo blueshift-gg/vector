@@ -31,6 +31,8 @@ solana-nostd-keccak = "0.2.0"
 pinocchio-system = "0.6.1"
 brine-ed25519 = { version = "0.7.0", features = ["fast-sha512"] }
 solana-falcon512 = "0.2.1"
+# Not on crates.io yet: a sibling checkout of blueshift-gg/solana-mayo2.
+solana-mayo2 = { path = "../solana-mayo2" }
 solana-ml-dsa = "0.1.0"
 solana-winternitz = { version = "0.3.0", default-features = false }
 solana-xmss = { version = "0.1.0", default-features = false }
@@ -45,6 +47,9 @@ codegen-units = 1
 # and don't benefit from runtime overflow checks — disabling here recovers
 # ~120k CUs on Falcon advance and ~30-40k on the other schemes.
 [profile.release.package.solana-falcon512]
+overflow-checks = false
+
+[profile.release.package.solana-mayo2]
 overflow-checks = false
 
 [profile.release.package.solana-ml-dsa]

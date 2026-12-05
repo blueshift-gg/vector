@@ -14,6 +14,9 @@ mod eip191;
 mod falcon512;
 
 #[cfg(test)]
+mod mayo2;
+
+#[cfg(test)]
 mod mldsa44;
 
 #[cfg(test)]

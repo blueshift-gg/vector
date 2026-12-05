@@ -21,7 +21,7 @@
 //! - [`verify`] — [`verify_advance_signature`], the offline check of an
 //!   `advance` signature. It returns the digest, the account's next nonce.
 //! - [`schemes`] — one module per scheme (`ed25519`, `eip191`, `falcon512`,
-//!   `mldsa44`, `secp256k1`, `winternitz`, `xmss`): its `Scheme` const, an
+//!   `mayo2`, `mldsa44`, `secp256k1`, `winternitz`, `xmss`): its `Scheme` const, an
 //!   `initialize` builder, and a signer where one exists.
 //!
 //! Everything is re-exported flat at the crate root, so either style works:
@@ -43,6 +43,6 @@ pub use digest::*;
 pub use instructions::*;
 pub use scheme::*;
 pub use schemes::{
-    ed25519::*, eip191::*, falcon512::*, mldsa44::*, secp256k1::*, winternitz::*, xmss::*,
+    ed25519::*, eip191::*, falcon512::*, mayo2::*, mldsa44::*, secp256k1::*, winternitz::*, xmss::*,
 };
 pub use verify::*;

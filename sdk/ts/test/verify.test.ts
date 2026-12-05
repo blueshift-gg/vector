@@ -20,6 +20,10 @@ import {
   eip191Identity,
   falcon512Keygen,
   mldsa44Keygen,
+  mayo2Keygen,
+  createInitializeMayo2,
+  MAYO2,
+  signAdvanceInstructionMayo2,
   createInitializeMlDsa44,
   INITIALIZE_DISCRIMINATOR,
   MLDSA44,
@@ -201,6 +205,58 @@ describe("sign → verify round trips", () => {
     );
     expect(Buffer.from(pinned).toString("hex")).toBe(
       "f15dbead82e22b65227273d9a513ddb6ef718b79d5d37746e34dac35a422d35a"
+    );
+  });
+
+  test("mayo2 (compact key as identity)", () => {
+    const keypair = mayo2Keygen(new Uint8Array(24).fill(0x88));
+    expect(keypair.publicKey.length).toBe(MAYO2.identityLen);
+    const { pre, post } = fixedIxLists();
+
+    const advance = signAdvanceInstructionMayo2(keypair, NONCE, pre, post);
+    const signature = sigOf(advance);
+    expect(signature.length).toBe(MAYO2.signatureLen);
+    const digest = verifyAdvanceSignature({ scheme: MAYO2, identity: keypair.publicKey }, NONCE, pre, post, signature);
+    expect(digest).toEqual(advanceVectorDigest(MAYO2, NONCE, keypair.publicKey, pre, post));
+
+    const badNonce = new Uint8Array(NONCE);
+    badNonce[0] ^= 0x01;
+    expect(() =>
+      verifyAdvanceSignature({ scheme: MAYO2, identity: keypair.publicKey }, badNonce, pre, post, signature)
+    ).toThrow(SignatureVerificationError);
+    // The encoded vector `s`, and the salt after it.
+    for (const at of [0, 100, 214, 215, 238]) {
+      const tampered = new Uint8Array(signature);
+      tampered[at] ^= 0x01;
+      expect(() =>
+        verifyAdvanceSignature({ scheme: MAYO2, identity: keypair.publicKey }, NONCE, pre, post, tampered)
+      ).toThrow(SignatureVerificationError);
+    }
+
+    // Registration is twelve initialize calls in six transactions; only the
+    // first carries the key.
+    const register = createInitializeMayo2(addr(0x33), keypair.publicKey);
+    expect(register.map((tx) => tx.length)).toEqual([2, 2, 2, 2, 2, 2]);
+    const calls = register.flat();
+    expect(calls[0].data.length).toBe(2 + MAYO2.identityLen);
+    for (const grow of calls.slice(1)) {
+      expect(Array.from(grow.data)).toEqual([INITIALIZE_DISCRIMINATOR]);
+      expect(grow.keys).toEqual(calls[0].keys);
+    }
+
+    // Shared with tests/mayo2.rs: identity, PDA and digest.
+    const publicKey = new Uint8Array(2928).fill(0x88);
+    const [pda, bump] = findVectorPda(MAYO2, publicKey);
+    expect(pda.toString()).toBe("6mBQ5tjXCNnfiS8hfmhZKLWAnJ5yeFY8L5FWXmQdpKsz");
+    expect(bump).toBe(251);
+    const passthrough = createPassthroughInstruction(MAYO2, publicKey, [
+      createWithdrawSubinstruction(MAYO2, publicKey, addr(9), 1234n),
+    ]);
+    const pinned = advanceVectorDigest(
+      MAYO2, new Uint8Array(32).fill(255), publicKey, [], [passthrough]
+    );
+    expect(Buffer.from(pinned).toString("hex")).toBe(
+      "11f94147447b36c0b0548302ca09d6b47e0a6e0fec3541abd0798fa4196d8eae"
     );
   });
 });
