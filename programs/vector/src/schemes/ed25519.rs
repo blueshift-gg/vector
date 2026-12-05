@@ -4,11 +4,12 @@ use solana_address::{bytes_are_curve_point, Address};
 
 use crate::scheme::{write, SigningScheme, SIGNED_LEN};
 
-/// The eight points of order dividing 8, in their canonical encodings. A key
-/// that is one of them cannot sign (its signatures never verify, or, for the
-/// non-canonical encodings of them, anyone can forge one), so it would hold
-/// the account for good or for anyone.
-const SMALL_ORDER: [[u8; 32]; 8] = [
+/// The eight points of order dividing 8, in their canonical encodings, and
+/// (0, 1) and (0, -1) with the sign bit set, which decode to the same points
+/// as x is 0. A key that is one of them cannot sign (its signatures never
+/// verify, or, for the non-canonical encodings of them, anyone can forge
+/// one), so it would hold the account for good or for anyone.
+const SMALL_ORDER: [[u8; 32]; 10] = [
     // Order 1: (0, 1).
     [
         1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -19,6 +20,16 @@ const SMALL_ORDER: [[u8; 32]; 8] = [
         0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
         0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
         0xff, 0x7f,
+    ],
+    // Order 1 and 2 again, x = 0 with the sign bit set.
+    [
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0x80,
+    ],
+    [
+        0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff,
     ],
     // Order 4: (+-sqrt(-1), 0).
     [0; 32],

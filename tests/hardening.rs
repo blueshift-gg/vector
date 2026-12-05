@@ -311,7 +311,8 @@ fn ed25519_initialize_refuses_small_order_and_non_canonical_keys() {
             weak.push(key);
         }
     }
-    // The eight canonical ones.
+    // The eight canonical ones, then (0, 1) and (0, -1) with the sign bit
+    // set: x is 0, so they decode to the same two points.
     for hex in [
         "0100000000000000000000000000000000000000000000000000000000000000",
         "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
@@ -321,6 +322,8 @@ fn ed25519_initialize_refuses_small_order_and_non_canonical_keys() {
         "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
         "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
         "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+        "0100000000000000000000000000000000000000000000000000000000000080",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
     ] {
         let bytes: Vec<u8> = (0..32)
             .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
