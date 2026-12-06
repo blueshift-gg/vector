@@ -66,10 +66,19 @@ export function createV1Transaction(params: {
   limits?: V1Limits;
 }): VersionedTransaction {
   const { feePayer, instructions, recentBlockhash, limits } = params;
+  const {
+    computeUnitLimit = DEFAULT_V1_LIMITS.computeUnitLimit,
+    loadedAccountsDataSizeLimit = DEFAULT_V1_LIMITS.loadedAccountsDataSizeLimit,
+    ...otherLimits
+  } = limits ?? {};
   const message = new TransactionMessage({
     payerKey: feePayer,
     instructions,
     recentBlockhash: recentBlockhash as TransactionMessage["recentBlockhash"],
-  }).compileToV1Message({ ...DEFAULT_V1_LIMITS, ...limits });
+  }).compileToV1Message({
+    ...otherLimits,
+    computeUnitLimit,
+    loadedAccountsDataSizeLimit,
+  });
   return new VersionedTransaction(message);
 }

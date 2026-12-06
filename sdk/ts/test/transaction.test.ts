@@ -4,12 +4,13 @@
  * transaction round-tripped through its wire format.
  */
 import { describe, expect, test } from "vitest";
-import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
+import { Keypair, MessageV1, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
 import {
   AdvanceSigner,
+  DEFAULT_V1_LIMITS,
   ED25519,
   NEVER_EXPIRES,
   SECP256K1,
@@ -250,6 +251,44 @@ describe("validUntil", () => {
       false,
       false,
     ]);
+  });
+});
+
+describe("createV1Transaction resource limits", () => {
+  test.each([
+    {
+      name: "omitted limits",
+      limits: undefined,
+      expected: DEFAULT_V1_LIMITS,
+    },
+    {
+      name: "undefined compute and account data limits",
+      limits: {
+        computeUnitLimit: undefined,
+        loadedAccountsDataSizeLimit: undefined,
+        priorityFeeLamports: 10_000n,
+      },
+      expected: { ...DEFAULT_V1_LIMITS, priorityFeeLamports: 10_000n },
+    },
+    {
+      name: "an explicit compute limit",
+      limits: { computeUnitLimit: 300_000, loadedAccountsDataSizeLimit: undefined },
+      expected: { ...DEFAULT_V1_LIMITS, computeUnitLimit: 300_000 },
+    },
+    {
+      name: "explicit account data and heap limits",
+      limits: { computeUnitLimit: undefined, loadedAccountsDataSizeLimit: 1024, heapSize: 64 * 1024 },
+      expected: { ...DEFAULT_V1_LIMITS, loadedAccountsDataSizeLimit: 1024, heapSize: 64 * 1024 },
+    },
+  ])("serializes the expected config for $name", ({ limits, expected }) => {
+    const transaction = createV1Transaction({
+      feePayer: RECEIVER,
+      instructions: [],
+      recentBlockhash: new PublicKey(new Uint8Array(32).fill(5)).toBase58(),
+      limits,
+    });
+    const message = MessageV1.deserialize(transaction.message.serialize());
+    expect(message.transactionConfig).toEqual(expected);
   });
 });
 
