@@ -6,8 +6,8 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 
 use crate::digest::advance_message;
-use crate::instructions::{create_verify_instructions, AdvanceSigner};
-use crate::scheme::{find_vector_pda, signed_nonce, VectorAccount, ADAPTER, NEVER_EXPIRES};
+use crate::instructions::AdvanceSigner;
+use crate::scheme::{find_vector_pda, signed_nonce, VectorAccount, NEVER_EXPIRES};
 
 /// Why an offline check failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,9 +26,6 @@ pub enum VerifyError {
     /// The program refused the signature for its scheme's own reason, as
     /// this `VectorError` code (a Winternitz key reused, an XMSS leaf used).
     Rejected(u32),
-    /// The instructions right before the advance are not the
-    /// [`create_verify_instructions`] of its signers.
-    NotVerified,
 }
 
 impl core::fmt::Display for VerifyError {
@@ -47,9 +44,6 @@ impl core::fmt::Display for VerifyError {
                 "the signer lists a nonce account but is given none, or the other way around",
             ),
             VerifyError::Rejected(code) => write!(f, "the program refuses it: custom error {code}"),
-            VerifyError::NotVerified => {
-                f.write_str("the instructions right before the advance are not its signers' Verify")
-            }
         }
     }
 }
@@ -135,15 +129,6 @@ pub fn verify_advance(
         return Err(VerifyError::Expired);
     }
     let signers: Vec<AdvanceSigner> = entries.iter().map(|entry| entry.signer).collect();
-    // Each adapter signer's `Verify` is right before the advance.
-    let adapters = signers.iter().filter(|signer| signer.scheme.id == ADAPTER);
-    let first = pre_instructions
-        .len()
-        .checked_sub(adapters.count())
-        .ok_or(VerifyError::NotVerified)?;
-    if pre_instructions[first..] != create_verify_instructions(&signers, first) {
-        return Err(VerifyError::NotVerified);
-    }
     let message = advance_message(
         valid_until,
         &signers,

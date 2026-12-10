@@ -177,10 +177,10 @@ export function adapterSignature(digest: Uint8Array, signature: Uint8Array): Uin
 
 /**
  * The `Verify` instructions an advance by `signers` needs, one for each
- * adapter signer: its verifier checks its signature there. They go right
+ * adapter signer: its verifier checks its signature there. Put them right
  * before the advance, in this order, after the `first` instructions of the
- * transaction, so the digest covers them: pass them as the last of its
- * `preInstructions`.
+ * transaction. The digest covers them: `advanceMessage` counts them in after
+ * its `preInstructions`.
  *
  * Accounts: `[vector_pda, instructions_sysvar]`. Data: `[state(u16 LE),
  * instruction(u16 LE), entry(u16 LE)]`, where the account's lengths and key

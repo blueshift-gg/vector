@@ -70,14 +70,7 @@ fn signed_advance(
     post: &[Instruction],
 ) -> ([Instruction; 2], [u8; 32]) {
     let verify = verify(identity);
-    let digest = advance_vector_digest(
-        &FALCON512,
-        nonce,
-        identity,
-        std::slice::from_ref(&verify),
-        post,
-        None,
-    );
+    let digest = advance_vector_digest(&FALCON512, nonce, identity, &[], post, None);
     let signature = adapter_signature(&digest, &sign(&digest, sk));
     let advance = create_advance_instruction(&FALCON512, identity, &signature);
     ([verify, advance], digest)
@@ -322,14 +315,7 @@ fn verify_refuses_an_account_that_stores_other_lengths() {
 
     let signer = AdvanceSigner::new(&scheme, &identity);
     let [verify] = create_verify_instructions(&[signer], 0).try_into().unwrap();
-    let digest = advance_vector_digest(
-        &scheme,
-        &NONCE,
-        &identity,
-        std::slice::from_ref(&verify),
-        &[],
-        None,
-    );
+    let digest = advance_vector_digest(&scheme, &NONCE, &identity, &[], &[], None);
     let signature = &sign(&digest, &world.sk)[..lengths.signature];
     let advance =
         create_advance_instruction(&scheme, &identity, &adapter_signature(&digest, signature));
@@ -384,14 +370,7 @@ fn advance_refuses_a_verify_pointed_at_another_entry() {
     ]
     .concat();
 
-    let digest = advance_vector_digest(
-        &FALCON512,
-        &NONCE,
-        &world.identity,
-        std::slice::from_ref(&verify),
-        &[],
-        None,
-    );
+    let digest = advance_vector_digest(&FALCON512, &NONCE, &world.identity, &[], &[], None);
     let signature = adapter_signature(&digest, &[0; vector_falcon512::LENGTHS.signature]);
     let advance = create_advance_instruction(&FALCON512, &world.identity, &signature);
     world.assert_refused(&[&verify, &advance], 1);
@@ -409,14 +388,7 @@ fn verify_refuses_an_account_whose_key_is_not_a_key() {
     world.account = build_vector_account(NONCE, &FALCON512, &identity, 10_000_000, &identity);
 
     let verify = verify(&identity);
-    let digest = advance_vector_digest(
-        &FALCON512,
-        &NONCE,
-        &identity,
-        std::slice::from_ref(&verify),
-        &[],
-        None,
-    );
+    let digest = advance_vector_digest(&FALCON512, &NONCE, &identity, &[], &[], None);
     let signature = adapter_signature(&digest, &sign(&digest, &world.sk));
     let advance = create_advance_instruction(&FALCON512, &identity, &signature);
     let result = process_transaction(
@@ -443,14 +415,7 @@ fn advance_refuses_the_verify_of_a_program_the_account_does_not_name() {
     // The Falcon verifier's `Verify`, on this account.
     let mut verify = verify(&identity);
     verify.program_id = FALCON512_VERIFIER;
-    let digest = advance_vector_digest(
-        &FALCON512,
-        &NONCE,
-        &identity,
-        std::slice::from_ref(&verify),
-        &[],
-        None,
-    );
+    let digest = advance_vector_digest(&FALCON512, &NONCE, &identity, &[], &[], None);
     let signature = adapter_signature(&digest, &sign(&digest, &world.sk));
     let advance = create_advance_instruction(&FALCON512, &identity, &signature);
     world.assert_refused(&[&verify, &advance], 1);
@@ -498,14 +463,7 @@ fn advance_refuses_a_verify_of_another_account() {
     // The other account holds the same key, so the signature verifies there.
     let twin = build_vector_account(NONCE, &FALCON512, &other, 10_000_000, &world.identity);
 
-    let digest = advance_vector_digest(
-        &FALCON512,
-        &NONCE,
-        &world.identity,
-        std::slice::from_ref(&verify),
-        &[],
-        None,
-    );
+    let digest = advance_vector_digest(&FALCON512, &NONCE, &world.identity, &[], &[], None);
     let signature = adapter_signature(&digest, &sign(&digest, &world.sk));
     let advance = create_advance_instruction(&FALCON512, &world.identity, &signature);
     world.assert_refused_with(
@@ -551,7 +509,7 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
         .collect();
 
     let verifies = create_verify_instructions(&signers, 0);
-    let message = advance_message(NEVER_EXPIRES, &signers, &verifies, &[], None);
+    let message = advance_message(NEVER_EXPIRES, &signers, &[], &[], None);
     let digests: Vec<[u8; 32]> = accounts
         .iter()
         .map(|(vector, _)| signer_digest(&message, &NONCE, vector, &[]))
@@ -594,36 +552,25 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
 }
 
 /// The client's offline check runs the verifier's own code: the digest
-/// alone is not a signature, and nothing verifies without its `Verify`.
+/// alone is not a signature.
 #[test]
 fn the_offline_check_is_the_verifiers() {
     let world = World::new();
     let signer = AdvanceSigner::new(&FALCON512, &world.identity);
-    let pre = [verify(&world.identity)];
-    let digest = advance_vector_digest(&FALCON512, &NONCE, &world.identity, &pre, &[], None);
+    let digest = advance_vector_digest(&FALCON512, &NONCE, &world.identity, &[], &[], None);
     let signature = sign(&digest, &world.sk);
-    let check = |nonce: &[u8; 32], pre: &[Instruction], signature: &[u8]| {
-        verify_advance_signature(
-            signer,
-            nonce,
-            pre,
-            &[],
-            None,
-            &adapter_signature(&digest, signature),
-        )
+    let check = |nonce: &[u8; 32], signature: &[u8]| {
+        let signature = adapter_signature(&digest, signature);
+        verify_advance_signature(signer, nonce, &[], &[], None, &signature)
     };
 
-    assert_eq!(check(&NONCE, &pre, &signature), Ok(digest));
+    assert_eq!(check(&NONCE, &signature), Ok(digest));
     assert_eq!(
-        check(&NONCE, &pre, &vec![0; signature.len()]),
+        check(&NONCE, &vec![0; signature.len()]),
         Err(VerifyError::SignatureInvalid)
     );
     assert_eq!(
-        check(&[0x02; 32], &pre, &signature),
+        check(&[0x02; 32], &signature),
         Err(VerifyError::SignatureInvalid)
-    );
-    assert_eq!(
-        check(&NONCE, &[], &signature),
-        Err(VerifyError::NotVerified)
     );
 }

@@ -8,7 +8,9 @@ use solana_address::Address;
 use solana_instruction::{BorrowedAccountMeta, BorrowedInstruction, Instruction};
 use solana_instructions_sysvar::construct_instructions_data;
 
-use crate::instructions::{create_multi_advance_instruction, AdvanceSigner};
+use crate::instructions::{
+    create_multi_advance_instruction, create_verify_instructions, AdvanceSigner,
+};
 use crate::scheme::{find_vector_pda, Scheme, NEVER_EXPIRES, VALID_UNTIL_LEN};
 
 /// Set each account's flags to what the runtime writes in the instructions
@@ -40,8 +42,9 @@ fn promote_to_message_flags(instructions: &mut [Instruction], fee_payer: Option<
 /// `valid_until` stays in, so every signature covers the one expiry.
 ///
 /// `signers` are the advance's, in order. The advance goes after
-/// `pre_instructions`. A passthrough is one of the pre or post instructions,
-/// so the message covers it.
+/// `pre_instructions` and the `Verify` of each adapter signer
+/// ([`create_verify_instructions`]). A passthrough is one of the pre or
+/// post instructions, so the message covers it.
 ///
 /// `fee_payer` is as in [`advance_vector_digest`].
 pub fn advance_message(
@@ -63,6 +66,8 @@ pub fn advance_message(
         .collect();
 
     let mut all: Vec<Instruction> = pre_instructions.to_vec();
+    // Each adapter signer's `Verify` goes right before the advance.
+    all.extend(create_verify_instructions(signers, all.len()));
     let advance_index = all.len();
     all.push(create_multi_advance_instruction(valid_until, &signed));
     all.extend_from_slice(post_instructions);

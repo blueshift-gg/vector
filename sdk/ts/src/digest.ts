@@ -8,6 +8,7 @@ import { NEVER_EXPIRES, readU16LE, sha256, VALID_UNTIL_LEN, writeU16LE } from ".
 import { Scheme, findVectorPda } from "./scheme.js";
 import {
   createMultiAdvanceInstruction,
+  createVerifyInstructions,
   constructInstructionsData,
 } from "./instructions.js";
 
@@ -103,7 +104,8 @@ export type AdvanceSigner = {
  * `validUntil` (the last slot the transaction may land in; default never
  * expires) stays in, so every signature covers the one expiry.
  *
- * The advance goes after `preInstructions`. A passthrough is one of the pre
+ * The advance goes after `preInstructions` and the `Verify` of each adapter
+ * signer (`createVerifyInstructions`). A passthrough is one of the pre
  * or post instructions, so the message covers it. `feePayer` only matters
  * when it is also an account of one of the instructions.
  */
@@ -121,11 +123,12 @@ export function advanceMessage(
     })),
     validUntil
   );
-  return transactionMessage(
-    [...preInstructions, advanceIx, ...postInstructions],
-    preInstructions.length,
-    feePayer
-  );
+  // Each adapter signer's `Verify` goes right before the advance.
+  const before = [
+    ...preInstructions,
+    ...createVerifyInstructions(signers, preInstructions.length),
+  ];
+  return transactionMessage([...before, advanceIx, ...postInstructions], before.length, feePayer);
 }
 
 /**

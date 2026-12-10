@@ -35,6 +35,7 @@ import {
   createV1Transaction,
   fetchVectorAccount,
   createPassthroughInstruction,
+  createVerifyInstructions,
 } from "../src/index.js";
 
 // ── PublicKey shims (spl-token@0.4 expects v1 API) ─────────────────────
@@ -222,9 +223,11 @@ export async function splMintAuthorityRoundTrip(
   const passthroughIx = createPassthroughInstruction(scheme, identity, [pdaToEoa]);
   const postIxs = [passthroughIx, mintToIx, eoaToPda];
   const advanceIx = signAdvance(currentNonce, extraPreInstructions, postIxs);
+  // An adapter account's `Verify` goes right before the advance.
+  const verifies = createVerifyInstructions([{ scheme, identity }], extraPreInstructions.length);
   await sendTx(
     connection,
-    [...extraPreInstructions, advanceIx, ...postIxs],
+    [...extraPreInstructions, ...verifies, advanceIx, ...postIxs],
     [feePayer]
   );
 

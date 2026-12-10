@@ -170,8 +170,8 @@ export function signDigestFalcon512(keypair: Falcon512Keypair, digest: Uint8Arra
 }
 
 /**
- * Sign an advance with a Falcon-512 keypair. The last of `preInstructions`
- * is the account's `Verify`, from `createVerifyInstructions`.
+ * Sign an advance with a Falcon-512 keypair. The account's `Verify`, from
+ * `createVerifyInstructions`, goes between `preInstructions` and it.
  */
 export function signAdvanceInstructionFalcon512(
   keypair: Falcon512Keypair,

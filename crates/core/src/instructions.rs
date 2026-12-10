@@ -179,10 +179,12 @@ pub fn adapter_signature(digest: &[u8; 32], signature: &[u8]) -> Vec<u8> {
 }
 
 /// The `Verify` instructions an advance by `signers` needs, one for each
-/// adapter signer: its verifier checks its signature there. They go right
+/// adapter signer: its verifier checks its signature there. Put them right
 /// before the advance, in this order, after the `first` instructions of the
-/// transaction, so the digest covers them: pass them as the last of its
-/// `pre_instructions`.
+/// transaction. The digest covers them: [`advance_message`] counts them in
+/// after its `pre_instructions`.
+///
+/// [`advance_message`]: crate::advance_message
 ///
 /// Accounts: `[vector_pda, instructions_sysvar]`. Data: a [`Pointer`] to the
 /// account's identity and to its part of the advance's data.

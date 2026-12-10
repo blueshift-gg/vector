@@ -133,7 +133,7 @@ impl Setup {
         let message = advance_message(
             VALID_UNTIL,
             &self.advance_signers(signers),
-            &self.verifies(signers),
+            &[],
             &post,
             Some(&self.fee_payer),
         );
@@ -156,10 +156,7 @@ impl Setup {
                     &signer.scheme,
                     &signer.nonce,
                     &signer.identity,
-                    &create_verify_instructions(
-                        &[AdvanceSigner::new(&signer.scheme, &signer.identity)],
-                        0,
-                    ),
+                    &[],
                     &post,
                     Some(&self.fee_payer),
                 ),
@@ -373,7 +370,7 @@ fn vectors_are_what_the_program_and_sdk_compute() {
     let digests = verify_advance(
         VALID_UNTIL,
         &entries,
-        &setup.verifies(&signers),
+        &[],
         &[setup.passthrough(&signers[0].identity)],
         Some(&setup.fee_payer),
         Some(VALID_UNTIL),
@@ -387,7 +384,7 @@ fn vectors_are_what_the_program_and_sdk_compute() {
     assert!(verify_advance(
         VALID_UNTIL,
         &swapped,
-        &setup.verifies(&signers),
+        &[],
         &[setup.passthrough(&signers[0].identity)],
         Some(&setup.fee_payer),
         None,

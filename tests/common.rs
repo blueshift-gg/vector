@@ -221,9 +221,9 @@ pub fn run_round_trip_spl<F>(
         mint_to_ix.clone(),
         eoa_to_pda_ix.clone(),
     ];
-    let advance_ix = sign_advance(&NONCE, &pre_ixs, &post_ixs);
+    let advance_ix = sign_advance(&NONCE, &[], &post_ixs);
 
-    let next_nonce = advance_vector_digest(scheme, &NONCE, identity, &pre_ixs, &post_ixs, None);
+    let next_nonce = advance_vector_digest(scheme, &NONCE, identity, &[], &post_ixs, None);
 
     let expected_vector_data =
         expected_advanced_data(next_nonce, scheme, identity, stored_identity);

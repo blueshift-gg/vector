@@ -219,7 +219,7 @@ describe("vector-multi", () => {
     ];
     // Dave's `Verify`, where the Falcon-512 verifier checks his signature.
     const verifies = createVerifyInstructions(signers, 0);
-    const message = advanceMessage(signers, verifies, [], feePayer.publicKey);
+    const message = advanceMessage(signers, [], [], feePayer.publicKey);
     const digests = [
       signerDigest(message, alice.nonce, alicePda),
       signerDigest(message, bob.nonce, bobPda),

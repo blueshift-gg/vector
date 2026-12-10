@@ -261,7 +261,6 @@ export function verifyAdvanceSignature(
 ): Uint8Array {
   const { scheme, identity } = signer;
   const signedOver = resolveNonce(nonce);
-  checkVerifies([signer], preInstructions);
   const message = advanceMessage([signer], preInstructions, postInstructions, feePayer, validUntil);
   const digest = signerDigest(message, signedOver, findVectorPda(scheme, identity)[0], {
     nextKey: signer.nextKey,

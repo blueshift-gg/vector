@@ -81,7 +81,7 @@ test("every scheme's account, digest and instruction bytes match Rust", () => {
   expect(json(passthrough)).toEqual(fixture.passthrough);
   expect(verifies.map(json)).toEqual(fixture.verifies);
 
-  const message = advanceMessage(signers, verifies, [passthrough], feePayer, validUntil);
+  const message = advanceMessage(signers, [], [passthrough], feePayer, validUntil);
   expect(hex(message)).toBe(fixture.message);
 
   for (const s of listed) {
@@ -96,14 +96,7 @@ test("every scheme's account, digest and instruction bytes match Rust", () => {
     );
     const alone =
       s.scheme.nextKeyLen === 0
-        ? advanceVectorDigest(
-            s.scheme,
-            s.nonce,
-            s.identity,
-            createVerifyInstructions([s], 0),
-            [passthrough],
-            feePayer
-          )
+        ? advanceVectorDigest(s.scheme, s.nonce, s.identity, [], [passthrough], feePayer)
         : rotatingAdvanceVectorDigest(
             s.scheme,
             s.nonce,

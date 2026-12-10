@@ -84,7 +84,7 @@ describe("vector-falcon512", () => {
     const advanceIx = signAdvanceInstructionFalcon512(
       FALCON_KP,
       currentNonce,
-      VERIFY,
+      [],
       [],
       feePayer.publicKey
     );
@@ -96,7 +96,7 @@ describe("vector-falcon512", () => {
       FALCON512,
       currentNonce,
       FALCON_IDENTITY,
-      VERIFY,
+      [],
       [],
       feePayer.publicKey
     );
@@ -124,8 +124,7 @@ describe("vector-falcon512", () => {
           pre,
           post,
           feePayer.publicKey
-        ),
-      VERIFY
+        )
     );
   });
 
@@ -161,7 +160,7 @@ describe("vector-falcon512", () => {
     const advanceIx = signAdvanceInstructionFalcon512(
       FALCON_KP,
       currentNonce,
-      VERIFY,
+      [],
       [passthroughIx],
       feePayer.publicKey
     );
@@ -172,7 +171,7 @@ describe("vector-falcon512", () => {
       FALCON512,
       currentNonce,
       FALCON_IDENTITY,
-      VERIFY,
+      [],
       [passthroughIx],
       feePayer.publicKey
     );
@@ -198,7 +197,7 @@ describe("vector-falcon512", () => {
     const advanceIx = signAdvanceInstructionFalcon512(
       FALCON_KP,
       currentNonce,
-      VERIFY,
+      [],
       [passthroughIx],
       feePayer.publicKey
     );
