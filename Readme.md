@@ -321,7 +321,7 @@ The seed is the SHA-256 of the key given to `Initialize`, for every scheme. It i
 | Adapter     | 112 B + key (EIP-191: 132 B, Secp256k1: 145 B, Winternitz: 153 B, XMSS: 157 B, Falcon-512: 1136 B) | verifier, lengths, key, as given |
 | ML-DSA-44   | 21,932 B           | 1,312 B public key + 20,544 B prepared key |
 
-Two schemes cannot share a PDA: the scheme byte is one of the seeds, so the same identity bytes derive a different address under each scheme. The header's scheme byte is what the program routes on.
+Two schemes cannot share a PDA: the scheme byte is one of the seeds, and an adapter account's identity starts with its verifier and lengths, so the same key derives a different address under each scheme and each verifier. The header's scheme byte is what the program routes on.
 
 ## Initialization
 A Vector account is created via the `initialize` instruction, which allocates the `76 + stored_identity_len` byte PDA. Instruction data: `[disc, scheme, ...key]` (the only instruction that carries the scheme byte), where `key` is the identity:
