@@ -2,8 +2,8 @@
 //! the Falcon verifier program checks the signature, in a `Verify`
 //! instruction right before the `Advance`.
 //!
-//! The identity is the verifier, the lengths and the 897-byte wire public
-//! key, which is also what the account stores.
+//! The identity is the verifier, the lengths and the prepared form of the
+//! 897-byte wire public key, which is also what the account stores.
 
 use mollusk_svm::{
     program::keyed_account_for_system_program,
@@ -45,7 +45,10 @@ fn sign(digest: &[u8; 32], sk: &falcon512::SecretKey) -> Vec<u8> {
 /// A new key, and the identity of its account.
 fn keypair() -> (falcon512::SecretKey, Vec<u8>) {
     let (pk, sk) = falcon512::keypair();
-    (sk, falcon512_identity(pk.as_bytes().try_into().unwrap()))
+    (
+        sk,
+        falcon512_identity(pk.as_bytes().try_into().unwrap()).unwrap(),
+    )
 }
 
 /// The `Verify` of an advance by `identity` alone, with nothing before it.
@@ -82,10 +85,9 @@ fn signed_advance(
 fn initialize() {
     let mollusk = mollusk();
 
-    let (_sk, identity) = keypair();
-    let key = identity[identity.len() - vector_falcon512::IDENTITY_LEN..]
-        .try_into()
-        .unwrap();
+    let (pk, _sk) = falcon512::keypair();
+    let key = pk.as_bytes().try_into().unwrap();
+    let identity = falcon512_identity(key).unwrap();
 
     let (system_program, system_program_account) = keyed_account_for_system_program();
     let (payer, payer_account) = (
@@ -94,7 +96,7 @@ fn initialize() {
     );
     let (vector, _bump) = find_vector_pda(&FALCON512, &identity);
 
-    let init_ix = create_initialize_falcon512(&payer, key);
+    let init_ix = create_initialize_falcon512(&payer, key).unwrap();
 
     let accounts = vec![
         (payer, payer_account),
@@ -391,6 +393,40 @@ fn advance_refuses_a_verify_pointed_at_another_entry() {
     let signature = adapter_signature(&digest, &[0; vector_falcon512::LENGTHS.signature]);
     let advance = create_advance_instruction(&FALCON512, &world.identity, &signature);
     world.assert_refused(&[&verify, &advance], 1);
+}
+
+/// `Initialize` stores the key as given, so the verifier checks it every
+/// time: an account whose key has a coefficient out of range never verifies.
+#[test]
+fn verify_refuses_an_account_whose_key_is_not_a_key() {
+    let mut world = World::new();
+    let mut identity = world.identity.clone();
+    let last = identity.len() - 2;
+    identity[last..].copy_from_slice(&u16::MAX.to_le_bytes());
+    world.vector = find_vector_pda(&FALCON512, &identity).0;
+    world.account = build_vector_account(NONCE, &FALCON512, &identity, 10_000_000, &identity);
+
+    let verify = verify(&identity);
+    let digest = advance_vector_digest(
+        &FALCON512,
+        &NONCE,
+        &identity,
+        std::slice::from_ref(&verify),
+        &[],
+        None,
+    );
+    let signature = adapter_signature(&digest, &sign(&digest, &world.sk));
+    let advance = create_advance_instruction(&FALCON512, &identity, &signature);
+    let result = process_transaction(
+        &world.mollusk,
+        &[&verify, &advance],
+        &[(world.vector, world.account.clone())],
+        &[],
+    );
+    assert_eq!(
+        result.program_result,
+        TransactionProgramResult::Failure(0, ProgramError::InvalidAccountData)
+    );
 }
 
 /// The account names another verifier than the program that says yes.

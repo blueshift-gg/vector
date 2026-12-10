@@ -42,7 +42,7 @@ import { createVerifyInstructions } from "./instructions.js";
 import { ED25519 } from "./schemes/ed25519.js";
 import { EIP191, eip191EnvelopeHash } from "./schemes/eip191.js";
 import { SECP256K1 } from "./schemes/secp256k1.js";
-import { falcon512Identity } from "./schemes/falcon512.js";
+import { falcon512Identity, falcon512WirePubkey } from "./schemes/falcon512.js";
 import { MLDSA44 } from "./schemes/mldsa44.js";
 import { WINTERNITZ } from "./schemes/winternitz.js";
 import { XMSS } from "./schemes/xmss.js";
@@ -518,8 +518,8 @@ const VERIFIERS: Record<
   [EIP191.id]: verifyEip191,
   // What the account's verifier checks on chain. Falcon-512 is the one known here.
   [ADAPTER]: (identity, digest, signature) => {
-    // Past the verifier and the lengths.
-    const key = identity.subarray(36);
+    // Past the verifier and the lengths: the prepared key.
+    const key = falcon512WirePubkey(identity.subarray(36));
     if (!bytesEqual(identity, falcon512Identity(key))) {
       throw new IdentityMismatchError("the account's verifier is not a program this SDK knows");
     }

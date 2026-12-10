@@ -32,6 +32,10 @@ pub const STATE: usize = VectorAccount::HEADER_LEN + VERIFIER_LEN;
 /// What an adapter account stores before its identity.
 pub const PREFIX_LEN: usize = VERIFIER_LEN + Lengths::LEN;
 
+// A verifier may read its identity in place: account data is 8-byte aligned,
+// and so is the identity in it.
+const _: () = assert!((VectorAccount::HEADER_LEN + PREFIX_LEN).is_multiple_of(8));
+
 /// The scheme of an adapter account whose identity is `identity_len` bytes.
 /// Its key is everything the account stores, so the address commits to the
 /// verifier and the lengths; its signature is the digest and then the

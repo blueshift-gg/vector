@@ -61,8 +61,8 @@ describe("vector-falcon512", () => {
     (connection as any)._rpcWebSocket?.close();
   });
 
-  // The account stores its verifier, its lengths and the wire pubkey as
-  // given: one `initialize`.
+  // The account stores its verifier, its lengths and the prepared key, as
+  // the client computed them: one `initialize`.
   test("initialize falcon512 vector account", async () => {
     const ix = createInitializeFalcon512(feePayer.publicKey, FALCON_KP.publicKey);
     const tx = [ix];

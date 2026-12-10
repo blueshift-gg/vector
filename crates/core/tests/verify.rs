@@ -165,7 +165,7 @@ fn eip191_round_trip_high_s_twin_and_legacy_v() {
 #[test]
 fn falcon512_round_trip() {
     let (pk, sk) = pq_falcon::keypair();
-    let wire = falcon512_identity(pk.as_bytes().try_into().unwrap());
+    let wire = falcon512_identity(pk.as_bytes().try_into().unwrap()).unwrap();
     let (mut pre, post) = fixed_ix_lists();
     // An adapter account: its verifier's `Verify` goes right before the
     // advance.
