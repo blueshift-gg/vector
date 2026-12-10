@@ -1,37 +1,48 @@
 use pinocchio::{
     error::ProgramError,
-    sysvars::{clock::Clock, instructions::Instructions, Sysvar},
+    sysvars::{
+        clock::Clock,
+        instructions::{Instructions, IntrospectedInstruction},
+        Sysvar,
+    },
     AccountView, ProgramResult,
 };
 use solana_nostd_sha256::hashv;
+use vector_verifier::Entry;
 
 use crate::{
     error::VectorError,
     instructions::top_level_only,
-    scheme::VALID_UNTIL_LEN,
-    schemes::adapter,
     state::{NonceAccount, VectorAccount},
 };
 
+/// Length of `Advance` data: `valid_until`, a slot (u64 LE).
+pub const VALID_UNTIL_LEN: usize = 8;
+
+/// A `valid_until` that never expires.
+pub const NEVER_EXPIRES: u64 = u64::MAX;
+
 /// # Advance
 ///
-/// Verify that every listed account signed this transaction, and move each
+/// Check that every listed account signed this transaction, and move each
 /// account to its next nonce. It runs no CPI: pair it with `Passthrough`.
 ///
-/// An adapter account's signature is its verifier's to check: `Advance`
-/// requires that program's `Verify` right before it (see
-/// [`adapter`](crate::schemes::adapter)).
+/// The program checks no signature. Each account names a verifier program,
+/// and the instructions right before this one are the verifiers' `Verify`s,
+/// one for each signer, in order: each carries a digest, the signature over
+/// it and the signer's next key, and fails unless the signature is the
+/// account's (see [`vector_verifier`]). `Advance` checks that each digest is
+/// the one this transaction makes.
 ///
-/// Every signer signs the same message, the whole transaction with this
-/// instruction's next keys and signatures left out: its `valid_until` stays
-/// in, so every signature covers the one expiry. Each signer's digest then
-/// covers its own next key, so the signatures are the only bytes nobody
-/// signs.
+/// Every signer signs the same message: every instruction of the
+/// transaction but those `Verify`s, which hold the signatures, and then the
+/// index of this one. Each signer's digest then covers its own nonce,
+/// address and next key.
 ///
 /// > Check the slot is not past `valid_until`
-/// > Hash the transaction without the next keys and signatures into the message
-/// > For each account, verify its signature over `"vector:" || digest`, where
-/// >   `digest = SHA256(message || nonce || address || next_key)`
+/// > Hash the transaction without the `Verify`s into the message
+/// > For each account, check that its `Verify` is of its verifier, about
+/// >   it, and over `digest = SHA256(message || nonce || address || next_key)`
 /// > Store that digest as the account's next nonce, and its next key
 ///
 /// A signer signs over its account's own nonce, or over a nonce account of
@@ -41,8 +52,12 @@ use crate::{
 /// signed over different ones land in any order; moving the vector's own
 /// nonce cancels them all.
 ///
-/// An account listed twice is advanced twice, and needs a signature for
+/// An account listed twice is advanced twice, and needs a `Verify` for
 /// each: the second is over the nonce the first stored.
+///
+/// A next key replaces the identity. Every `Verify` ran before this
+/// instruction, against the identity as it was: so an account that takes a
+/// next key is listed once, and signs over its own nonce.
 ///
 /// Accounts:
 ///
@@ -55,24 +70,14 @@ use crate::{
 /// - valid_until: u64 LE, the last slot the transaction may land in, for
 ///   every signer; `u64::MAX` for none. The message covers it
 ///
-/// then, for each account in order:
-///
-/// - next_key: as long as its scheme says (none for a scheme whose key never
-///   changes)
-/// - signature: as long as its scheme says; for an adapter account, the
-///   digest and then the verifier's signature
-///
 /// Account Checks:
-/// - Vector: at least one, each owned by the program, complete, of a known
-///   scheme
+/// - Vector: at least one, each a vector account
 /// - Nonce: one of the vector before it, past the slot it was created in
 /// - InstructionsSysvar: the instructions sysvar
-/// - Adapter: the instructions before this one are the `Verify`s of its
-///   adapter signers, the first signer's nearest
 pub struct Advance<'a> {
     vectors: &'a mut [AccountView],
     instructions_sysvar: &'a AccountView,
-    data: &'a [u8],
+    valid_until: u64,
 }
 
 impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Advance<'a> {
@@ -90,10 +95,13 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Advance<'a> {
             return Err(ProgramError::NotEnoughAccountKeys);
         }
 
+        let valid_until = <[u8; VALID_UNTIL_LEN]>::try_from(data)
+            .map_err(|_| ProgramError::InvalidInstructionData)?;
+
         Ok(Self {
             vectors,
             instructions_sysvar,
-            data,
+            valid_until: u64::from_le_bytes(valid_until),
         })
     }
 }
@@ -102,20 +110,26 @@ impl<'a> Advance<'a> {
     pub const DISCRIMINATOR: &'a u8 = &0;
 
     pub fn process(&mut self) -> ProgramResult {
-        let (valid_until, mut data) = self
-            .data
-            .split_first_chunk::<VALID_UNTIL_LEN>()
-            .ok_or(ProgramError::InvalidInstructionData)?;
         // The slot is checked before anything is hashed: an expired one is
         // cheap.
         let slot = Clock::get()?.slot;
-        if slot > u64::from_le_bytes(*valid_until) {
+        if slot > self.valid_until {
             return Err(VectorError::Expired.into());
         }
-        let message = message(self.instructions_sysvar, data.len())?;
-        let mut accounts = &mut *self.vectors;
-        let mut verified = 0;
 
+        let instructions = Instructions::try_from(self.instructions_sysvar)?;
+        let advance = instructions.load_current_index();
+        // The `Verify`s are the instructions right before this one, as many
+        // as there are signers: every account but the nonce accounts.
+        let signers = self.vectors.iter().filter(|a| !NonceAccount::is(a)).count();
+        let mut verify = u16::try_from(signers)
+            .ok()
+            .and_then(|signers| advance.checked_sub(signers))
+            .ok_or(ProgramError::MissingRequiredSignature)?;
+        let message = message(self.instructions_sysvar, verify, advance)?;
+        let advance = instructions.load_instruction_at(advance.into())?;
+
+        let mut accounts = &mut *self.vectors;
         while let [vector, rest @ ..] = core::mem::take(&mut accounts) {
             // A nonce account right after the vector holds the nonce it signs.
             let listed = rest.first().is_some_and(NonceAccount::is);
@@ -128,64 +142,82 @@ impl<'a> Advance<'a> {
                 .map(|nonce| NonceAccount::borrow(nonce, &address, slot))
                 .transpose()?;
             let mut account = VectorAccount::borrow(vector)?;
-            let scheme = VectorAccount::scheme(&account)?;
             let (header, identity) = VectorAccount::split(&mut account)?;
-            // Where this signer's part of the instruction's data starts,
-            // after the discriminator.
-            let entry = 1 + self.data.len() - data.len();
-            match &mut external {
-                Some(external) => {
-                    let mut nonce = external.signed(&header.nonce);
-                    (scheme.advance)(identity, &mut nonce, &message, &address, &mut data)?;
-                    external.nonce = nonce;
-                }
-                None => {
-                    (scheme.advance)(identity, &mut header.nonce, &message, &address, &mut data)?
-                }
-            }
-            // The adapter checked the digest: its verifier checks the
-            // signature, in the instruction before this one, or before the
-            // `Verify` of the adapter signer listed before it.
-            if scheme.id == adapter::ID {
-                adapter::verified(
-                    self.instructions_sysvar,
-                    identity,
-                    &address,
-                    entry,
-                    verified,
-                )?;
-                verified += 1;
-            }
-        }
 
-        // The data was next keys and signatures and nothing else.
-        if !data.is_empty() {
-            return Err(ProgramError::InvalidInstructionData);
+            // This signer's `Verify`: of its verifier, about this account.
+            let verified = instructions.load_instruction_at(verify.into())?;
+            verify += 1;
+            if verified.get_program_id().as_array() != &header.verifier
+                || !is_account(&verified, 0, &address)
+            {
+                return Err(ProgramError::MissingRequiredSignature);
+            }
+            let entry = Entry::parse(verified.get_instruction_data(), identity.len())
+                .ok_or(ProgramError::InvalidInstructionData)?;
+
+            let nonce = match &mut external {
+                Some(external) => external.signed(&header.nonce),
+                None => header.nonce,
+            };
+            let digest = hashv(&[
+                &message,
+                &nonce,
+                &address,
+                entry.next_key.unwrap_or_default(),
+            ]);
+            if *entry.digest != digest {
+                return Err(ProgramError::MissingRequiredSignature);
+            }
+
+            if let Some(next_key) = entry.next_key {
+                // Its `Verify` read the identity this replaces: a second
+                // one, or one over another nonce, would be the same key
+                // signing again.
+                let listed = (0..advance.num_account_metas())
+                    .filter(|&index| is_account(&advance, index, &address))
+                    .count();
+                if listed != 1 || external.is_some() {
+                    return Err(VectorError::KeyRotates.into());
+                }
+                // As long as the identity: `Entry::parse` took that many.
+                identity.copy_from_slice(next_key);
+            }
+            match &mut external {
+                Some(external) => external.nonce = digest,
+                None => header.nonce = digest,
+            }
         }
         Ok(())
     }
 }
 
-/// The SHA-256 of the transaction with the executing `Advance`'s last
-/// `cut` bytes (its next keys and signatures) cut out.
-fn message(instructions_sysvar: &AccountView, cut: usize) -> Result<[u8; 32], ProgramError> {
-    let instructions = Instructions::try_from(instructions_sysvar)?;
-    let data = instructions_sysvar.try_borrow()?;
-    let advance = instructions.load_instruction_at(instructions.load_current_index().into())?;
+/// Whether the account at `index` of `instruction` is the one at `address`.
+fn is_account(instruction: &IntrospectedInstruction, index: usize, address: &[u8; 32]) -> bool {
+    instruction
+        .get_instruction_account_at(index)
+        .is_ok_and(|account| account.key.as_array() == address)
+}
 
-    // Where this instruction's data ends in the sysvar, and the signed
-    // bytes before it.
-    let advance_data = advance.get_instruction_data();
-    let end = (advance_data.as_ptr() as usize)
-        .wrapping_sub(data.as_ptr() as usize)
-        .wrapping_add(advance_data.len());
-    let (before, after) = data
-        .split_at_checked(end)
-        .ok_or(ProgramError::InvalidInstructionData)?;
-    let signed = before
-        .len()
-        .checked_sub(cut)
-        .and_then(|len| before.get(..len))
-        .ok_or(ProgramError::InvalidInstructionData)?;
-    Ok(hashv(&[signed, after]))
+/// The SHA-256 of every instruction of the transaction as the sysvar holds
+/// them, without those from `verify` up to `advance`, and then the index of
+/// the executing instruction, which ends the sysvar.
+fn message(
+    instructions_sysvar: &AccountView,
+    verify: u16,
+    advance: u16,
+) -> Result<[u8; 32], ProgramError> {
+    let data = instructions_sysvar.try_borrow()?;
+    // The sysvar starts with the number of instructions and where each
+    // starts in it (u16 LE each).
+    let start = |index: u16| {
+        let offset = data.get(2 + 2 * usize::from(index)..)?.first_chunk()?;
+        Some(usize::from(u16::from_le_bytes(*offset)))
+    };
+    start(0)
+        .zip(start(verify))
+        .zip(start(advance))
+        .and_then(|((first, verify), advance)| {
+            Some(hashv(&[data.get(first..verify)?, data.get(advance..)?]))
+        })
+        .ok_or(ProgramError::InvalidInstructionData)
 }

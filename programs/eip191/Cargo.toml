@@ -3,7 +3,7 @@ name = "vector-eip191"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "EIP-191 secp256k1 verifier for Vector adapter accounts"
+description = "EIP-191 secp256k1 verifier for Vector accounts"
 
 [lib]
 crate-type = ["cdylib", "lib"]

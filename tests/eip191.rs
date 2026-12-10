@@ -5,8 +5,8 @@ use mollusk_svm::{program::keyed_account_for_system_program, result::Check};
 use solana_account::Account;
 use solana_address::Address;
 use vector_adapter::{
-    create_initialize_secp256k1_eip191, eip191_identity, secp256k1_eip191_eth_address,
-    sign_advance_instruction_secp256k1_eip191, EIP191,
+    create_initialize_secp256k1_eip191, secp256k1_eip191_eth_address,
+    sign_advance_instructions_secp256k1_eip191, EIP191,
 };
 use vector_core::{
     advance_vector_digest, create_close_subinstruction, create_passthrough_instruction,
@@ -14,8 +14,8 @@ use vector_core::{
 };
 
 use crate::common::{
-    build_vector_account, expected_advanced_data, mollusk, process_transaction, run_round_trip_spl,
-    verify_ix, NONCE, SECP256K1_PRIVKEY,
+    account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction,
+    run_round_trip_spl, NONCE, SECP256K1_PRIVKEY,
 };
 
 fn signing_key() -> Secp256k1SigningKey {
@@ -26,7 +26,7 @@ fn signing_key() -> Secp256k1SigningKey {
 fn initialize() {
     let mollusk = mollusk();
     let key = signing_key();
-    let identity = eip191_identity(&secp256k1_eip191_eth_address(&key));
+    let identity = secp256k1_eip191_eth_address(&key);
 
     let (system_program, system_program_account) = keyed_account_for_system_program();
     let (payer, payer_account) = (
@@ -36,7 +36,7 @@ fn initialize() {
     let (vector, _bump) = find_vector_pda(&EIP191, &identity);
     let vector_account = Account::default();
 
-    let init_ix = create_initialize_secp256k1_eip191(&payer, &secp256k1_eip191_eth_address(&key));
+    let init_ix = create_initialize_secp256k1_eip191(&payer, &identity);
 
     let accounts = vec![
         (payer, payer_account),
@@ -51,7 +51,7 @@ fn initialize() {
             Check::success(),
             Check::account(&vector)
                 .owner(&PROGRAM_ID)
-                .space(EIP191.account_len)
+                .space(account_len(&identity))
                 .build(),
         ],
     );
@@ -61,18 +61,18 @@ fn initialize() {
 fn advance_empty() {
     let mollusk = mollusk();
     let key = signing_key();
-    let identity = eip191_identity(&secp256k1_eip191_eth_address(&key));
+    let identity = secp256k1_eip191_eth_address(&key);
 
     let (vector, _) = find_vector_pda(&EIP191, &identity);
     let vector_account = build_vector_account(
         NONCE,
         &EIP191,
         &identity,
-        mollusk.sysvars.rent.minimum_balance(EIP191.account_len),
+        mollusk.sysvars.rent.minimum_balance(account_len(&identity)),
         &identity,
     );
 
-    let advance_ix = sign_advance_instruction_secp256k1_eip191(&key, &NONCE, &[], &[], None);
+    let advance_ixs = sign_advance_instructions_secp256k1_eip191(&key, &NONCE, &[], &[], None);
 
     let next_nonce = advance_vector_digest(&EIP191, &NONCE, &identity, &[], &[], None);
     let expected_vector_data = expected_advanced_data(next_nonce, &EIP191, &identity, &identity);
@@ -81,7 +81,7 @@ fn advance_empty() {
 
     let result = process_transaction(
         &mollusk,
-        &[&verify_ix(&EIP191, &identity, 0), &advance_ix],
+        &advance_ixs.iter().collect::<Vec<_>>(),
         &accounts,
         &[
             Check::success(),
@@ -94,9 +94,9 @@ fn advance_empty() {
 #[test]
 fn advance_round_trips_spl_mint_authority() {
     let key = signing_key();
-    let identity = eip191_identity(&secp256k1_eip191_eth_address(&key));
-    run_round_trip_spl(&EIP191, &identity, &identity, |nonce, pre, post| {
-        sign_advance_instruction_secp256k1_eip191(&key, nonce, pre, post, None)
+    let identity = secp256k1_eip191_eth_address(&key);
+    run_round_trip_spl(&EIP191, &identity, &[], |nonce, pre, post| {
+        sign_advance_instructions_secp256k1_eip191(&key, nonce, pre, post, None)
     });
 }
 
@@ -104,9 +104,9 @@ fn advance_round_trips_spl_mint_authority() {
 fn close_via_advance() {
     let mollusk = mollusk();
     let key = signing_key();
-    let identity = eip191_identity(&secp256k1_eip191_eth_address(&key));
+    let identity = secp256k1_eip191_eth_address(&key);
 
-    let vector_lamports = mollusk.sysvars.rent.minimum_balance(EIP191.account_len);
+    let vector_lamports = mollusk.sysvars.rent.minimum_balance(account_len(&identity));
     let (vector, _) = find_vector_pda(&EIP191, &identity);
     let vector_account =
         build_vector_account(NONCE, &EIP191, &identity, vector_lamports, &identity);
@@ -119,7 +119,7 @@ fn close_via_advance() {
 
     let close_sub = create_close_subinstruction(&EIP191, &identity, &eoa);
     let passthrough_ix = create_passthrough_instruction(&EIP191, &identity, &[close_sub]);
-    let advance_ix = sign_advance_instruction_secp256k1_eip191(
+    let advance_ixs = sign_advance_instructions_secp256k1_eip191(
         &key,
         &NONCE,
         &[],
@@ -131,11 +131,10 @@ fn close_via_advance() {
 
     process_transaction(
         &mollusk,
-        &[
-            &verify_ix(&EIP191, &identity, 0),
-            &advance_ix,
-            &passthrough_ix,
-        ],
+        &advance_ixs
+            .iter()
+            .chain([&passthrough_ix])
+            .collect::<Vec<_>>(),
         &accounts,
         &[
             Check::success(),
@@ -151,9 +150,9 @@ fn close_via_advance() {
 fn withdraw_via_advance() {
     let mollusk = mollusk();
     let key = signing_key();
-    let identity = eip191_identity(&secp256k1_eip191_eth_address(&key));
+    let identity = secp256k1_eip191_eth_address(&key);
 
-    let rent_min = mollusk.sysvars.rent.minimum_balance(EIP191.account_len);
+    let rent_min = mollusk.sysvars.rent.minimum_balance(account_len(&identity));
     let starting_vector_lamports = rent_min + 5_000_000;
     let withdraw_amount = 3_000_000u64;
 
@@ -174,7 +173,7 @@ fn withdraw_via_advance() {
 
     let withdraw_sub = create_withdraw_subinstruction(&EIP191, &identity, &eoa, withdraw_amount);
     let passthrough_ix = create_passthrough_instruction(&EIP191, &identity, &[withdraw_sub]);
-    let advance_ix = sign_advance_instruction_secp256k1_eip191(
+    let advance_ixs = sign_advance_instructions_secp256k1_eip191(
         &key,
         &NONCE,
         &[],
@@ -186,11 +185,10 @@ fn withdraw_via_advance() {
 
     process_transaction(
         &mollusk,
-        &[
-            &verify_ix(&EIP191, &identity, 0),
-            &advance_ix,
-            &passthrough_ix,
-        ],
+        &advance_ixs
+            .iter()
+            .chain([&passthrough_ix])
+            .collect::<Vec<_>>(),
         &accounts,
         &[
             Check::success(),

@@ -3,7 +3,7 @@ name = "vector-secp256k1"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Plain secp256k1 ECDSA verifier for Vector adapter accounts"
+description = "Plain secp256k1 ECDSA verifier for Vector accounts"
 
 [lib]
 crate-type = ["cdylib", "lib"]

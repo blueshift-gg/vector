@@ -15,16 +15,14 @@ import {
   advanceMessage,
   advanceVectorDigest,
   createV1Transaction,
-  createVerifyInstructions,
-  createMultiAdvanceInstruction,
+  createMultiAdvanceInstructions,
   createMultiPassthroughInstruction,
   createWithdrawSubinstruction,
   ed25519Identity,
   findVectorPda,
   secp256k1CompressedPubkey,
-  secp256k1Identity,
   signDigestSecp256k1,
-  signAdvanceInstructionEd25519,
+  signAdvanceInstructionsEd25519,
   signedMessage,
   signedNonce,
   signerDigest,
@@ -37,7 +35,7 @@ import {
 const ED_KEY = new Uint8Array(32).fill(0x42);
 const SECP_KEY = new Uint8Array(32).fill(0x43);
 const ED_IDENTITY = ed25519Identity(ED_KEY);
-const SECP_IDENTITY = secp256k1Identity(secp256k1CompressedPubkey(SECP_KEY));
+const SECP_IDENTITY = secp256k1CompressedPubkey(SECP_KEY);
 const [ED_VECTOR] = findVectorPda(ED25519, ED_IDENTITY);
 const [SECP_VECTOR] = findVectorPda(SECP256K1, SECP_IDENTITY);
 const RECEIVER = new PublicKey(new Uint8Array(32).fill(9));
@@ -79,7 +77,7 @@ function post() {
 
 /**
  * An advance of an Ed25519 and a secp256k1 signer, signed, behind the
- * `Verify` of the latter. `edNonce` is what the Ed25519 signer signs over,
+ * `Verify` of each. `edNonce` is what the Ed25519 signer signs over,
  * the nonce account's if it lists one.
  */
 function twoSigners(options: { nonceAccount?: PublicKey; validUntil?: bigint; edNonce?: Uint8Array } = {}) {
@@ -97,14 +95,16 @@ function twoSigners(options: { nonceAccount?: PublicKey; validUntil?: bigint; ed
     options.edNonce ?? (options.nonceAccount ? signedNonce(NONCE_ACCOUNT_NONCE, ED_NONCE) : ED_NONCE);
   const edDigest = signerDigest(message, edNonce, ED_VECTOR);
   const secpDigest = signerDigest(message, SECP_NONCE, SECP_VECTOR);
-  const advance = createMultiAdvanceInstruction(
-    [
-      { ...listed[0], signature: signers.ed25519(edDigest) },
-      { ...listed[1], signature: signers.secp256k1(secpDigest) },
-    ],
-    options.validUntil
-  );
-  const transaction = [...createVerifyInstructions(listed, 0), advance, ...instructions];
+  const transaction = [
+    ...createMultiAdvanceInstructions(
+      [
+        { ...listed[0], digest: edDigest, signature: signers.ed25519(edDigest) },
+        { ...listed[1], digest: secpDigest, signature: signers.secp256k1(secpDigest) },
+      ],
+      options.validUntil
+    ),
+    ...instructions,
+  ];
   return { transaction, edDigest, secpDigest, instructions };
 }
 
@@ -113,7 +113,7 @@ describe("an advance of several signers", () => {
     const { transaction, edDigest, secpDigest } = twoSigners();
     const result = verifyAdvanceTransaction({ transaction, vectors });
     expect(result.ok).toBe(true);
-    expect(result.advanceIndex).toBe(1);
+    expect(result.advanceIndex).toBe(2);
     expect(result.signers.map((s) => s.vector.toBase58())).toEqual([
       ED_VECTOR.toBase58(),
       SECP_VECTOR.toBase58(),
@@ -127,9 +127,9 @@ describe("an advance of several signers", () => {
   test("a change to the transaction fails every signer", () => {
     const { transaction } = twoSigners();
     // The last byte of the passthrough's data is in the withdraw's amount.
-    const changed = transaction[2].data.slice();
+    const changed = transaction[3].data.slice();
     changed[changed.length - 1] ^= 1;
-    transaction[2].data = changed;
+    transaction[3].data = changed;
     const result = verifyAdvanceTransaction({ transaction, vectors });
     expect(result.ok).toBe(false);
     expect(result.signers.map((s) => s.ok)).toEqual([false, false]);
@@ -153,20 +153,26 @@ describe("an advance of several signers", () => {
     const message = advanceMessage(listed, [], instructions);
     const first = signerDigest(message, ED_NONCE, ED_VECTOR);
     const second = signerDigest(message, first, ED_VECTOR);
-    const advance = createMultiAdvanceInstruction([
-      { ...listed[0], signature: signers.ed25519(first) },
-      { ...listed[1], signature: signers.ed25519(second) },
+    const transaction = createMultiAdvanceInstructions([
+      { ...listed[0], digest: first, signature: signers.ed25519(first) },
+      { ...listed[1], digest: second, signature: signers.ed25519(second) },
     ]);
-    const result = verifyAdvanceTransaction({ transaction: [advance], vectors });
+    const result = verifyAdvanceTransaction({ transaction, vectors });
     expect(result.ok).toBe(true);
     expect(result.signers[1].digest).toEqual(second);
   });
 
-  test("a transaction with no advance, or data left over, is malformed", () => {
+  test("a transaction with no advance, data left over or a Verify missing is malformed", () => {
     expect(() => verifyAdvanceTransaction({ transaction: post(), vectors })).toThrow(/no advance/);
     const { transaction } = twoSigners();
-    transaction[1].data = Uint8Array.of(...transaction[1].data, 0);
-    expect(() => verifyAdvanceTransaction({ transaction, vectors })).toThrow(/after its last/);
+    transaction[2].data = Uint8Array.of(...transaction[2].data, 0);
+    expect(() => verifyAdvanceTransaction({ transaction, vectors })).toThrow(/discriminator and validUntil/);
+    expect(() =>
+      verifyAdvanceTransaction({ transaction: twoSigners().transaction.slice(1), vectors })
+    ).toThrow(/fewer instructions/);
+    const swapped = twoSigners().transaction;
+    [swapped[0], swapped[1]] = [swapped[1], swapped[0]];
+    expect(() => verifyAdvanceTransaction({ transaction: swapped, vectors })).toThrow(/not the Verify/);
     expect(() =>
       verifyAdvanceTransaction({ transaction: twoSigners().transaction, vectors: vectors.slice(0, 1) })
     ).toThrow(/neither a known vector/);
@@ -229,10 +235,10 @@ describe("validUntil", () => {
     expect(never).toEqual(base);
     expect(until).not.toEqual(base);
 
-    const advance = signAdvanceInstructionEd25519(ED_KEY, ED_NONCE, [], [], undefined, 1000);
-    expect(Array.from(advance.data.subarray(1, 9))).toEqual([0xe8, 3, 0, 0, 0, 0, 0, 0]);
-    expect(() => signAdvanceInstructionEd25519(ED_KEY, ED_NONCE, [], [], undefined, -1)).toThrow();
-    expect(() => signAdvanceInstructionEd25519(ED_KEY, ED_NONCE, [], [], undefined, 1n << 64n)).toThrow();
+    const [, advance] = signAdvanceInstructionsEd25519(ED_KEY, ED_NONCE, [], [], undefined, 1000);
+    expect(Array.from(advance.data.subarray(1))).toEqual([0xe8, 3, 0, 0, 0, 0, 0, 0]);
+    expect(() => signAdvanceInstructionsEd25519(ED_KEY, ED_NONCE, [], [], undefined, -1)).toThrow();
+    expect(() => signAdvanceInstructionsEd25519(ED_KEY, ED_NONCE, [], [], undefined, 1n << 64n)).toThrow();
   });
 
   test("the transaction expires after its slot, for every signer, and no one can extend it", () => {
@@ -245,9 +251,9 @@ describe("validUntil", () => {
 
     // The data's `validUntil` is in the message every signer signed: raising
     // it voids both signatures, not one.
-    const raised = transaction[1].data.slice();
+    const raised = transaction[2].data.slice();
     raised[1] = 0xff;
-    transaction[1].data = raised;
+    transaction[2].data = raised;
     expect(verifyAdvanceTransaction({ transaction, vectors }).signers.map((s) => s.ok)).toEqual([
       false,
       false,
@@ -269,13 +275,15 @@ describe("an assembled Transaction", () => {
     const instructions = [...post().slice(0, 0), transfer];
     const message = advanceMessage(listed, [], instructions, feePayer.publicKey);
     const digest = signerDigest(message, ED_NONCE, ED_VECTOR);
-    const advance = createMultiAdvanceInstruction([{ ...listed[0], signature: signers.ed25519(digest) }]);
+    const advance = createMultiAdvanceInstructions([
+      { ...listed[0], digest, signature: signers.ed25519(digest) },
+    ]);
 
     const blockhash = new PublicKey(new Uint8Array(32).fill(5)).toBase58();
     for (const limits of [undefined, { computeUnitLimit: 300_000, priorityFeeLamports: 10_000n }]) {
       const v1 = createV1Transaction({
         feePayer: feePayer.publicKey,
-        instructions: [advance, ...instructions],
+        instructions: [...advance, ...instructions],
         recentBlockhash: blockhash,
         limits,
       });
@@ -286,7 +294,7 @@ describe("an assembled Transaction", () => {
     }
 
     // A legacy transaction too.
-    const tx = new Transaction({ feePayer: feePayer.publicKey }).add(advance, ...instructions);
+    const tx = new Transaction({ feePayer: feePayer.publicKey }).add(...advance, ...instructions);
     tx.recentBlockhash = new PublicKey(new Uint8Array(32).fill(5)).toBase58() as never;
     const bytes = await tx.serialize({ requireAllSignatures: false, verifySignatures: false });
 

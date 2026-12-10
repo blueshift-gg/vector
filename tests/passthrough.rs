@@ -9,14 +9,14 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
+use vector_adapter::{ed25519_pubkey, sign_advance_instructions_ed25519, ED25519};
 use vector_core::{
     create_multi_passthrough_instruction, create_passthrough_instruction,
-    create_system_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
-    find_system_pda, find_vector_pda, sign_advance_instruction_ed25519, PassthroughSigner,
-    VectorError, ED25519,
+    create_system_passthrough_instruction, create_withdraw_subinstruction, find_system_pda,
+    find_vector_pda, PassthroughSigner, VectorError,
 };
 
-use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
+use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
 
 struct World {
     key: SigningKey,
@@ -34,7 +34,10 @@ impl World {
         let (vector, _) = find_vector_pda(&ED25519, &identity);
         let (system, _) = find_system_pda(&vector);
         let receiver = Address::new_unique();
-        let rent = mollusk().sysvars.rent.minimum_balance(ED25519.account_len);
+        let rent = mollusk()
+            .sysvars
+            .rent
+            .minimum_balance(account_len(&identity));
         let (system_program, system_program_account) = keyed_account_for_system_program();
         let accounts = vec![
             (
@@ -55,16 +58,17 @@ impl World {
         }
     }
 
-    /// Sign `transaction` with the `Advance` inserted at `advance_index`, and
-    /// run it.
+    /// Sign `transaction` with the advance, its `Verify` and then the
+    /// `Advance`, inserted at `advance_index`, and run it. What followed is
+    /// then one instruction further than it was.
     fn run(
         &self,
         mut transaction: Vec<Instruction>,
         advance_index: usize,
     ) -> (TransactionProgramResult, Vec<(Address, Account)>) {
         let (pre, post) = transaction.split_at(advance_index);
-        let advance = sign_advance_instruction_ed25519(&self.key, &NONCE, pre, post, None);
-        transaction.insert(advance_index, advance);
+        let advance = sign_advance_instructions_ed25519(&self.key, &NONCE, pre, post, None);
+        transaction.splice(advance_index..advance_index, advance);
         let result = process_transaction(
             &mollusk(),
             &transaction.iter().collect::<Vec<_>>(),
@@ -107,7 +111,7 @@ fn system_passthrough_signs_as_the_system_pda() {
     as_vector.accounts[0].is_signer = false;
     let passthrough = create_passthrough_instruction(&ED25519, &world.identity, &[as_vector]);
     let (result, _) = world.run(vec![passthrough], 0);
-    assert!(matches!(result, TransactionProgramResult::Failure(1, _)));
+    assert!(matches!(result, TransactionProgramResult::Failure(2, _)));
 
     // Another system account does not sign.
     let other = Address::new_unique();
@@ -119,7 +123,7 @@ fn system_passthrough_signs_as_the_system_pda() {
         .accounts
         .push((other, Account::new(1_000_000, 0, &Address::default())));
     let (result, accounts) = world.run(vec![wrong], 0);
-    assert!(matches!(result, TransactionProgramResult::Failure(1, _)));
+    assert!(matches!(result, TransactionProgramResult::Failure(2, _)));
     assert_eq!(World::lamports(&accounts, &other), 1_000_000);
 }
 
@@ -181,7 +185,7 @@ fn passthrough_needs_an_earlier_advance_listing_the_account() {
     let (result, accounts) = world.run(vec![withdraw(&other)], 0);
     assert_eq!(
         result,
-        TransactionProgramResult::Failure(1, VectorError::NotAdvanced.into())
+        TransactionProgramResult::Failure(2, VectorError::NotAdvanced.into())
     );
     assert_eq!(accounts, world.accounts);
 }
@@ -199,7 +203,7 @@ fn passthrough_limits() {
     let (result, _) = world.run(vec![too_many_signers], 0);
     assert_eq!(
         result,
-        TransactionProgramResult::Failure(1, ProgramError::InvalidArgument)
+        TransactionProgramResult::Failure(2, ProgramError::InvalidArgument)
     );
 
     let mut too_many_accounts = transfer(&world.system, &world.receiver, 1);
@@ -211,6 +215,6 @@ fn passthrough_limits() {
     let (result, _) = world.run(vec![passthrough], 0);
     assert_eq!(
         result,
-        TransactionProgramResult::Failure(1, ProgramError::InvalidArgument)
+        TransactionProgramResult::Failure(2, ProgramError::InvalidArgument)
     );
 }

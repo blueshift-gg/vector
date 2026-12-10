@@ -56,7 +56,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Close<'a> {
 
         // Only a vector account closes as a vector: a nonce account's own
         // keypair can sign here too, and it is not one.
-        let (_, header) = VectorAccount::load(vector)?;
+        let header = VectorAccount::load(vector)?;
         let slot = Clock::get()?.slot;
 
         let account = match nonce {

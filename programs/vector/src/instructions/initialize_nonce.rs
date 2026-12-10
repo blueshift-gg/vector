@@ -1,9 +1,6 @@
 use pinocchio::{error::ProgramError, AccountView, ProgramResult};
 
-use crate::{
-    error::VectorError,
-    state::{NonceAccount, VectorAccount},
-};
+use crate::state::{NonceAccount, VectorAccount};
 
 /// # InitializeNonce
 ///
@@ -28,7 +25,7 @@ use crate::{
 /// Account Checks:
 /// - Nonce: signer, owned by the program, `NonceAccount::LEN` bytes, not
 ///   initialized
-/// - Vector: a vector account, of a scheme whose key does not rotate
+/// - Vector: a vector account
 pub struct InitializeNonce<'a> {
     nonce: &'a mut AccountView,
     vector: [u8; 32],
@@ -53,11 +50,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for InitializeNonce<'a> {
         if !NonceAccount::is(nonce) {
             return Err(ProgramError::InvalidAccountData);
         }
-        // The vector's address is derived from its scheme, so this holds for
-        // as long as the address does.
-        if VectorAccount::load(vector)?.0.next_key_len != 0 {
-            return Err(VectorError::KeyRotates.into());
-        }
+        VectorAccount::load(vector)?;
 
         Ok(Self {
             nonce,

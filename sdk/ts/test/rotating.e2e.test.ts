@@ -24,13 +24,11 @@ import {
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   fetchVectorAccount,
-  createVerifyInstructions,
   findVectorPda,
-  winternitzIdentity,
   xmssIdentity,
   xmssNextKey,
-  signAdvanceInstructionWinternitz,
-  signAdvanceInstructionXmss,
+  signAdvanceInstructionsWinternitz,
+  signAdvanceInstructionsXmss,
   verifyAdvanceSignature,
   RejectedError,
 } from "../src/index.js";
@@ -45,7 +43,7 @@ const at = (key: { signAt(leaf: number, message: Uint8Array, random: typeof fill
   sign: (message: Uint8Array) => key.signAt(leaf, message, fill),
 });
 
-/** What the account holds now after its header: its verifier, lengths and key. */
+/** What the account stores now after its header: its key. */
 async function onChain(connection: Connection, pda: PublicKey): Promise<Uint8Array> {
   return Uint8Array.from((await connection.getAccountInfo(pda))!.data.subarray(VECTOR_HEADER_LEN));
 }
@@ -70,10 +68,8 @@ describe("vector-rotating", () => {
   test("Winternitz rotates every signature, closes, and starts over when created again", async () => {
     const keys = [0, 1, 2, 3].map(() => WinternitzSecretKey.generate(fill));
     const pub = keys.map((key) => key.verifyingKey().toBytes());
-    const identity = winternitzIdentity(pub[0]);
+    const identity = pub[0];
     const [pda] = findVectorPda(WINTERNITZ, identity);
-    // The account's `Verify`, which goes right before each advance.
-    const verify = createVerifyInstructions([{ scheme: WINTERNITZ, identity }], 0);
     await sendTx(
       connection,
       [
@@ -96,7 +92,7 @@ describe("vector-rotating", () => {
             ]),
           ]
         : [];
-      const advance = signAdvanceInstructionWinternitz(
+      const advance = signAdvanceInstructionsWinternitz(
         at(keys[signer], 0),
         identity,
         nonce,
@@ -105,7 +101,8 @@ describe("vector-rotating", () => {
         post,
         feePayer.publicKey
       );
-      const signature = advance.data.subarray(1 + 8 + WINTERNITZ.nextKeyLen);
+      // The Verify: the digest, the tag, the next key, then the signature.
+      const signature = advance[0].data.subarray(33 + pub[0].length);
       const digest = verifyAdvanceSignature(
         { scheme: WINTERNITZ, identity, nextKey: pub[signer + 1], current: await onChain(connection, pda) },
         nonce,
@@ -114,9 +111,9 @@ describe("vector-rotating", () => {
         signature,
         feePayer.publicKey
       );
-      await sendTx(connection, [...verify, advance, ...post], [feePayer]);
+      await sendTx(connection, [...advance, ...post], [feePayer]);
       expect((await fetchVectorAccount(connection, WINTERNITZ, identity)).nonce).toEqual(digest);
-      expect(await onChain(connection, pda)).toEqual(winternitzIdentity(pub[signer + 1]));
+      expect(await onChain(connection, pda)).toEqual(pub[signer + 1]);
     }
 
     const { nonce } = await fetchVectorAccount(connection, WINTERNITZ, identity);
@@ -124,7 +121,7 @@ describe("vector-rotating", () => {
     const close = createPassthroughInstruction(WINTERNITZ, identity, [
       createCloseSubinstruction(WINTERNITZ, identity, feePayer.publicKey),
     ]);
-    const advance = signAdvanceInstructionWinternitz(
+    const advance = signAdvanceInstructionsWinternitz(
       at(keys[2], 0),
       identity,
       nonce,
@@ -133,7 +130,7 @@ describe("vector-rotating", () => {
       [close],
       feePayer.publicKey
     );
-    await sendTx(connection, [...verify, advance, close], [feePayer]);
+    await sendTx(connection, [...advance, close], [feePayer]);
     expect(await connection.getAccountInfo(pda)).toBeNull();
 
     // Created again, it starts over at key 0, which has signed: only a
@@ -144,7 +141,7 @@ describe("vector-rotating", () => {
     expect((await fetchVectorAccount(connection, WINTERNITZ, identity)).nonce).not.toEqual(nonce);
   });
 
-  // An XMSS advance is over 1,232 bytes on its own (a 1,037-byte signature
+  // An XMSS `Verify` is over 1,232 bytes on its own (a 1,037-byte signature
   // and a 45-byte next key): it only fits a V1 transaction.
   test("XMSS keeps its key across leaves, refuses a used one, and rotates", async () => {
     const first = XmssSecretKey.generate(fill);
@@ -153,11 +150,6 @@ describe("vector-rotating", () => {
     const secondKey = second.verifyingKey().toBytes();
     const identity = xmssIdentity(firstKey);
     const [pda] = findVectorPda(XMSS, identity);
-    // The account's `Verify`, which goes right before each advance.
-    const verify = createVerifyInstructions([{ scheme: XMSS, identity }], 0);
-    /** What the account holds with `key` at `nextLeaf`. */
-    const stored = (key: Uint8Array, nextLeaf: number) =>
-      Uint8Array.of(...identity.subarray(0, 36), ...xmssNextKey(key, nextLeaf));
     await sendTx(
       connection,
       [
@@ -175,7 +167,7 @@ describe("vector-rotating", () => {
       post: ReturnType<typeof createPassthroughInstruction>[] = []
     ) => {
       const { nonce } = await fetchVectorAccount(connection, XMSS, identity);
-      const ix = signAdvanceInstructionXmss(at(key, leaf), identity, nonce, nextKey, [], post, feePayer.publicKey);
+      const ixs = signAdvanceInstructionsXmss(at(key, leaf), identity, nonce, nextKey, [], post, feePayer.publicKey);
       const current = await onChain(connection, pda);
       const check = () =>
         verifyAdvanceSignature(
@@ -183,23 +175,23 @@ describe("vector-rotating", () => {
           nonce,
           [],
           post,
-          ix.data.subarray(1 + 8 + XMSS.nextKeyLen),
+          ixs[0].data.subarray(33 + identity.length),
           feePayer.publicKey
         );
-      return { transaction: [...verify, ix, ...post], check };
+      return { transaction: [...ixs, ...post], check };
     };
 
     // Leaf 0 keeps the key; the counter moves to 1.
     let a = await advance(first, 0, xmssNextKey(firstKey, 1));
     a.check();
     await sendTx(connection, a.transaction, [feePayer]);
-    expect(await onChain(connection, pda)).toEqual(stored(firstKey, 1));
+    expect(await onChain(connection, pda)).toEqual(xmssNextKey(firstKey, 1));
 
     // Leaves may be skipped: 3 signs, and 1 and 2 are spent with it.
     a = await advance(first, 3, xmssNextKey(firstKey, 4));
     a.check();
     await sendTx(connection, a.transaction, [feePayer]);
-    expect(await onChain(connection, pda)).toEqual(stored(firstKey, 4));
+    expect(await onChain(connection, pda)).toEqual(xmssNextKey(firstKey, 4));
 
     // Leaf 2 is below the counter: the offline verifier and the program's
     // verifier both refuse it, before any hashing.
@@ -227,13 +219,13 @@ describe("vector-rotating", () => {
     a = await advance(first, 4, xmssNextKey(secondKey, 0), [withdraw]);
     const digest = a.check();
     await sendTx(connection, a.transaction, [feePayer]);
-    expect(await onChain(connection, pda)).toEqual(stored(secondKey, 0));
+    expect(await onChain(connection, pda)).toEqual(xmssNextKey(secondKey, 0));
     expect((await fetchVectorAccount(connection, XMSS, identity)).nonce).toEqual(digest);
 
     // The account is still named by the first key; the second signs now.
     a = await advance(second, 0, xmssNextKey(secondKey, 1));
     a.check();
     await sendTx(connection, a.transaction, [feePayer]);
-    expect(await onChain(connection, pda)).toEqual(stored(secondKey, 1));
+    expect(await onChain(connection, pda)).toEqual(xmssNextKey(secondKey, 1));
   });
 });

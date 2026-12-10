@@ -8,12 +8,12 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use vector_adapter::WINTERNITZ;
+use vector_adapter::{ed25519_pubkey, ED25519};
 use vector_core::{
     advance_message, create_close_nonce_subinstruction, create_initialize_nonce_instruction,
-    create_multi_advance_instruction, create_passthrough_instruction,
-    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, signed_nonce, signer_digest,
-    AdvanceSigner, NonceAccount, VectorError, ED25519, NEVER_EXPIRES, PROGRAM_ID,
+    create_multi_advance_instructions, create_passthrough_instruction,
+    create_withdraw_subinstruction, find_vector_pda, signed_nonce, signer_digest, AdvanceSigner,
+    NonceAccount, VectorError, NEVER_EXPIRES, PROGRAM_ID,
 };
 
 use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
@@ -101,8 +101,9 @@ impl World {
         ))
     }
 
-    /// One `Advance`, an entry per `(nonce account, what it signs over)`,
-    /// then `post`. Returns the transaction and each entry's digest.
+    /// One advance, a `Verify` per `(nonce account, what it signs over)`
+    /// and then the `Advance`, then `post`. Returns the transaction and each
+    /// entry's digest.
     fn sign(
         &self,
         entries: &[(Option<Address>, [u8; 32])],
@@ -124,15 +125,16 @@ impl World {
             .iter()
             .map(|digest| self.key.sign(&vector_core::signed(digest)).to_bytes())
             .collect();
-        let advance = create_multi_advance_instruction(
+        let advance = create_multi_advance_instructions(
             NEVER_EXPIRES,
             &signers
                 .iter()
+                .zip(&digests)
                 .zip(&signatures)
-                .map(|(&signer, signature)| (signer, &signature[..]))
+                .map(|((&signer, digest), signature)| (signer, digest, &signature[..]))
                 .collect::<Vec<_>>(),
         );
-        ([vec![advance], post.to_vec()].concat(), digests)
+        ([advance, post.to_vec()].concat(), digests)
     }
 
     /// What a signature over a nonce account at `FIRST` is over, while the
@@ -178,7 +180,7 @@ fn initialize_nonce_makes_a_created_account_a_nonce_account() {
     let nonce = Address::new_from_array([7; 32]);
     // As the System `create_account` leaves it.
     let created = Account::new(RENT, NonceAccount::LEN, &PROGRAM_ID);
-    let accounts = vec![(nonce, created.clone()), world.accounts[0].clone()];
+    let accounts = vec![(nonce, created), world.accounts[0].clone()];
     let init = create_initialize_nonce_instruction(&nonce, &world.vector);
 
     let result = at(5).process_instruction(&init, &accounts);
@@ -218,23 +220,6 @@ fn initialize_nonce_makes_a_created_account_a_nonce_account() {
         at(5).process_instruction(&init, &stranger).program_result,
         failure(ProgramError::InvalidAccountOwner)
     );
-
-    // For a vector whose key rotates: two nonces would be two signatures by
-    // one key.
-    let identity = vector_adapter::winternitz_identity(&[7; 41]);
-    let (winternitz, _) = find_vector_pda(&WINTERNITZ, &identity);
-    let accounts = vec![
-        (nonce, created),
-        (
-            winternitz,
-            build_vector_account(NONCE, &WINTERNITZ, &identity, FUNDS, &identity),
-        ),
-    ];
-    let init = create_initialize_nonce_instruction(&nonce, &winternitz);
-    assert_eq!(
-        at(5).process_instruction(&init, &accounts).program_result,
-        failure(VectorError::KeyRotates.into())
-    );
 }
 
 /// A nonce account neither signs nor closes in the slot it was created in,
@@ -252,7 +237,7 @@ fn a_nonce_account_waits_out_its_creation_slot() {
     ));
     let (close, _) = world.sign(&[(None, NONCE)], &[close]);
 
-    for (transaction, index) in [(&advance, 0), (&close, 1)] {
+    for (transaction, index) in [(&advance, 1), (&close, 2)] {
         let result = process_transaction(
             &at(0),
             &transaction.iter().collect::<Vec<_>>(),
@@ -306,7 +291,7 @@ fn transactions_over_different_nonce_accounts_land_in_any_order() {
         world.refused(
             transaction,
             &after,
-            0,
+            1,
             ProgramError::MissingRequiredSignature,
         );
         accounts = after;
@@ -326,17 +311,17 @@ fn a_nonce_account_serves_its_own_vector_only() {
     let mut accounts = world.accounts.clone();
     accounts[2].1 = nonce_account(&Address::new_unique(), FIRST);
     let (transaction, _) = world.sign(&[World::over(zero)], &[]);
-    world.refused(&transaction, &accounts, 0, VectorError::ForeignNonce.into());
+    world.refused(&transaction, &accounts, 1, VectorError::ForeignNonce.into());
 
     // A copy of nonce account 0 that the program does not own: anyone could
-    // write it back to a nonce already used, so it is not a nonce account,
-    // and the signature is checked against the vector's own nonce.
+    // write it back to a nonce already used, so it is not a nonce account:
+    // it is listed as a signer, and has no `Verify`.
     let mut accounts = world.accounts.clone();
     accounts[2].1.owner = Address::new_unique();
     world.refused(
         &transaction,
         &accounts,
-        0,
+        1,
         ProgramError::MissingRequiredSignature,
     );
 
@@ -345,11 +330,11 @@ fn a_nonce_account_serves_its_own_vector_only() {
     let mut accounts = world.accounts.clone();
     accounts[3].1 = nonce_account(&world.vector, [0x22; 32]);
     let mut swapped = transaction.clone();
-    swapped[0].accounts[1].pubkey = one;
+    swapped[1].accounts[1].pubkey = one;
     world.refused(
         &swapped,
         &accounts,
-        0,
+        1,
         ProgramError::MissingRequiredSignature,
     );
 
@@ -363,7 +348,7 @@ fn a_nonce_account_serves_its_own_vector_only() {
         &world.receiver,
     ));
     let (transaction, _) = world.sign(&[(None, NONCE)], &[close]);
-    world.refused(&transaction, &accounts, 1, VectorError::ForeignNonce.into());
+    world.refused(&transaction, &accounts, 2, VectorError::ForeignNonce.into());
 }
 
 /// Moving the vector's own nonce, with one entry, cancels every signature
@@ -385,7 +370,7 @@ fn moving_the_vectors_nonce_cancels_every_nonce_account() {
         world.refused(
             transaction,
             &after,
-            0,
+            1,
             ProgramError::MissingRequiredSignature,
         );
     }

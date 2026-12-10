@@ -9,16 +9,12 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 
-import { VALID_UNTIL_LEN, concatBytes, validUntilBytes, writeU16LE, writeU64LE } from "./bytes.js";
+import { concatBytes, validUntilBytes, writeU16LE, writeU64LE } from "./bytes.js";
 import {
   Scheme,
   findSystemPda,
   findVectorPda,
-  vectorAccountLen,
   PROGRAM_ID,
-  ADAPTER,
-  ADAPTER_STATE,
-  MAX_PERMITTED_DATA_INCREASE,
   INITIALIZE_DISCRIMINATOR,
   ADVANCE_DISCRIMINATOR,
   CLOSE_DISCRIMINATOR,
@@ -30,11 +26,11 @@ import {
 // ── Initialize ───────────────────────────────────────────────────────
 
 /**
- * Build an `initialize` instruction for `identity`, the key the account is
- * created with.
+ * Build an `initialize` instruction for `identity`: the key the account is
+ * created with, as its verifier reads it.
  *
  * Accounts: `[payer, vector_pda, system_program]`.
- * Data: `[INITIALIZE_DISCRIMINATOR, scheme, ...identity]`.
+ * Data: `[INITIALIZE_DISCRIMINATOR, ...verifier, ...identity]`.
  */
 export function createInitializeInstruction(
   payer: PublicKey,
@@ -42,12 +38,6 @@ export function createInitializeInstruction(
   identity: Uint8Array
 ): TransactionInstruction {
   const [vectorPda] = findVectorPda(scheme, identity);
-
-  const data = new Uint8Array(2 + identity.length);
-  data[0] = INITIALIZE_DISCRIMINATOR;
-  data[1] = scheme.id;
-  data.set(identity, 2);
-
   return new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [
@@ -55,102 +45,126 @@ export function createInitializeInstruction(
       { pubkey: vectorPda, isSigner: false, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
     ],
-    data,
+    data: concatBytes(Uint8Array.of(INITIALIZE_DISCRIMINATOR), scheme.verifier.toBytes(), identity),
   });
-}
-
-/**
- * Every `initialize` that creates the account for `identity`: the first
- * carries the key, and each later one grows the account by what one
- * instruction can allocate until it is complete. One instruction for every
- * scheme but ML-DSA-44, which takes three. They fit one transaction.
- */
-export function createInitializeInstructions(
-  payer: PublicKey,
-  scheme: Scheme,
-  identity: Uint8Array
-): TransactionInstruction[] {
-  const first = createInitializeInstruction(payer, scheme, identity);
-  const calls = Math.ceil(vectorAccountLen(scheme) / MAX_PERMITTED_DATA_INCREASE);
-  const grow = () =>
-    new TransactionInstruction({
-      programId: PROGRAM_ID,
-      keys: first.keys,
-      data: Uint8Array.of(INITIALIZE_DISCRIMINATOR),
-    });
-  return [first, ...Array.from({ length: calls - 1 }, grow)];
 }
 
 // ── Advance ──────────────────────────────────────────────────────────
 
 /**
- * Build an `advance` for one signer, whose key never changes. It verifies the
- * signature and moves the nonce; pair it with {@link
- * createPassthroughInstruction} to act.
+ * One signer of an `advance`: its account, the nonce account it signs over if
+ * not its own nonce, for a scheme whose key rotates (Winternitz, XMSS) what
+ * the account stores next, and the accounts its `Verify` takes after the
+ * vector account (ML-DSA-44: the account that holds the prepared key). The
+ * expiry is the advance's, not a signer's.
  */
-export function createAdvanceInstruction(
+export type AdvanceSigner = {
+  scheme: Scheme;
+  /** The identity the account was created with. */
+  identity: Uint8Array;
+  nonceAccount?: PublicKey;
+  nextKey?: Uint8Array;
+  verifyAccounts?: PublicKey[];
+};
+
+/**
+ * One signer of an advance with what it signed: its `signerDigest`, and its
+ * signature over `signedMessage` of it.
+ */
+export type Signed = AdvanceSigner & { digest: Uint8Array; signature: Uint8Array };
+
+/**
+ * Build the instructions of an advance by one signer, whose key never
+ * changes: its `Verify`, then the `advance`. Put them together, in this
+ * order, after the transaction's pre-instructions. The advance moves the
+ * nonce; pair it with {@link createPassthroughInstruction} to act.
+ */
+export function createAdvanceInstructions(
   scheme: Scheme,
   identity: Uint8Array,
-  advanceVectorSignature: Uint8Array,
+  digest: Uint8Array,
+  signature: Uint8Array,
   validUntil?: bigint | number
-): TransactionInstruction {
-  return createMultiAdvanceInstruction(
-    [{ scheme, identity, signature: advanceVectorSignature }],
-    validUntil
-  );
+): TransactionInstruction[] {
+  return createMultiAdvanceInstructions([{ scheme, identity, digest, signature }], validUntil);
 }
 
 /**
- * {@link createAdvanceInstruction} for Winternitz and XMSS, whose key rotates:
- * `nextKey` is the key that signs next, and the signature covers it (see
- * `rotatingAdvanceVectorDigest`). Persist that signer before authorizing this
- * instruction.
+ * {@link createAdvanceInstructions} for Winternitz and XMSS, whose key
+ * rotates: `nextKey` is what the account stores next, and the signature
+ * covers it (see `rotatingAdvanceVectorDigest`). Persist that signer before
+ * authorizing these instructions.
  */
-export function createRotatingAdvanceInstruction(
+export function createRotatingAdvanceInstructions(
   scheme: Scheme,
   identity: Uint8Array,
   nextKey: Uint8Array,
-  advanceVectorSignature: Uint8Array,
+  digest: Uint8Array,
+  signature: Uint8Array,
   validUntil?: bigint | number
-): TransactionInstruction {
-  return createMultiAdvanceInstruction(
-    [{ scheme, identity, nextKey, signature: advanceVectorSignature }],
+): TransactionInstruction[] {
+  return createMultiAdvanceInstructions(
+    [{ scheme, identity, nextKey, digest, signature }],
     validUntil
   );
 }
 
 /**
- * Build an `advance` instruction for several signers. Every signer signs
- * its own `signerDigest` of the one `advanceMessage`.
+ * Build the instructions of an advance by several signers: the `Verify` of
+ * each, in order, then the `advance`. Every signer signs its own
+ * `signerDigest` of the one `advanceMessage`.
  *
- * Accounts: `[{vector_pda(writable), nonceAccount(writable)?}..., instructions_sysvar]`.
- * A signer with a `nonceAccount` signs over that account's nonce.
- * Data: `[ADVANCE_DISCRIMINATOR, validUntil(u64 LE), {nextKey, signature}...]`.
  * `validUntil` is the last slot the transaction may land in, for every
  * signer: the message covers it, so no one can extend it alone. The default
  * never expires.
  */
-export function createMultiAdvanceInstruction(
-  signers: {
-    scheme: Scheme;
-    identity: Uint8Array;
-    nonceAccount?: PublicKey;
-    nextKey?: Uint8Array;
-    signature: Uint8Array;
-  }[],
+export function createMultiAdvanceInstructions(
+  signed: Signed[],
+  validUntil?: bigint | number
+): TransactionInstruction[] {
+  return [
+    ...signed.map((signer) => createVerifyInstruction(signer, signer.digest, signer.signature)),
+    createAdvanceInstruction(signed, validUntil),
+  ];
+}
+
+/**
+ * Build one signer's `Verify`: its verifier checks `signature` over `digest`
+ * there.
+ *
+ * Accounts: `[vector_pda, ...verifyAccounts]`, all read-only. Data:
+ * `[...digest, 0]`, or `[...digest, 1, ...nextKey]`, then the signature.
+ */
+export function createVerifyInstruction(
+  signer: AdvanceSigner,
+  digest: Uint8Array,
+  signature: Uint8Array
+): TransactionInstruction {
+  const { scheme, identity, nextKey = new Uint8Array(), verifyAccounts = [] } = signer;
+  return new TransactionInstruction({
+    programId: scheme.verifier,
+    keys: [findVectorPda(scheme, identity)[0], ...verifyAccounts].map((pubkey) => ({
+      pubkey,
+      isSigner: false,
+      isWritable: false,
+    })),
+    data: concatBytes(digest, Uint8Array.of(Number(nextKey.length !== 0)), nextKey, signature),
+  });
+}
+
+/**
+ * Build the `advance` itself. It goes right after the `Verify` of each of
+ * `signers`, in order: {@link createMultiAdvanceInstructions} builds both.
+ *
+ * Accounts: `[{vector_pda(writable), nonceAccount(writable)?}..., instructions_sysvar]`.
+ * A signer with a `nonceAccount` signs over that account's nonce.
+ * Data: `[ADVANCE_DISCRIMINATOR, validUntil(u64 LE)]`.
+ */
+export function createAdvanceInstruction(
+  signers: AdvanceSigner[],
   validUntil?: bigint | number
 ): TransactionInstruction {
   if (signers.length === 0) throw new Error("An advance needs at least one signer");
-  const entries = signers.map(({ scheme, nextKey = new Uint8Array(), signature }) => {
-    if (nextKey.length !== scheme.nextKeyLen) {
-      throw new Error(`Next key must be ${scheme.nextKeyLen} bytes`);
-    }
-    // No lengths are in the data, so a wrong one shifts every later signer.
-    if (signature.length !== scheme.signatureLen) {
-      throw new Error(`Signature must be ${scheme.signatureLen} bytes, got ${signature.length}`);
-    }
-    return concatBytes(nextKey, signature);
-  });
   return new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [
@@ -161,56 +175,8 @@ export function createMultiAdvanceInstruction(
       ),
       { pubkey: SYSVAR_INSTRUCTIONS_PUBKEY, isSigner: false, isWritable: false },
     ],
-    data: concatBytes(Uint8Array.of(ADVANCE_DISCRIMINATOR), validUntilBytes(validUntil), ...entries),
+    data: concatBytes(Uint8Array.of(ADVANCE_DISCRIMINATOR), validUntilBytes(validUntil)),
   });
-}
-
-// ── Verify ───────────────────────────────────────────────────────────
-
-/**
- * What an adapter signer gives an advance as its signature: the digest it
- * signed, then its verifier's signature over it.
- */
-export function adapterSignature(digest: Uint8Array, signature: Uint8Array): Uint8Array {
-  return concatBytes(digest, signature);
-}
-
-/**
- * The `Verify` instructions an advance by `signers` needs, one for each
- * adapter signer: its verifier checks its signature there. Put them right
- * before the advance, in this order, after the `first` instructions of the
- * transaction. The digest covers them: `advanceMessage` counts them in after
- * its `preInstructions`.
- *
- * Accounts: `[vector_pda, instructions_sysvar]`. Data: `[state(u16 LE),
- * instruction(u16 LE), entry(u16 LE)]`, where the account's lengths and key
- * are in its data, and where its part of the advance's data is.
- */
-export function createVerifyInstructions(
-  signers: { scheme: Scheme; identity: Uint8Array }[],
-  first: number
-): TransactionInstruction[] {
-  const advance = first + signers.filter(({ scheme }) => scheme.id === ADAPTER).length;
-  // Where each signer's part of the advance's data starts.
-  let entry = 1 + VALID_UNTIL_LEN;
-  const verifies = signers.flatMap(({ scheme, identity }) => {
-    const data = new Uint8Array(6);
-    writeU16LE(data, ADAPTER_STATE, 0);
-    writeU16LE(data, advance, 2);
-    writeU16LE(data, entry, 4);
-    entry += scheme.nextKeyLen + scheme.signatureLen;
-    if (scheme.id !== ADAPTER) return [];
-    return new TransactionInstruction({
-      programId: new PublicKey(identity.subarray(0, 32)),
-      keys: [
-        { pubkey: findVectorPda(scheme, identity)[0], isSigner: false, isWritable: false },
-        { pubkey: SYSVAR_INSTRUCTIONS_PUBKEY, isSigner: false, isWritable: false },
-      ],
-      data,
-    });
-  });
-  // The program looks for the first adapter signer's nearest the advance.
-  return verifies.reverse();
 }
 
 // ── Passthrough ──────────────────────────────────────────────────────

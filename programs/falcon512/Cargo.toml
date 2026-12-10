@@ -3,7 +3,7 @@ name = "vector-falcon512"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Falcon-512 verifier for Vector adapter accounts"
+description = "Falcon-512 verifier for Vector accounts"
 
 [lib]
 crate-type = ["cdylib", "lib"]

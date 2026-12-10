@@ -1,39 +1,53 @@
 /**
- * secp256k1 + EIP-191, through its verifier program. The key is the 20-byte
- * Ethereum address, the identity {@link eip191Identity} of it, and what is
- * signed is the digest in a personal-sign envelope.
+ * secp256k1 + EIP-191, through its verifier program. The identity is the
+ * 20-byte Ethereum address, and what is signed is the digest in a
+ * personal-sign envelope.
  */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { keccak_256 } from "@noble/hashes/sha3";
 
-import { Lengths, Scheme, adapterIdentity, adapterScheme } from "../scheme.js";
-import {
-  adapterSignature,
-  createInitializeInstruction,
-  createAdvanceInstruction,
-} from "../instructions.js";
+import { IdentityMismatchError, MalformedSignatureError, Scheme, checkEntry } from "../scheme.js";
+import { bytesEqual, concatBytes } from "../bytes.js";
+import { createInitializeInstruction, createMultiAdvanceInstructions } from "../instructions.js";
 import { advanceVectorDigest, signedMessage } from "../digest.js";
 
 /** The EIP-191 verifier program. */
 export const EIP191_VERIFIER = new PublicKey("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3");
 
-const LENGTHS: Lengths = { nextKey: 0, signature: 65 };
+/** secp256k1 ECDSA in an EIP-191 envelope. The identity is the 20-byte ETH address. */
+export const EIP191: Scheme = {
+  verifier: EIP191_VERIFIER,
+  /**
+   * Recover the signer of the envelope and compare it to the address. `v` is
+   * 0 or 1, or as wallets return it 27 or 28: the program takes it modulo 27.
+   */
+  verify(ethAddress, entry) {
+    checkEntry({ key: 20, signature: 65 }, ethAddress, entry);
+    const v = entry.signature[64] % 27;
+    if (v > 3) {
+      throw new MalformedSignatureError(
+        `eip191: recovery byte ${entry.signature[64]} is not a valid v (expected 0..=3, or 27..=30)`
+      );
+    }
+    const recovered = secp256k1.Signature.fromBytes(entry.signature.subarray(0, 64), "compact")
+      .addRecoveryBit(v)
+      .recoverPublicKey(eip191EnvelopeHash(entry.digest))
+      .toBytes(false);
+    if (!bytesEqual(keccak_256(recovered.subarray(1)).subarray(12), ethAddress)) {
+      throw new IdentityMismatchError(
+        "eip191: recovered Ethereum address does not match the identity"
+      );
+    }
+    return true;
+  },
+};
 
-/** secp256k1 ECDSA in an EIP-191 envelope. The identity is {@link eip191Identity} of the ETH address. */
-// Checked against the programs by `fixtures/program.json`.
-export const EIP191: Scheme = adapterScheme(20, LENGTHS);
-
-/** The 20-byte Ethereum address of a private key. */
+/** The 20-byte Ethereum address (the identity) of a private key. */
 export function eip191EthAddress(privateKey: Uint8Array): Uint8Array {
   const pubkey = secp256k1.getPublicKey(privateKey, false); // uncompressed, 65 bytes
   const hash = keccak_256(pubkey.slice(1)); // remove 0x04 prefix
   return hash.slice(12, 32); // last 20 bytes
-}
-
-/** The identity of the account of an Ethereum address. */
-export function eip191Identity(ethAddress: Uint8Array): Uint8Array {
-  return adapterIdentity(EIP191_VERIFIER, LENGTHS, ethAddress);
 }
 
 /** Initialize an EIP-191 vector account. `ethAddress` is the 20-byte address. */
@@ -41,7 +55,7 @@ export function createInitializeEip191(
   payer: PublicKey,
   ethAddress: Uint8Array
 ): TransactionInstruction {
-  return createInitializeInstruction(payer, EIP191, eip191Identity(ethAddress));
+  return createInitializeInstruction(payer, EIP191, ethAddress);
 }
 
 const EIP191_PREFIX = new TextEncoder().encode(
@@ -55,42 +69,37 @@ const EIP191_PREFIX = new TextEncoder().encode(
  * Exported for signers that take a prehash.
  */
 export function eip191EnvelopeHash(digest: Uint8Array): Uint8Array {
-  const message = signedMessage(digest);
-  const buf = new Uint8Array(EIP191_PREFIX.length + message.length);
-  buf.set(EIP191_PREFIX);
-  buf.set(message, EIP191_PREFIX.length);
-  return keccak_256(buf);
+  return keccak_256(concatBytes(EIP191_PREFIX, signedMessage(digest)));
 }
 
 /**
- * Sign one signer's digest ({@link signerDigest}) as `personal_sign` of
- * `"vector:" || digest`: `r || s || v`, 65 bytes, after the digest. For an
- * advance with several signers.
+ * Sign one signer's digest (`signerDigest`) as `personal_sign` of
+ * `"vector:" || digest`: `r || s || v`, 65 bytes. For an advance with
+ * several signers.
  * @param privateKey 32-byte secp256k1 private key
  */
 export function signDigestEip191(privateKey: Uint8Array, digest: Uint8Array): Uint8Array {
   const sig = secp256k1.sign(eip191EnvelopeHash(digest), privateKey);
-  const sigBytes = new Uint8Array(65);
-  sigBytes.set(sig.toCompactRawBytes(), 0); // r || s (64 bytes)
-  sigBytes[64] = sig.recovery; // v (1 byte): 0 or 1; the program takes 27 or 28 too
-  return adapterSignature(digest, sigBytes);
+  // `v` is 0 or 1; the program takes 27 or 28 too.
+  return concatBytes(sig.toCompactRawBytes(), Uint8Array.of(sig.recovery));
 }
 
 /**
- * Sign the advance digest with an EIP-191 (Ethereum-style) secp256k1 key and
- * return the advance instruction. The account's `Verify`, from
- * `createVerifyInstructions`, goes between `preInstructions` and it.
+ * Sign an advance with an EIP-191 (Ethereum-style) secp256k1 key: its `Verify`, then the advance, to put
+ * together after `preInstructions`. Put any passthrough among
+ * `preInstructions` or `postInstructions`, so the signature covers it.
  * @param privateKey 32-byte secp256k1 private key
+ * @param validUntil last slot the signature may land in; default never expires
  */
-export function signAdvanceInstructionEip191(
+export function signAdvanceInstructionsEip191(
   privateKey: Uint8Array,
   nonce: Uint8Array,
   preInstructions: TransactionInstruction[],
   postInstructions: TransactionInstruction[],
   feePayer?: PublicKey,
   validUntil?: bigint | number
-): TransactionInstruction {
-  const identity = eip191Identity(eip191EthAddress(privateKey));
+): TransactionInstruction[] {
+  const identity = eip191EthAddress(privateKey);
   const digest = advanceVectorDigest(
     EIP191,
     nonce,
@@ -100,11 +109,9 @@ export function signAdvanceInstructionEip191(
     feePayer,
     validUntil
   );
-
-  return createAdvanceInstruction(
-    EIP191,
-    identity,
-    signDigestEip191(privateKey, digest),
+  const signature = signDigestEip191(privateKey, digest);
+  return createMultiAdvanceInstructions(
+    [{ scheme: EIP191, identity, digest, signature }],
     validUntil
   );
 }
@@ -112,11 +119,11 @@ export function signAdvanceInstructionEip191(
 /**
  * Sign an advance with nothing around it. Landing it only moves the nonce,
  * which cancels everything signed against the old one. Its transaction is
- * its `Verify` and it, and nothing else.
+ * these instructions and nothing else.
  */
-export function signRevocationInstructionEip191(
+export function signRevocationInstructionsEip191(
   privateKey: Uint8Array,
   nonce: Uint8Array
-): TransactionInstruction {
-  return signAdvanceInstructionEip191(privateKey, nonce, [], []);
+): TransactionInstruction[] {
+  return signAdvanceInstructionsEip191(privateKey, nonce, [], []);
 }

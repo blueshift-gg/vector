@@ -1,43 +1,33 @@
 use core::slice::from_ref;
 
 use pinocchio::{
-    account::MAX_PERMITTED_DATA_INCREASE,
     cpi::{Seed, Signer},
     error::ProgramError,
-    sysvars::{clock::Clock, rent::Rent, Sysvar},
-    AccountView, Address, ProgramResult, Resize,
+    sysvars::{clock::Clock, Sysvar},
+    AccountView, Address, ProgramResult,
 };
-use pinocchio_system::{
-    create_program_account_with_minimum_balance_signed, instructions::Transfer,
-};
+use pinocchio_system::create_program_account_with_minimum_balance_signed;
 use solana_nostd_sha256::{hash, hashv};
 
-use crate::{
-    scheme::Scheme,
-    schemes,
-    state::{latest_slot_hash, VectorAccount, VECTOR_SEED},
-};
+use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
 
 /// # Initialize
 ///
-/// Create the vector account for a key. Anyone can, for any key: only the
-/// key's owner can use the account afterwards.
+/// Create the vector account for a key and the verifier of its scheme.
+/// Anyone can, for any key: only the key's owner can use the account
+/// afterwards.
 ///
-/// The address is derived from the scheme and the SHA-256 of the key. The
-/// first nonce is derived from that hash and the latest slot hash, so an
-/// account that is closed and created again in a later slot starts somewhere
-/// new.
+/// The address is derived from the SHA-256 of the verifier and the identity,
+/// so it commits to both. The first nonce is derived from that hash and the
+/// latest slot hash, so an account that is closed and created again in a
+/// later slot starts somewhere new.
 ///
-/// An instruction can allocate 10,240 bytes, so a bigger account (ML-DSA-44)
-/// takes more than one call. The first creates it and writes what fits;
-/// each later call grows it and fills in the rest from the stored key, until
-/// it is complete. The account tells the two apart: the first finds it not
-/// yet the program's.
+/// The identity is stored as given. Its verifier reads it when it first
+/// signs: one the verifier cannot read only strands the account of whoever
+/// created it.
 ///
-/// > First call: create the account at the address for this scheme and key,
-/// >   fund it for its full size, write the header and what fits of the
-/// >   identity
-/// > Later calls: grow the account, fill in the new bytes
+/// > Create the account at the address for this verifier and identity
+/// > Write the header and the identity
 ///
 /// Accounts:
 ///
@@ -47,24 +37,17 @@ use crate::{
 ///
 /// Parameters:
 ///
-/// - first call: scheme: u8, then the key, as the scheme takes it
-/// - later calls: none
+/// - verifier: the address of the program that checks the key's signatures
+/// - identity: the key, as that verifier reads it
 ///
 /// Account Checks:
-/// - Vector: first call, at the address derived from the scheme and the
-///   key; later calls, owned by the program and not complete
-/// - Key: the scheme validates it as it writes the identity
+/// - Vector: at the address derived from the verifier and the identity
 /// - Payer, SystemProgram: no need to check since the create CPI fails
-pub enum Initialize<'a> {
-    Create(Create<'a>),
-    Grow(&'a mut AccountView),
-}
-
-pub struct Create<'a> {
+pub struct Initialize<'a> {
     payer: &'a AccountView,
     vector: &'a mut AccountView,
-    scheme: Scheme,
-    key: &'a [u8],
+    verifier: &'a [u8; 32],
+    identity: &'a [u8],
     seed: [u8; 32],
     bump: u8,
 }
@@ -77,34 +60,28 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Initialize<'a> {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
 
-        if vector.owned_by(&crate::ID) {
-            if !data.is_empty() {
-                return Err(ProgramError::AccountAlreadyInitialized);
-            }
-            return Ok(Self::Grow(vector));
-        }
-
-        let [scheme, key @ ..] = data else {
-            return Err(ProgramError::InvalidInstructionData);
-        };
-        let scheme = schemes::scheme(*scheme, key)?;
+        // The zero address verifies nothing, and marks an account that is
+        // not a vector account.
+        let (verifier, identity) = data
+            .split_first_chunk()
+            .filter(|(verifier, _)| **verifier != [0; 32])
+            .ok_or(ProgramError::InvalidInstructionData)?;
 
         // Account Checks
-        let seed = hash(key);
-        let (address, bump) =
-            Address::find_program_address(&[VECTOR_SEED, &[scheme.id], &seed], &crate::ID);
+        let seed = hash(data);
+        let (address, bump) = Address::find_program_address(&[VECTOR_SEED, &seed], &crate::ID);
         if vector.address() != &address {
             return Err(ProgramError::InvalidSeeds);
         }
 
-        Ok(Self::Create(Create {
+        Ok(Self {
             payer,
             vector,
-            scheme,
-            key,
+            verifier,
+            identity,
             seed,
             bump,
-        }))
+        })
     }
 }
 
@@ -112,81 +89,35 @@ impl<'a> Initialize<'a> {
     pub const DISCRIMINATOR: &'a u8 = &2;
 
     pub fn process(&mut self) -> ProgramResult {
-        match self {
-            Self::Create(create) => create.process(),
-            Self::Grow(vector) => grow(vector),
-        }
-    }
-}
-
-impl Create<'_> {
-    fn process(&mut self) -> ProgramResult {
-        let (payer, vector, scheme) = (self.payer, &mut *self.vector, &self.scheme);
-
         // Create the account. Anyone can send lamports to the address before
         // it exists, and a plain `CreateAccount` refuses an address that
         // holds any; this funds only the shortfall, and still fails on an
         // account that has data.
-        let full_len = scheme.account_len;
         let seeds = [
             Seed::from(VECTOR_SEED),
-            Seed::from(from_ref(&scheme.id)),
             Seed::from(&self.seed),
             Seed::from(from_ref(&self.bump)),
         ];
         create_program_account_with_minimum_balance_signed(
-            vector,
-            full_len.min(MAX_PERMITTED_DATA_INCREASE),
+            self.vector,
+            VectorAccount::HEADER_LEN + self.identity.len(),
             &crate::ID,
-            payer,
+            self.payer,
             None,
             &[Signer::from(&seeds)],
         )?;
 
-        // An account created short is funded for its full size, so it stays
-        // rent-exempt as it grows.
-        if full_len > MAX_PERMITTED_DATA_INCREASE {
-            let shortfall = Rent::get()?
-                .try_minimum_balance(full_len)?
-                .saturating_sub(vector.lamports());
-            Transfer {
-                from: payer,
-                to: vector,
-                lamports: shortfall,
-            }
-            .invoke()?;
-        }
-
         let (_, system_bump) =
-            Address::find_program_address(&[vector.address().as_ref()], &crate::ID);
+            Address::find_program_address(&[self.vector.address().as_ref()], &crate::ID);
 
-        // Write the header, then as much of the identity as fits.
-        let mut data = vector.try_borrow_mut()?;
-        let (account, identity) = VectorAccount::split(&mut data)?;
+        let mut data = self.vector.try_borrow_mut()?;
+        let (account, identity) = VectorAccount::create(&mut data, self.verifier)?;
         account.nonce = hashv(&[&self.seed, &latest_slot_hash()?]);
         account.seed = self.seed;
         account.set_created(Clock::get()?.slot);
-        account.scheme = scheme.id;
         account.bump = self.bump;
         account.system_bump = system_bump;
-        (scheme.initialize)(self.key, identity)
+        identity.copy_from_slice(self.identity);
+        Ok(())
     }
-}
-
-/// Grow the account by what one instruction can allocate, up to its full
-/// length, and let the scheme fill in the new bytes. What is written depends
-/// only on the key already stored.
-fn grow(vector: &mut AccountView) -> ProgramResult {
-    let scheme = VectorAccount::growing_scheme(&vector.try_borrow()?)?;
-
-    let old_len = vector.data_len();
-    let full_len = scheme.account_len;
-    if old_len >= full_len {
-        return Err(ProgramError::InvalidAccountData);
-    }
-    vector.resize(full_len.min(old_len.saturating_add(MAX_PERMITTED_DATA_INCREASE)))?;
-
-    let mut data = vector.try_borrow_mut()?;
-    let (_, identity) = VectorAccount::split(&mut data)?;
-    (scheme.grow)(identity, old_len.saturating_sub(VectorAccount::HEADER_LEN))
 }

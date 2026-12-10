@@ -1,6 +1,6 @@
-//! The vector account: a fixed header, then the scheme's identity.
+//! The vector account: a fixed header, then the identity its verifier reads.
 
-use core::mem::{size_of, MaybeUninit};
+use core::mem::{align_of, size_of, MaybeUninit};
 
 use pinocchio::{
     account::RefMut,
@@ -10,28 +10,25 @@ use pinocchio::{
 };
 use solana_nostd_sha256::hashv;
 
-use crate::{
-    error::VectorError,
-    scheme::{cast, cast_mut, Scheme},
-    schemes,
-};
+use crate::error::VectorError;
 
-/// First seed of every vector account's address:
-/// `["vector", [scheme], seed, [bump]]`.
+/// First seed of every vector account's address: `["vector", seed, [bump]]`.
 pub const VECTOR_SEED: &[u8] = b"vector";
 
 /// The header every vector account starts with. It is plain bytes: `repr(C)`
 /// with alignment 1, no padding and no invalid bit patterns.
 ///
 /// ```text
-/// nonce:   [u8; 32]  // offset  0 — what the next signature must be made over
-/// seed:    [u8; 32]  // offset 32 — sha256 of the key it was created with
-/// created: u64       // offset 64 — the slot it was created in
-/// scheme:  u8        // offset 72 — the scheme of the identity that follows
-/// bump:    u8        // offset 73 — PDA bump seed
-/// system_bump: u8    // offset 74 — bump of the account's system PDA
-/// _pad:    u8        // offset 75
+/// nonce:    [u8; 32]  // offset   0 — what the next signature must be made over
+/// seed:     [u8; 32]  // offset  32 — sha256 of the verifier and the first identity
+/// verifier: [u8; 32]  // offset  64 — the program that checks its signatures
+/// created:  u64       // offset  96 — the slot it was created in
+/// bump:     u8        // offset 104 — PDA bump seed
+/// system_bump: u8     // offset 105 — bump of the account's system PDA
+/// _pad:     [u8; 6]   // offset 106
 /// ```
+///
+/// The identity follows: the key, as its verifier reads it.
 ///
 /// `Close` refuses the account in its creation slot, so an account closed
 /// and created again starts from a slot hash it never had: its first nonce
@@ -40,32 +37,26 @@ pub const VECTOR_SEED: &[u8] = b"vector";
 /// The system PDA, `[vector address, system_bump]`, belongs to the System
 /// program: `Passthrough` can sign as it, for what only a system account can
 /// do.
-///
-/// The pad keeps the identity at a multiple of 4 in the account: ML-DSA-44
-/// reads its prepared key in place.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VectorAccount {
     pub nonce: [u8; 32],
     pub seed: [u8; 32],
+    pub verifier: [u8; 32],
     created: [u8; 8],
-    pub scheme: u8,
     pub bump: u8,
     pub system_bump: u8,
-    _pad: u8,
+    _pad: [u8; 6],
 }
+
+// The identity starts where the verifiers read it. No vector account is as
+// short as a nonce account, so the length tells the two apart.
+const _: () = assert!(VectorAccount::HEADER_LEN == vector_verifier::IDENTITY);
+const _: () = assert!(VectorAccount::HEADER_LEN > NonceAccount::LEN);
 
 impl VectorAccount {
     /// Length of the header. The identity follows it.
     pub const HEADER_LEN: usize = size_of::<Self>();
-
-    /// Borrow the data of an account the program owns.
-    pub fn borrow(account: &mut AccountView) -> Result<RefMut<'_, [u8]>, ProgramError> {
-        if !account.owned_by(&crate::ID) {
-            return Err(ProgramError::InvalidAccountOwner);
-        }
-        account.try_borrow_mut()
-    }
 
     /// The slot the account was created in.
     pub fn created(&self) -> u64 {
@@ -77,56 +68,89 @@ impl VectorAccount {
         self.created = slot.to_le_bytes();
     }
 
-    /// The scheme of an account that may still be growing, from its header.
-    /// The program takes the scheme from here and never from the caller, so
-    /// the identity is always read as the scheme that wrote it.
-    pub fn growing_scheme(data: &[u8]) -> Result<Scheme, ProgramError> {
-        let stored = data.get(Self::HEADER_LEN..).unwrap_or_default();
-        schemes::scheme(Self::header(data)?.scheme, stored)
-            .map_err(|_| ProgramError::InvalidAccountData)
-    }
-
-    /// The scheme of a complete vector account: the header names a scheme
-    /// and the data is exactly as long as the scheme says. Nothing else is a
-    /// vector account, a nonce account or any other account of the program
-    /// included.
-    pub fn scheme(data: &[u8]) -> Result<Scheme, ProgramError> {
-        let scheme = Self::growing_scheme(data)?;
-        if data.len() != scheme.account_len {
-            return Err(ProgramError::InvalidAccountData);
-        }
-        Ok(scheme)
-    }
-
-    /// Check that `account` is a complete vector account the program owns,
-    /// and return its scheme and a copy of its header. Every instruction
-    /// that acts for a vector account loads it this way.
-    pub fn load(account: &AccountView) -> Result<(Scheme, Self), ProgramError> {
+    /// Check that `account` is a vector account, and return a copy of its
+    /// header. Every instruction that acts for a vector account loads it
+    /// this way.
+    pub fn load(account: &AccountView) -> Result<Self, ProgramError> {
         if !account.owned_by(&crate::ID) {
             return Err(ProgramError::InvalidAccountOwner);
         }
-        let data = account.try_borrow()?;
-        Ok((Self::scheme(&data)?, *Self::header(&data)?))
+        Self::header(&account.try_borrow()?).copied()
     }
 
-    /// The header at the start of account data.
+    /// The header at the start of a vector account's data.
+    ///
+    /// Anyone can assign an account of zeros to the program. Its verifier is
+    /// then the zero address, which `Initialize` never stores, so it is not
+    /// a vector account.
     pub fn header(data: &[u8]) -> Result<&Self, ProgramError> {
         let header = data
             .get(..Self::HEADER_LEN)
-            .ok_or(ProgramError::AccountDataTooSmall)?;
-        // SAFETY: the header is plain bytes.
-        unsafe { cast(header) }.ok_or(ProgramError::AccountDataTooSmall)
+            // SAFETY: the header is plain bytes.
+            .and_then(|header| unsafe { cast::<Self>(header) })
+            .ok_or(ProgramError::InvalidAccountData)?;
+        if header.verifier == [0; 32] {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(header)
     }
 
-    /// Split account data into the header and the identity bytes after it.
+    /// Borrow the data of a vector account, to [`split`](Self::split).
+    pub fn borrow(account: &mut AccountView) -> Result<RefMut<'_, [u8]>, ProgramError> {
+        if !account.owned_by(&crate::ID) {
+            return Err(ProgramError::InvalidAccountOwner);
+        }
+        account.try_borrow_mut()
+    }
+
+    /// Split a vector account's data into its header and its identity.
     pub fn split(data: &mut [u8]) -> Result<(&mut Self, &mut [u8]), ProgramError> {
-        let (header, identity) = data
-            .split_at_mut_checked(Self::HEADER_LEN)
-            .ok_or(ProgramError::AccountDataTooSmall)?;
-        // SAFETY: the header is plain bytes.
-        let header = unsafe { cast_mut(header) }.ok_or(ProgramError::AccountDataTooSmall)?;
+        Self::header(data)?;
+        Self::parts(data)
+    }
+
+    /// Make the zeroed `data` of a new account a vector account of
+    /// `verifier`, and [`split`](Self::split) it.
+    pub fn create<'a>(
+        data: &'a mut [u8],
+        verifier: &[u8; 32],
+    ) -> Result<(&'a mut Self, &'a mut [u8]), ProgramError> {
+        let (header, identity) = Self::parts(data)?;
+        header.verifier = *verifier;
         Ok((header, identity))
     }
+
+    fn parts(data: &mut [u8]) -> Result<(&mut Self, &mut [u8]), ProgramError> {
+        let (header, identity) = data
+            .split_at_mut_checked(Self::HEADER_LEN)
+            .ok_or(ProgramError::InvalidAccountData)?;
+        // SAFETY: the header is plain bytes.
+        let header = unsafe { cast_mut(header) }.ok_or(ProgramError::InvalidAccountData)?;
+        Ok((header, identity))
+    }
+}
+
+/// `bytes` as a `U`, if they are exactly as long.
+///
+/// # Safety
+///
+/// Every bit pattern of `U`'s size must be a `U`.
+unsafe fn cast<U>(bytes: &[u8]) -> Option<&U> {
+    const { assert!(align_of::<U>() == 1) };
+    // SAFETY: the length is `U`'s, its alignment is 1, and the caller
+    // promises the bits are a `U`.
+    (bytes.len() == size_of::<U>()).then(|| unsafe { &*bytes.as_ptr().cast::<U>() })
+}
+
+/// [`cast`], mutably.
+///
+/// # Safety
+///
+/// As [`cast`].
+unsafe fn cast_mut<U>(bytes: &mut [u8]) -> Option<&mut U> {
+    const { assert!(align_of::<U>() == 1) };
+    // SAFETY: as in `cast`.
+    (bytes.len() == size_of::<U>()).then(|| unsafe { &mut *bytes.as_mut_ptr().cast::<U>() })
 }
 
 /// The newest entry of the slot hashes sysvar: a slot (u64) and its hash.
@@ -164,8 +188,7 @@ pub const NONCE_TAG: &[u8] = b"nonce";
 /// created: u64       // offset 64 — the slot it was created in
 /// ```
 ///
-/// No vector account is as long, so the length tells the two apart:
-/// `schemes` asserts it for every scheme at compile time.
+/// No vector account is as short, so the length tells the two apart.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NonceAccount {

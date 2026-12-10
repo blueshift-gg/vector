@@ -1,7 +1,7 @@
 use pinocchio::error::ProgramError;
 
 pub mod advance;
-pub use advance::Advance;
+pub use advance::{Advance, NEVER_EXPIRES, VALID_UNTIL_LEN};
 
 pub mod passthrough;
 pub use passthrough::Passthrough;

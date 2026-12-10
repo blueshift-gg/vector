@@ -1,52 +1,107 @@
 //! ML-DSA-44 tests.
 //!
-//! The identity is the 1,312-byte public key. The account stores it and the
-//! key's 20,544-byte expanded form. Registration is three `initialize`
-//! (10,240 bytes: key, row 0; 20,480: rows 1, 2; 21,932: row 3, `tr`), all
-//! in one transaction.
+//! The identity is the 64-byte hash of the 1,312-byte public key (`tr`).
+//! The key itself is prepared once into a key account of the verifier, by
+//! its `Prepare`, and every `Verify` reads it there.
 
 use fips204::ml_dsa_44;
 use fips204::traits::{SerDes, Signer};
 use mollusk_svm::{
     program::keyed_account_for_system_program,
-    result::{types::TransactionProgramResult, Check},
+    result::{
+        types::{TransactionProgramResult, TransactionResult},
+        Check, ProgramResult,
+    },
+    Mollusk,
 };
 use solana_account::Account;
 use solana_address::Address;
+use solana_instruction::Instruction;
 use solana_ml_dsa::ml_dsa_44::VerifyingKey;
 use solana_program_error::ProgramError;
+use vector_adapter::{
+    create_initialize_mldsa44, create_prepare_mldsa44, mldsa44_identity, MLDSA44,
+    MLDSA44_PREPARED_LEN, MLDSA44_PUBLIC_KEY_LEN, MLDSA44_VERIFIER,
+};
 use vector_core::{
-    advance_vector_digest, create_advance_instruction, create_initialize_mldsa44,
-    create_passthrough_instruction, create_withdraw_subinstruction, find_system_pda,
-    find_vector_pda, verify_advance_signature, AdvanceSigner, MLDSA44,
+    advance_vector_digest, create_multi_advance_instructions, create_passthrough_instruction,
+    create_withdraw_subinstruction, find_vector_pda, verify_advance, AdvanceEntry, AdvanceSigner,
+    SignerNonce, VectorAccount, VerifyError, NEVER_EXPIRES,
 };
 
 use crate::common::{
-    build_vector_account, expected_advanced_data, mollusk, process_transaction, run_round_trip_spl,
-    NONCE,
+    account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction,
+    run_round_trip_spl, NONCE,
 };
 
 /// The per-transaction compute cap registration has to fit.
 const TRANSACTION_CU_LIMIT: u64 = 1_400_000;
 
-fn keypair() -> ([u8; MLDSA44.identity_len], ml_dsa_44::PrivateKey) {
+type PublicKey = [u8; MLDSA44_PUBLIC_KEY_LEN];
+type Signature = [u8; ml_dsa_44::SIG_LEN];
+
+fn keypair() -> (PublicKey, ml_dsa_44::PrivateKey) {
     let (pk, sk) = ml_dsa_44::try_keygen().unwrap();
     (pk.into_bytes(), sk)
 }
 
-fn sign(digest: &[u8; 32], sk: &ml_dsa_44::PrivateKey) -> [u8; MLDSA44.signature_len] {
+fn sign(digest: &[u8; 32], sk: &ml_dsa_44::PrivateKey) -> Signature {
     sk.try_sign(&vector_core::signed(digest), &[]).unwrap()
 }
 
-fn stored_identity(public_key: &[u8; MLDSA44.identity_len]) -> Vec<u8> {
-    use solana_ml_dsa::ml_dsa_44::VerifyingKey;
-    let mut out = public_key.to_vec();
-    out.extend_from_slice(
-        VerifyingKey::<false>::from_bytes(public_key)
-            .prepare()
-            .as_bytes(),
-    );
-    out
+/// What `Prepare` writes for `public_key`.
+fn prepared(public_key: &PublicKey) -> Vec<u8> {
+    VerifyingKey::<false>::from_bytes(public_key)
+        .prepare()
+        .as_bytes()
+        .to_vec()
+}
+
+/// A key account as `Prepare` leaves it for `public_key`.
+fn key_account(mollusk: &Mollusk, public_key: &PublicKey) -> Account {
+    Account {
+        lamports: mollusk.sysvars.rent.minimum_balance(MLDSA44_PREPARED_LEN),
+        data: prepared(public_key),
+        owner: MLDSA44_VERIFIER,
+        executable: false,
+        rent_epoch: 0,
+    }
+}
+
+/// `[verify, advance]` for the account of `identity`, whose `Verify` reads
+/// `key_accounts`.
+fn advance_ixs(
+    identity: &[u8],
+    key_accounts: &[Address],
+    digest: &[u8; 32],
+    signature: &[u8],
+) -> [Instruction; 2] {
+    let signer = AdvanceSigner {
+        verify_accounts: key_accounts,
+        ..AdvanceSigner::new(&MLDSA44, identity)
+    };
+    create_multi_advance_instructions(NEVER_EXPIRES, &[(signer, digest, signature)])
+        .try_into()
+        .unwrap()
+}
+
+/// The offline check: its key is the public key, as the account stores only
+/// its hash.
+fn verify_offline(
+    public_key: &PublicKey,
+    nonce: &[u8; 32],
+    signature: &[u8],
+) -> Result<[u8; 32], VerifyError> {
+    let identity = mldsa44_identity(public_key);
+    let entry = AdvanceEntry {
+        current_key: Some(public_key),
+        ..AdvanceEntry::new(
+            AdvanceSigner::new(&MLDSA44, &identity),
+            SignerNonce::Vector(*nonce),
+            signature,
+        )
+    };
+    verify_advance(NEVER_EXPIRES, &[entry], &[], &[], None, None).map(|digests| digests[0])
 }
 
 #[test]
@@ -55,278 +110,201 @@ fn register_in_one_transaction() {
     mollusk.compute_budget.compute_unit_limit = TRANSACTION_CU_LIMIT;
 
     let (pk, sk) = keypair();
+    let identity = mldsa44_identity(&pk);
     let (system_program, system_program_account) = keyed_account_for_system_program();
     let (payer, payer_account) = (
         Address::new_unique(),
         Account::new(1_000_000_000, 0, &system_program),
     );
-    let (vector, bump) = find_vector_pda(&MLDSA44, &pk);
+    let (vector, _) = find_vector_pda(&MLDSA44, &identity);
+    let key = Address::new_unique();
 
-    let register = create_initialize_mldsa44(&payer, &pk);
-    assert_eq!(register.len(), 3);
-    assert_eq!(MLDSA44.account_len, 21_932);
-    let grow = &register[1];
-
-    let accounts = vec![
-        (payer, payer_account),
-        (vector, Account::default()),
-        (system_program, system_program_account),
-    ];
-
-    // A later call carries no key: on an account that does not exist yet,
-    // there is nothing to create it from.
-    let early = mollusk.process_instruction(grow, &accounts);
-    assert_eq!(
-        early.program_result,
-        mollusk_svm::result::ProgramResult::Failure(ProgramError::InvalidInstructionData)
+    let initialize = create_initialize_mldsa44(&payer, &pk);
+    let [create, prepare] = create_prepare_mldsa44(
+        &payer,
+        &key,
+        mollusk.sysvars.rent.minimum_balance(MLDSA44_PREPARED_LEN),
+        &pk,
     );
-    assert_eq!(early.resulting_accounts, accounts);
 
     let result = process_transaction(
         &mollusk,
-        &register.iter().collect::<Vec<_>>(),
-        &accounts,
-        &[],
+        &[&initialize, &create, &prepare],
+        &[
+            (payer, payer_account),
+            (vector, Account::default()),
+            (key, Account::default()),
+            (system_program, system_program_account),
+        ],
+        &[
+            Check::success(),
+            Check::account(&vector)
+                .space(account_len(&identity))
+                .build(),
+            Check::account(&key)
+                .owner(&MLDSA44_VERIFIER)
+                .data(&prepared(&pk))
+                .build(),
+        ],
     );
-    assert_eq!(result.program_result, TransactionProgramResult::Success);
     assert!(result.compute_units_consumed <= TRANSACTION_CU_LIMIT);
     println!(
         "mldsa44 registration: {} CUs",
         result.compute_units_consumed
     );
-    let accounts = result.resulting_accounts;
 
-    // The account holds exactly what the host reconstructs, after the
-    // header whose nonce the program derived on chain.
-    let registered = accounts.iter().find(|(k, _)| *k == vector).unwrap().clone();
-    let data = &registered.1.data;
-    let (_, system_bump) = find_system_pda(&vector);
-    assert_eq!(data[72..76], [MLDSA44.id, bump, system_bump, 0]);
-    assert_eq!(&data[76..], &stored_identity(&pk)[..]);
-
-    // A fourth call is refused.
-    let full = mollusk.process_instruction(grow, &accounts);
-    assert_eq!(
-        full.program_result,
-        mollusk_svm::result::ProgramResult::Failure(ProgramError::InvalidAccountData)
-    );
+    // The vector account names the verifier and stores `tr`, which the
+    // prepared key ends with: tr = SHAKE256(pk, 64 bytes).
+    let registered = result.get_account(&vector).unwrap().clone();
+    let prepared_key = result.get_account(&key).unwrap().clone();
+    assert_eq!(&registered.data[64..96], MLDSA44_VERIFIER.as_ref());
+    assert_eq!(registered.data[VectorAccount::HEADER_LEN..], identity);
+    assert_eq!(prepared_key.data[MLDSA44_PREPARED_LEN - 64..], identity);
 
     // Registration is complete: an advance signed with the key verifies.
-    let mut nonce = [0u8; 32];
-    nonce.copy_from_slice(&data[..32]);
-    let digest = advance_vector_digest(&MLDSA44, &nonce, &pk, &[], &[], None);
-    let advance_ix = create_advance_instruction(&MLDSA44, &pk, &sign(&digest, &sk));
-    let advanced = mollusk.process_and_validate_instruction_chain(
-        &[(&advance_ix, &[Check::success()])],
-        &[registered],
+    let nonce: [u8; 32] = registered.data[..32].try_into().unwrap();
+    let digest = advance_vector_digest(&MLDSA44, &nonce, &identity, &[], &[], None);
+    let [verify, advance] = advance_ixs(&identity, &[key], &digest, &sign(&digest, &sk));
+    let advanced = process_transaction(
+        &mollusk,
+        &[&verify, &advance],
+        &[(vector, registered), (key, prepared_key)],
+        &[Check::success()],
     );
     println!("mldsa44 advance: {} CUs", advanced.compute_units_consumed);
 }
 
-#[test]
-fn advance_before_complete_fails() {
+// What `Prepare` refuses.
+
+/// A key account as System `CreateAccount` leaves it for `Prepare`.
+fn unprepared() -> Account {
+    Account::new(1_000_000_000, MLDSA44_PREPARED_LEN, &MLDSA44_VERIFIER)
+}
+
+fn prepare(key_account: Account, signs: bool) -> ProgramResult {
     let mut mollusk = mollusk();
     mollusk.compute_budget.compute_unit_limit = TRANSACTION_CU_LIMIT;
-    let (pk, sk) = keypair();
-    let (vector, _) = find_vector_pda(&MLDSA44, &pk);
-    let stored = stored_identity(&pk);
-    let digest = advance_vector_digest(&MLDSA44, &NONCE, &pk, &[], &[], None);
-    let advance_ix = create_advance_instruction(&MLDSA44, &pk, &sign(&digest, &sk));
-    for length in [10_240, 20_480] {
-        let mut account = build_vector_account(NONCE, &MLDSA44, &pk, 1, &stored);
-        account.data.truncate(length);
-        let accounts = [(vector, account)];
-        let result = mollusk.process_instruction(&advance_ix, &accounts);
-        assert_eq!(
-            result.program_result,
-            // Not complete: no account of the program is a vector account
-            // unless it is as long as its scheme says.
-            mollusk_svm::result::ProgramResult::Failure(ProgramError::InvalidAccountData)
-        );
+    let (pk, _) = keypair();
+    let key = Address::new_unique();
+    let [_, mut prepare] = create_prepare_mldsa44(&Address::new_unique(), &key, 0, &pk);
+    prepare.accounts[0].is_signer = signs;
+    let accounts = [(key, key_account)];
+    let result = mollusk.process_instruction(&prepare, &accounts);
+    if result.program_result.is_err() {
         assert_eq!(result.resulting_accounts, accounts);
     }
+    result.program_result
 }
 
 #[test]
-fn advance_empty() {
-    let mut mollusk = mollusk();
-    mollusk.compute_budget.compute_unit_limit = 400_000;
+fn prepare_fills_a_new_key_account() {
+    assert_eq!(prepare(unprepared(), true), ProgramResult::Success);
+}
 
-    let (pk, sk) = keypair();
-    let stored = stored_identity(&pk);
-
-    let (vector, _) = find_vector_pda(&MLDSA44, &pk);
-    let vector_account = build_vector_account(
-        NONCE,
-        &MLDSA44,
-        &pk,
-        mollusk.sysvars.rent.minimum_balance(MLDSA44.account_len),
-        &stored,
-    );
-
-    let digest = advance_vector_digest(&MLDSA44, &NONCE, &pk, &[], &[], None);
-    let signature = sign(&digest, &sk);
+/// The key account signs its `CreateAccount` and its `Prepare`: without the
+/// signature, anyone could write a key into an account someone else made.
+#[test]
+fn prepare_refuses_a_key_account_that_does_not_sign() {
     assert_eq!(
-        verify_advance_signature(
-            AdvanceSigner::new(&MLDSA44, &pk),
-            &NONCE,
-            &[],
-            &[],
-            None,
-            &signature
-        ),
-        Ok(digest)
+        prepare(unprepared(), false),
+        ProgramResult::Failure(ProgramError::MissingRequiredSignature)
     );
-    let advance_ix = create_advance_instruction(&MLDSA44, &pk, &signature);
-    let expected_vector_data = expected_advanced_data(digest, &MLDSA44, &pk, &stored);
+}
 
-    let result = mollusk.process_and_validate_instruction_chain(
-        &[(
-            &advance_ix,
-            &[
-                Check::success(),
-                Check::account(&vector).data(&expected_vector_data).build(),
-            ],
-        )],
-        &[(vector, vector_account.clone())],
-    );
-    println!("mldsa44 advance: {} CUs", result.compute_units_consumed);
-
-    let replay = mollusk.process_instruction(&advance_ix, &result.resulting_accounts);
+#[test]
+fn prepare_refuses_an_account_of_another_program() {
+    let foreign = Account::new(1_000_000_000, MLDSA44_PREPARED_LEN, &Address::new_unique());
     assert_eq!(
-        replay.program_result,
-        mollusk_svm::result::ProgramResult::Failure(ProgramError::MissingRequiredSignature)
+        prepare(foreign, true),
+        ProgramResult::Failure(ProgramError::InvalidAccountOwner)
     );
-    assert_eq!(replay.resulting_accounts, result.resulting_accounts);
+}
 
-    // The external signer must use the program's empty FIPS 204 context.
-    let wrong_context = sk
-        .try_sign(&vector_core::signed(&digest), b"another protocol")
-        .unwrap();
-    let mut tampered = signature;
-    tampered[100] ^= 1;
-    for invalid in [tampered, wrong_context] {
+#[test]
+fn prepare_refuses_an_account_of_another_length() {
+    for len in [0, MLDSA44_PREPARED_LEN - 1, MLDSA44_PREPARED_LEN + 1] {
+        let account = Account::new(1_000_000_000, len, &MLDSA44_VERIFIER);
         assert_eq!(
-            verify_advance_signature(
-                AdvanceSigner::new(&MLDSA44, &pk),
-                &NONCE,
-                &[],
-                &[],
-                None,
-                &invalid
-            ),
-            Err(vector_core::VerifyError::SignatureInvalid)
-        );
-        let bad_ix = create_advance_instruction(&MLDSA44, &pk, &invalid);
-        let result = mollusk.process_instruction(&bad_ix, &[(vector, vector_account.clone())]);
-        assert_eq!(
-            result.program_result,
-            mollusk_svm::result::ProgramResult::Failure(ProgramError::MissingRequiredSignature)
+            prepare(account, true),
+            ProgramResult::Failure(ProgramError::InvalidAccountData)
         );
     }
 }
 
-#[test]
-fn client_encoding_matches_typescript() {
-    let pk = [0x44; MLDSA44.identity_len];
-    let receiver = Address::new_from_array([9; 32]);
-    let (pda, bump) = find_vector_pda(&MLDSA44, &pk);
-    assert_eq!(
-        pda.to_string(),
-        "DSMGfPwdpxKeB7ai2vYrRSzTLPDTXKTFujjBMeGkKfMc"
-    );
-    assert_eq!(bump, 254);
-    let post = create_passthrough_instruction(
-        &MLDSA44,
-        &pk,
-        &[create_withdraw_subinstruction(
-            &MLDSA44, &pk, &receiver, 1234,
-        )],
-    );
-    let digest = advance_vector_digest(&MLDSA44, &NONCE, &pk, &[], &[post], None);
-    assert_eq!(
-        digest,
-        [
-            241, 93, 190, 173, 130, 226, 43, 101, 34, 114, 115, 217, 165, 19, 221, 182, 239, 113,
-            139, 121, 213, 211, 119, 70, 227, 77, 172, 53, 164, 34, 211, 90
-        ]
-    );
-}
-
-#[test]
-fn advance_round_trips_spl_mint_authority() {
-    let (pk, sk) = keypair();
-    let stored = stored_identity(&pk);
-    run_round_trip_spl(&MLDSA44, &pk, &stored, |nonce, pre, post| {
-        let digest = advance_vector_digest(&MLDSA44, nonce, &pk, pre, post, None);
-        create_advance_instruction(&MLDSA44, &pk, &sign(&digest, &sk))
-    });
-}
-
-/// Signature regions: `c_tilde`, `z`, and the hint block (80 indices, then
-/// one cumulative count per polynomial).
-const Z_START: usize = 32;
-const HINT_START: usize = 2336;
-const HINT_COUNTS: usize = 2416;
-
-/// An account at `NONCE` and the digest an empty advance on it signs.
-struct Rejection {
-    mollusk: mollusk_svm::Mollusk,
-    pk: [u8; MLDSA44.identity_len],
+/// An account at `NONCE`, its key account, and the digest an empty advance
+/// on it signs.
+struct World {
+    mollusk: Mollusk,
+    pk: PublicKey,
     sk: ml_dsa_44::PrivateKey,
+    identity: [u8; 64],
     vector: Address,
     account: Account,
+    key: Address,
+    key_account: Account,
     digest: [u8; 32],
 }
 
-impl Rejection {
+impl World {
     fn new() -> Self {
         let mut mollusk = mollusk();
         mollusk.compute_budget.compute_unit_limit = 400_000;
         let (pk, sk) = keypair();
-        let (vector, _) = find_vector_pda(&MLDSA44, &pk);
+        let identity = mldsa44_identity(&pk);
+        let (vector, _) = find_vector_pda(&MLDSA44, &identity);
         let account = build_vector_account(
             NONCE,
             &MLDSA44,
-            &pk,
-            mollusk.sysvars.rent.minimum_balance(MLDSA44.account_len),
-            &stored_identity(&pk),
+            &identity,
+            mollusk.sysvars.rent.minimum_balance(account_len(&identity)),
+            &identity,
         );
-        let digest = advance_vector_digest(&MLDSA44, &NONCE, &pk, &[], &[], None);
+        let key_account = key_account(&mollusk, &pk);
+        let digest = advance_vector_digest(&MLDSA44, &NONCE, &identity, &[], &[], None);
         Self {
             mollusk,
             pk,
             sk,
+            identity,
             vector,
             account,
+            key: Address::new_unique(),
+            key_account,
             digest,
         }
     }
 
-    fn advance(
-        &self,
-        signature: &[u8; MLDSA44.signature_len],
-    ) -> mollusk_svm::result::InstructionResult {
-        let ix = create_advance_instruction(&MLDSA44, &self.pk, signature);
-        self.mollusk
-            .process_instruction(&ix, &[(self.vector, self.account.clone())])
+    fn accounts(&self) -> [(Address, Account); 2] {
+        [
+            (self.vector, self.account.clone()),
+            (self.key, self.key_account.clone()),
+        ]
     }
 
-    /// The advance fails and leaves the account as it was.
-    fn assert_rejected(&self, signature: &[u8; MLDSA44.signature_len]) {
-        let result = self.advance(signature);
+    fn advance(&self, signature: &[u8]) -> TransactionResult {
+        let [verify, advance] = advance_ixs(&self.identity, &[self.key], &self.digest, signature);
+        process_transaction(&self.mollusk, &[&verify, &advance], &self.accounts(), &[])
+    }
+
+    /// The `Verify` fails with `error`, and leaves the accounts as they were.
+    fn assert_verify_fails(&self, result: TransactionResult, error: ProgramError) {
         assert_eq!(
             result.program_result,
-            mollusk_svm::result::ProgramResult::Failure(ProgramError::MissingRequiredSignature)
+            TransactionProgramResult::Failure(0, error)
         );
-        assert_eq!(
-            result.resulting_accounts,
-            [(self.vector, self.account.clone())]
+        assert_eq!(result.resulting_accounts, self.accounts());
+    }
+
+    /// The verifier refuses the signature.
+    fn assert_rejected(&self, signature: &[u8]) {
+        self.assert_verify_fails(
+            self.advance(signature),
+            ProgramError::MissingRequiredSignature,
         );
     }
 
     /// A signature whose hint block has at least one free index slot.
-    fn sign_with_room(&self) -> [u8; MLDSA44.signature_len] {
+    fn sign_with_room(&self) -> Signature {
         loop {
             let signature = sign(&self.digest, &self.sk);
             if signature[HINT_COUNTS + 3] < 80 {
@@ -337,18 +315,181 @@ impl Rejection {
 }
 
 #[test]
-fn advance_untouched_signature_succeeds() {
-    let fixture = Rejection::new();
-    let signature = sign(&fixture.digest, &fixture.sk);
+fn advance_empty() {
+    let world = World::new();
+    let signature = sign(&world.digest, &world.sk);
     assert_eq!(
-        fixture.advance(&signature).program_result,
-        mollusk_svm::result::ProgramResult::Success
+        verify_offline(&world.pk, &NONCE, &signature),
+        Ok(world.digest)
+    );
+    let [verify, advance] = advance_ixs(&world.identity, &[world.key], &world.digest, &signature);
+    let expected = expected_advanced_data(world.digest, &MLDSA44, &world.identity, &world.identity);
+
+    let result = process_transaction(
+        &world.mollusk,
+        &[&verify, &advance],
+        &world.accounts(),
+        &[
+            Check::success(),
+            Check::account(&world.vector).data(&expected).build(),
+            Check::account(&world.key)
+                .data(&world.key_account.data)
+                .build(),
+        ],
+    );
+    println!("mldsa44 advance: {} CUs", result.compute_units_consumed);
+
+    // The same two again: the signature still verifies, over a digest the
+    // account has moved past.
+    let replay = process_transaction(
+        &world.mollusk,
+        &[&verify, &advance],
+        &result.resulting_accounts,
+        &[],
+    );
+    assert_eq!(
+        replay.program_result,
+        TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature)
+    );
+    assert_eq!(replay.resulting_accounts, result.resulting_accounts);
+
+    // The external signer must use the program's empty FIPS 204 context.
+    let wrong_context = sk_sign_with_context(&world, b"another protocol");
+    let mut tampered = signature;
+    tampered[100] ^= 1;
+    for invalid in [tampered, wrong_context] {
+        assert_eq!(
+            verify_offline(&world.pk, &NONCE, &invalid),
+            Err(VerifyError::SignatureInvalid)
+        );
+        world.assert_rejected(&invalid);
+    }
+}
+
+fn sk_sign_with_context(world: &World, context: &[u8]) -> Signature {
+    world
+        .sk
+        .try_sign(&vector_core::signed(&world.digest), context)
+        .unwrap()
+}
+
+#[test]
+fn client_encoding_matches_typescript() {
+    let pk = [0x44; MLDSA44_PUBLIC_KEY_LEN];
+    let identity = mldsa44_identity(&pk);
+    let receiver = Address::new_from_array([9; 32]);
+    let (pda, bump) = find_vector_pda(&MLDSA44, &identity);
+    assert_eq!(
+        pda.to_string(),
+        "J2XavezdxHuVH3XAvTcNbg3saPEHfrwZDpakfYBG5jUW"
+    );
+    assert_eq!(bump, 253);
+    let post = create_passthrough_instruction(
+        &MLDSA44,
+        &identity,
+        &[create_withdraw_subinstruction(
+            &MLDSA44, &identity, &receiver, 1234,
+        )],
+    );
+    let digest = advance_vector_digest(&MLDSA44, &NONCE, &identity, &[], &[post], None);
+    assert_eq!(
+        digest,
+        [
+            172, 96, 41, 12, 255, 58, 207, 114, 232, 97, 1, 15, 170, 62, 36, 221, 5, 114, 46, 212,
+            73, 35, 147, 171, 158, 242, 28, 225, 235, 200, 181, 3
+        ]
+    );
+}
+
+#[test]
+fn advance_round_trips_spl_mint_authority() {
+    let (pk, sk) = keypair();
+    let identity = mldsa44_identity(&pk);
+    let key = Address::new_unique();
+    let key_account = key_account(&mollusk(), &pk);
+    run_round_trip_spl(
+        &MLDSA44,
+        &identity,
+        &[(key, key_account)],
+        |nonce, pre, post| {
+            let digest = advance_vector_digest(&MLDSA44, nonce, &identity, pre, post, None);
+            advance_ixs(&identity, &[key], &digest, &sign(&digest, &sk)).to_vec()
+        },
+    );
+}
+
+// What `Verify` refuses about the key account.
+
+#[test]
+fn verify_refuses_to_go_without_a_key_account() {
+    let world = World::new();
+    let [verify, advance] = advance_ixs(
+        &world.identity,
+        &[],
+        &world.digest,
+        &sign(&world.digest, &world.sk),
+    );
+    let result = process_transaction(&world.mollusk, &[&verify, &advance], &world.accounts(), &[]);
+    world.assert_verify_fails(result, ProgramError::NotEnoughAccountKeys);
+}
+
+/// Only `Prepare` writes an account of the verifier. Anyone can write the
+/// same bytes, or a key of their own making, into an account of theirs.
+#[test]
+fn verify_refuses_a_key_account_of_another_program() {
+    let mut world = World::new();
+    world.key_account.owner = Address::new_unique();
+    world.assert_verify_fails(
+        world.advance(&sign(&world.digest, &world.sk)),
+        ProgramError::InvalidAccountOwner,
+    );
+}
+
+/// A prepared key that is not the one the account names, with a signature
+/// its own key made.
+#[test]
+fn verify_refuses_the_prepared_key_of_another_key() {
+    let mut world = World::new();
+    let (other_pk, other_sk) = keypair();
+    world.key_account = key_account(&world.mollusk, &other_pk);
+    world.assert_verify_fails(
+        world.advance(&sign(&world.digest, &other_sk)),
+        ProgramError::InvalidAccountData,
+    );
+}
+
+/// A key account created and not yet prepared holds no key.
+#[test]
+fn verify_refuses_a_key_account_not_yet_prepared() {
+    let mut world = World::new();
+    world.key_account = unprepared();
+    world.assert_verify_fails(
+        world.advance(&sign(&world.digest, &world.sk)),
+        ProgramError::InvalidAccountData,
+    );
+}
+
+// What `Verify` refuses about the signature.
+
+/// Signature regions: `c_tilde`, `z`, and the hint block (80 indices, then
+/// one cumulative count per polynomial).
+const Z_START: usize = 32;
+const HINT_START: usize = 2336;
+const HINT_COUNTS: usize = 2416;
+
+#[test]
+fn advance_untouched_signature_succeeds() {
+    let world = World::new();
+    let signature = sign(&world.digest, &world.sk);
+    assert_eq!(
+        world.advance(&signature).program_result,
+        TransactionProgramResult::Success
     );
 }
 
 #[test]
 fn advance_flipped_bit_in_each_region_fails() {
-    let fixture = Rejection::new();
+    let world = World::new();
     // c_tilde, the start and end of z, and the hint indices and counts.
     for at in [
         0,
@@ -361,146 +502,71 @@ fn advance_flipped_bit_in_each_region_fails() {
         2419,
     ] {
         for bit in [0, 7] {
-            let mut signature = sign(&fixture.digest, &fixture.sk);
+            let mut signature = sign(&world.digest, &world.sk);
             signature[at] ^= 1 << bit;
-            fixture.assert_rejected(&signature);
+            world.assert_rejected(&signature);
         }
     }
 }
 
 #[test]
 fn advance_signature_over_another_digest_fails() {
-    let fixture = Rejection::new();
-    fixture.assert_rejected(&sign(&[7; 32], &fixture.sk));
+    let world = World::new();
+    world.assert_rejected(&sign(&[7; 32], &world.sk));
 }
 
 #[test]
 fn advance_signature_of_another_key_fails() {
-    let fixture = Rejection::new();
+    let world = World::new();
     let (_, other) = keypair();
-    fixture.assert_rejected(&sign(&fixture.digest, &other));
+    world.assert_rejected(&sign(&world.digest, &other));
+}
+
+/// Nobody signs what a `Verify` holds, so anyone can change it: a byte
+/// more or less is no longer a signature.
+#[test]
+fn advance_signature_of_another_length_fails() {
+    let world = World::new();
+    let signature = sign(&world.digest, &world.sk);
+    for signature in [
+        &signature[..signature.len() - 1],
+        &[&signature[..], &[0]].concat(),
+    ] {
+        world.assert_verify_fails(
+            world.advance(signature),
+            ProgramError::InvalidInstructionData,
+        );
+    }
 }
 
 #[test]
 fn advance_hint_count_above_omega_fails() {
-    let fixture = Rejection::new();
+    let world = World::new();
     for count in [81, 255] {
-        let mut signature = sign(&fixture.digest, &fixture.sk);
+        let mut signature = sign(&world.digest, &world.sk);
         signature[HINT_COUNTS + 3] = count;
-        fixture.assert_rejected(&signature);
+        world.assert_rejected(&signature);
     }
 }
 
 #[test]
 fn advance_decreasing_hint_counts_fail() {
-    let fixture = Rejection::new();
+    let world = World::new();
     // The cumulative count drops from the third polynomial to the last.
-    let mut signature = fixture.sign_with_room();
+    let mut signature = world.sign_with_room();
     signature[HINT_COUNTS + 2] = signature[HINT_COUNTS + 3] + 1;
-    fixture.assert_rejected(&signature);
+    world.assert_rejected(&signature);
 }
 
 #[test]
 fn advance_nonzero_hint_padding_fails() {
-    let fixture = Rejection::new();
+    let world = World::new();
     // An index slot after the last counted hint must be zero.
-    let mut signature = fixture.sign_with_room();
+    let mut signature = world.sign_with_room();
     let free = HINT_START + signature[HINT_COUNTS + 3] as usize;
     signature[free] = 1;
-    fixture.assert_rejected(&signature);
+    world.assert_rejected(&signature);
     signature[free] = 0;
     signature[HINT_COUNTS - 1] = 1;
-    fixture.assert_rejected(&signature);
-}
-
-#[test]
-fn initialize_grow_on_complete_account_fails() {
-    let mut mollusk = mollusk();
-    mollusk.compute_budget.compute_unit_limit = TRANSACTION_CU_LIMIT;
-    let (pk, _) = keypair();
-    let (system_program, system_program_account) = keyed_account_for_system_program();
-    let (payer, payer_account) = (
-        Address::new_unique(),
-        Account::new(1_000_000_000, 0, &system_program),
-    );
-    let (vector, _) = find_vector_pda(&MLDSA44, &pk);
-    let complete = build_vector_account(
-        NONCE,
-        &MLDSA44,
-        &pk,
-        mollusk.sysvars.rent.minimum_balance(MLDSA44.account_len),
-        &stored_identity(&pk),
-    );
-    let accounts = [
-        (payer, payer_account),
-        (vector, complete),
-        (system_program, system_program_account),
-    ];
-    let register = create_initialize_mldsa44(&payer, &pk);
-    // The first call creates the account, which exists; the later ones grow it.
-    let first = mollusk.process_instruction(&register[0], &accounts);
-    assert_eq!(
-        first.program_result,
-        mollusk_svm::result::ProgramResult::Failure(ProgramError::AccountAlreadyInitialized)
-    );
-    assert_eq!(first.resulting_accounts, accounts);
-    for grow in &register[1..] {
-        let result = mollusk.process_instruction(grow, &accounts);
-        assert_eq!(
-            result.program_result,
-            mollusk_svm::result::ProgramResult::Failure(ProgramError::InvalidAccountData)
-        );
-        assert_eq!(result.resulting_accounts, accounts);
-    }
-}
-
-#[test]
-fn registration_fills_every_row_and_tr() {
-    let mut mollusk = mollusk();
-    mollusk.compute_budget.compute_unit_limit = TRANSACTION_CU_LIMIT;
-    let (pk, _) = keypair();
-    let (system_program, system_program_account) = keyed_account_for_system_program();
-    let (payer, payer_account) = (
-        Address::new_unique(),
-        Account::new(1_000_000_000, 0, &system_program),
-    );
-    let (vector, _) = find_vector_pda(&MLDSA44, &pk);
-    let register = create_initialize_mldsa44(&payer, &pk);
-    let result = process_transaction(
-        &mollusk,
-        &register.iter().collect::<Vec<_>>(),
-        &[
-            (payer, payer_account),
-            (vector, Account::default()),
-            (system_program, system_program_account),
-        ],
-        &[],
-    );
-    assert_eq!(result.program_result, TransactionProgramResult::Success);
-    let data = &result
-        .resulting_accounts
-        .iter()
-        .find(|(k, _)| *k == vector)
-        .unwrap()
-        .1
-        .data;
-
-    // After the 76-byte header: the key, four 5,120-byte rows, then `tr`.
-    let key = 76..76 + MLDSA44.identity_len;
-    assert_eq!(data[key.clone()], pk);
-    for row in 0..4 {
-        let start = key.end + row * 5120;
-        assert!(
-            data[start..start + 5120].iter().any(|&b| b != 0),
-            "row {row} is empty"
-        );
-    }
-    let tr = &data[data.len() - 64..];
-    assert_eq!(key.end + 4 * 5120 + 64, data.len());
-    assert!(tr.iter().any(|&b| b != 0));
-    // tr = SHAKE256(pk, 64 bytes).
-    assert_eq!(
-        tr,
-        &VerifyingKey::<false>::from_bytes(&pk).public_key_hash()
-    );
+    world.assert_rejected(&signature);
 }

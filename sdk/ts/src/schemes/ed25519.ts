@@ -1,22 +1,21 @@
-/** Ed25519. The identity is the 32-byte public key. */
+/** Ed25519, through its verifier program. The identity is the 32-byte public key. */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519";
 
-import { Scheme } from "../scheme.js";
-import {
-  createInitializeInstruction,
-  createAdvanceInstruction,
-} from "../instructions.js";
+import { Scheme, checkEntry } from "../scheme.js";
+import { createInitializeInstruction, createMultiAdvanceInstructions } from "../instructions.js";
 import { advanceVectorDigest, signedMessage } from "../digest.js";
 
-/** Ed25519 — identity is the 32-byte public key. */
-// Checked against the program by `fixtures/program.json`.
+/** The Ed25519 verifier program. */
+export const ED25519_VERIFIER = new PublicKey("7x4nUXXKCHCfg6zCM2eHXcBYFVs7kJWkWqVX5EAR3sNf");
+
+/** Ed25519. The identity is the 32-byte public key. */
 export const ED25519: Scheme = {
-  id: 1,
-  signatureLen: 64,
-  identityLen: 32,
-  storedIdentityLen: 32,
-  nextKeyLen: 0,
+  verifier: ED25519_VERIFIER,
+  verify(key, entry) {
+    checkEntry({ key: 32, signature: 64 }, key, entry);
+    return ed25519.verify(entry.signature, signedMessage(entry.digest), key);
+  },
 };
 
 /** Ed25519 identity (32-byte public key) for a private key seed. */
@@ -33,8 +32,8 @@ export function createInitializeEd25519(
 }
 
 /**
- * Sign one signer's digest ({@link signerDigest}): `"vector:" || digest`,
- * with an Ed25519 key. For an advance with several signers.
+ * Sign one signer's digest (`signerDigest`): `"vector:" || digest`, with an
+ * Ed25519 key. For an advance with several signers.
  * @param signingKey 32-byte Ed25519 private key seed
  */
 export function signDigestEd25519(signingKey: Uint8Array, digest: Uint8Array): Uint8Array {
@@ -42,19 +41,20 @@ export function signDigestEd25519(signingKey: Uint8Array, digest: Uint8Array): U
 }
 
 /**
- * Sign `"vector:" || digest` with an Ed25519 key and return a ready-to-submit
- * advance instruction.
+ * Sign an advance with an Ed25519 key: its `Verify`, then the advance, to put
+ * together after `preInstructions`. Put any passthrough among
+ * `preInstructions` or `postInstructions`, so the signature covers it.
  * @param signingKey 32-byte Ed25519 private key seed
  * @param validUntil last slot the signature may land in; default never expires
  */
-export function signAdvanceInstructionEd25519(
+export function signAdvanceInstructionsEd25519(
   signingKey: Uint8Array,
   nonce: Uint8Array,
   preInstructions: TransactionInstruction[],
   postInstructions: TransactionInstruction[],
   feePayer?: PublicKey,
   validUntil?: bigint | number
-): TransactionInstruction {
+): TransactionInstruction[] {
   const identity = ed25519Identity(signingKey);
   const digest = advanceVectorDigest(
     ED25519,
@@ -65,22 +65,21 @@ export function signAdvanceInstructionEd25519(
     feePayer,
     validUntil
   );
-  return createAdvanceInstruction(
-    ED25519,
-    identity,
-    signDigestEd25519(signingKey, digest),
+  const signature = signDigestEd25519(signingKey, digest);
+  return createMultiAdvanceInstructions(
+    [{ scheme: ED25519, identity, digest, signature }],
     validUntil
   );
 }
 
 /**
  * Sign an advance with nothing around it. Landing it only moves the nonce,
- * which cancels everything signed against the old one. It must be the only
- * instruction of its transaction.
+ * which cancels everything signed against the old one. Its transaction is
+ * these instructions and nothing else.
  */
-export function signRevocationInstructionEd25519(
+export function signRevocationInstructionsEd25519(
   signingKey: Uint8Array,
   nonce: Uint8Array
-): TransactionInstruction {
-  return signAdvanceInstructionEd25519(signingKey, nonce, [], []);
+): TransactionInstruction[] {
+  return signAdvanceInstructionsEd25519(signingKey, nonce, [], []);
 }

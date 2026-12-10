@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "programs/vector",
+    "programs/ed25519",
+    "programs/mldsa44",
     "programs/falcon512",
     "programs/secp256k1",
     "programs/eip191",
@@ -20,6 +22,8 @@ members = [
 # programs/<name>/Cargo.toml`.
 default-members = [
     "programs/vector",
+    "programs/ed25519",
+    "programs/mldsa44",
     "programs/falcon512",
     "programs/secp256k1",
     "programs/eip191",

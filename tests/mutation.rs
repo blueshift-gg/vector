@@ -1,8 +1,8 @@
-//! Randomized hardening: one valid transaction, an Ed25519 signer over a
-//! nonce account and an XMSS signer behind its `Verify`, then a
-//! `Passthrough` withdrawal. Every
-//! change to its instruction data or accounts must fail and leave every
-//! account as it was. The signatures are made once; no key signs twice.
+//! Randomized hardening: one valid transaction, the `Verify`s of an Ed25519
+//! signer over a nonce account and of an XMSS signer, their `Advance`, then
+//! a `Passthrough` withdrawal. Every change to the data or the accounts of
+//! any of the four must fail and leave every account as it was. The
+//! signatures are made once; no key signs twice.
 
 use std::collections::BTreeMap;
 
@@ -12,15 +12,15 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_xmss::hazmat::SecretKey;
-use vector_adapter::{xmss_identity, xmss_next_key, XMSS};
+use vector_adapter::{ed25519_pubkey, xmss_identity, xmss_next_key, ED25519, XMSS};
 use vector_core::{
-    adapter_signature, advance_message, create_multi_advance_instruction,
-    create_passthrough_instruction, create_verify_instructions, create_withdraw_subinstruction,
-    ed25519_pubkey, find_vector_pda, signed, signed_nonce, signer_digest, AdvanceSigner, ED25519,
-    NEVER_EXPIRES, PROGRAM_ID,
+    advance_message, create_multi_advance_instructions, create_passthrough_instruction,
+    create_withdraw_subinstruction, find_vector_pda, signed, signed_nonce, signer_digest,
+    AdvanceSigner, NEVER_EXPIRES, PROGRAM_ID,
 };
 
 use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
+use crate::rotation::fill;
 
 const ITERATIONS: usize = 1_500;
 const FUNDS: u64 = 10_000_000_000;
@@ -57,7 +57,7 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     let nonce = Address::new_from_array([0x42; 32]);
 
     let mut state = 7;
-    let xmss = SecretKey::generate(crate::rotation::fill(&mut state)).unwrap();
+    let xmss = SecretKey::generate(fill(&mut state)).unwrap();
     let bob_key = xmss.verifying_key().to_bytes();
     let bob = xmss_identity(&bob_key);
     // Bob keeps his key: leaf 0 signs, leaf 1 is next.
@@ -121,21 +121,17 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
         .sign_at(
             0,
             &crate::common::signed_hash(&bob_digest),
-            crate::rotation::fill(&mut state),
+            fill(&mut state),
         )
         .unwrap();
-    let advance = create_multi_advance_instruction(
+    let mut transaction = create_multi_advance_instructions(
         NEVER_EXPIRES,
         &[
-            (signers[0], &alice_signature[..]),
-            (
-                signers[1],
-                &adapter_signature(&bob_digest, bob_signature.as_bytes()),
-            ),
+            (signers[0], &alice_digest, &alice_signature[..]),
+            (signers[1], &bob_digest, bob_signature.as_bytes()),
         ],
     );
-    let verify = create_verify_instructions(&signers, 0).remove(0);
-    let transaction = [verify, advance, passthrough];
+    transaction.push(passthrough);
 
     let mollusk = at(1);
     let run = |transaction: &[Instruction]| {
@@ -167,7 +163,7 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     let mut tried = 0;
     while tried < ITERATIONS {
         let mut changed = transaction.clone();
-        let instruction = &mut changed[rng.below(3)];
+        let instruction = &mut changed[rng.below(transaction.len())];
         match rng.below(6) {
             // Flip one bit of the data.
             0 => {

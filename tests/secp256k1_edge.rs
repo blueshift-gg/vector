@@ -16,15 +16,15 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use vector_adapter::{
-    eip191_envelope_hash, eip191_identity, secp256k1_compressed_pubkey,
-    secp256k1_eip191_eth_address, secp256k1_identity, EIP191, SECP256K1,
+    eip191_envelope_hash, secp256k1_compressed_pubkey, secp256k1_eip191_eth_address, EIP191,
+    SECP256K1,
 };
 use vector_core::{
-    adapter_signature, advance_vector_digest, create_advance_instruction,
-    create_initialize_instruction, find_vector_pda, signed,
+    advance_vector_digest, create_advance_instructions, create_initialize_instruction,
+    create_rotating_advance_instructions, find_vector_pda, rotating_advance_vector_digest, signed,
 };
 
-use crate::common::{build_vector_account, mollusk, process_transaction, verify_ix, NONCE};
+use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
 
 /// The order of the group, big-endian.
 const N: [u8; 32] = [
@@ -69,7 +69,7 @@ fn rs(r: &[u8; 32], s: &[u8; 32]) -> [u8; 64] {
 
 /// A secp256k1 account for `key` and the digest an empty `Advance` signs.
 struct Account1 {
-    identity: Vec<u8>,
+    identity: [u8; 33],
     vector: Address,
     accounts: Vec<(Address, Account)>,
     digest: [u8; 32],
@@ -81,12 +81,12 @@ fn world(key: &Secp256k1SigningKey) -> Account1 {
 
 /// As [`world`], for 33 bytes that may not be a key.
 fn world_of(key: &[u8; 33]) -> Account1 {
-    let identity = secp256k1_identity(key);
+    let identity = *key;
     let (vector, _) = find_vector_pda(&SECP256K1, &identity);
     let lamports = mollusk()
         .sysvars
         .rent
-        .minimum_balance(SECP256K1.account_len);
+        .minimum_balance(account_len(&identity));
     let accounts = vec![(
         vector,
         build_vector_account(NONCE, &SECP256K1, &identity, lamports, &identity),
@@ -111,21 +111,17 @@ fn sign(key: &Secp256k1SigningKey, prehash: &[u8; 32]) -> [u8; 64] {
     signature.to_bytes().into()
 }
 
-/// Run an `Advance` with `signature`, behind its `Verify`, on `world`'s
-/// account; `None` is success.
+/// Run an advance with `signature` in its `Verify`, on `world`'s account;
+/// `None` is success.
 fn advance(world: &Account1, signature: &[u8], expected: Option<ProgramError>) {
-    let ix = create_advance_instruction(
-        &SECP256K1,
-        &world.identity,
-        &adapter_signature(&world.digest, signature),
-    );
+    let ixs = create_advance_instructions(&SECP256K1, &world.identity, &world.digest, signature);
     let check = match expected {
         None => Check::success(),
         Some(error) => Check::err(error),
     };
     process_transaction(
         &mollusk(),
-        &[&verify_ix(&SECP256K1, &world.identity, 0), &ix],
+        &ixs.iter().collect::<Vec<_>>(),
         &world.accounts,
         &[check],
     );
@@ -222,7 +218,7 @@ fn a_signature_under_a_different_key_fails() {
 #[test]
 fn keys_at_the_generator_initialize_and_sign() {
     for key in [small(1), n_minus_one(), small(2)] {
-        let identity = secp256k1_identity(&secp256k1_compressed_pubkey(&key));
+        let identity = secp256k1_compressed_pubkey(&key);
         let (system, system_account) = keyed_account_for_system_program();
         let payer = Address::new_unique();
         let (vector, _) = find_vector_pda(&SECP256K1, &identity);
@@ -353,14 +349,17 @@ fn keccak256(input: &[u8]) -> [u8; 32] {
 }
 
 /// `[verify, advance]`, the accounts, and the digest.
-type Eip191Advance = ([Instruction; 2], Vec<(Address, Account)>, [u8; 32]);
+type Eip191Advance = (Vec<Instruction>, Vec<(Address, Account)>, [u8; 32]);
 
-/// An EIP-191 account and an `Advance` signed for it by `key`, behind its
-/// `Verify`. Its `v` is the last byte of the advance's data.
+/// An EIP-191 account and an advance signed for it by `key`. Its `v` is the
+/// last byte of the `Verify`'s data.
 fn eip191_advance(key: &Secp256k1SigningKey) -> Eip191Advance {
-    let identity = eip191_identity(&secp256k1_eip191_eth_address(key));
+    let identity = secp256k1_eip191_eth_address(key);
     let (vector, _) = find_vector_pda(&EIP191, &identity);
-    let lamports = mollusk().sysvars.rent.minimum_balance(EIP191.account_len);
+    let lamports = mollusk()
+        .sysvars
+        .rent
+        .minimum_balance(account_len(&identity));
     let accounts = vec![(
         vector,
         build_vector_account(NONCE, &EIP191, &identity, lamports, &identity),
@@ -372,35 +371,37 @@ fn eip191_advance(key: &Secp256k1SigningKey) -> Eip191Advance {
     bytes[..64].copy_from_slice(&signature.to_bytes());
     bytes[64] = recovery.to_byte();
     (
-        [
-            verify_ix(&EIP191, &identity, 0),
-            create_advance_instruction(&EIP191, &identity, &adapter_signature(&digest, &bytes)),
-        ],
+        create_advance_instructions(&EIP191, &identity, &digest, &bytes),
         accounts,
         digest,
     )
 }
 
 fn run_with_v(
-    [verify, ix]: &[Instruction; 2],
+    ixs: &[Instruction],
     accounts: &[(Address, Account)],
     v: u8,
     expected: Option<ProgramError>,
 ) {
-    let mut ix = ix.clone();
-    *ix.data.last_mut().unwrap() = v;
+    let mut ixs = ixs.to_vec();
+    *ixs[0].data.last_mut().unwrap() = v;
     let check = match expected {
         None => Check::success(),
         Some(error) => Check::err(error),
     };
-    process_transaction(&mollusk(), &[verify, &ix], accounts, &[check]);
+    process_transaction(
+        &mollusk(),
+        &ixs.iter().collect::<Vec<_>>(),
+        accounts,
+        &[check],
+    );
 }
 
 #[test]
 fn eip191_takes_only_the_recovery_ids_v() {
     for k in [3u8, 4, 5, 6] {
         let (ix, accounts, _) = eip191_advance(&small(k));
-        let recovery = *ix[1].data.last().unwrap();
+        let recovery = *ix[0].data.last().unwrap();
         assert!(recovery <= 1);
         let wrong = 1 - recovery;
 
@@ -455,9 +456,61 @@ fn eip191_refuses_a_personal_sign_of_another_length() {
         for v in [0u8, 1] {
             let (signature, _): (Signature, _) = key.sign_prehash(&hash).unwrap();
             let mut ix = ix.clone();
-            let end = ix[1].data.len();
-            ix[1].data[end - 65..end - 1].copy_from_slice(&signature.to_bytes());
+            let end = ix[0].data.len();
+            ix[0].data[end - 65..end - 1].copy_from_slice(&signature.to_bytes());
             run_with_v(&ix, &accounts, v, REJECTED);
         }
     }
+}
+
+/// The key of these schemes never changes. A `Verify` that carries a next
+/// key, validly signed, is refused by the verifier: the account keeps the
+/// key its address was derived from.
+#[test]
+fn a_next_key_for_a_key_that_never_changes_is_refused() {
+    let refused = [Check::err(ProgramError::InvalidInstructionData)];
+
+    let key = small(3);
+    let world = world(&key);
+    let next_key = secp256k1_compressed_pubkey(&small(4));
+    let digest = rotating_advance_vector_digest(
+        &SECP256K1,
+        &NONCE,
+        &world.identity,
+        &next_key,
+        &[],
+        &[],
+        None,
+    );
+    let ixs = create_rotating_advance_instructions(
+        &SECP256K1,
+        &world.identity,
+        &next_key,
+        &digest,
+        &sign(&key, &prehash(&digest)),
+    );
+    process_transaction(
+        &mollusk(),
+        &ixs.iter().collect::<Vec<_>>(),
+        &world.accounts,
+        &refused,
+    );
+
+    let identity = secp256k1_eip191_eth_address(&key);
+    let next_key = secp256k1_eip191_eth_address(&small(4));
+    let (_, accounts, _) = eip191_advance(&key);
+    let digest =
+        rotating_advance_vector_digest(&EIP191, &NONCE, &identity, &next_key, &[], &[], None);
+    let (signature, recovery): (Signature, _) =
+        key.sign_prehash(&eip191_envelope_hash(&digest)).unwrap();
+    let mut bytes = [0u8; 65];
+    bytes[..64].copy_from_slice(&signature.to_bytes());
+    bytes[64] = recovery.to_byte();
+    let ixs = create_rotating_advance_instructions(&EIP191, &identity, &next_key, &digest, &bytes);
+    process_transaction(
+        &mollusk(),
+        &ixs.iter().collect::<Vec<_>>(),
+        &accounts,
+        &refused,
+    );
 }

@@ -1,4 +1,4 @@
-//! The DKKW25 XMSS verifier for Vector adapter accounts.
+//! The DKKW25 XMSS verifier for Vector accounts.
 //!
 //! A key signs once per leaf of its tree. The identity is `key || next_leaf`
 //! (u32 LE): the key, and the lowest leaf that may sign next. Every
@@ -10,8 +10,8 @@
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 use solana_address::declare_id;
 use solana_nostd_sha256::hash;
-use solana_xmss::{Signature, VerifyingKey, LEAVES, PUBLIC_KEY_LEN, SIGNATURE_LEN};
-use vector_verifier::{signed, Entry, Lengths};
+use solana_xmss::{Signature, VerifyingKey, LEAVES, PUBLIC_KEY_LEN};
+use vector_verifier::{signed, Entry};
 
 #[cfg(not(feature = "no-entrypoint"))]
 pinocchio::program_entrypoint!(process_instruction);
@@ -26,13 +26,6 @@ declare_id!("DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P");
 
 /// Length of the identity: the key, then the lowest leaf that may sign next.
 pub const IDENTITY_LEN: usize = PUBLIC_KEY_LEN + 4;
-
-/// What an account of this verifier stores as its lengths: the next
-/// identity replaces the whole of it.
-pub const LENGTHS: Lengths = Lengths {
-    next_key: IDENTITY_LEN,
-    signature: SIGNATURE_LEN,
-};
 
 /// The program's own errors, as `ProgramError::Custom(code)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +49,7 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    vector_verifier::verify(accounts, instruction_data, LENGTHS, verify)
+    vector_verifier::verify(accounts, instruction_data, verify)
 }
 
 /// Check that the key of `identity` signed `entry`'s digest with a leaf not
@@ -77,9 +70,10 @@ pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
         .verify(&hash(&signed(entry.digest)), signature)
         .map_err(|_| ProgramError::MissingRequiredSignature)?;
 
+    // The next leaf always moves: there is always a next identity.
     let (next_key, next) = entry
         .next_key
-        .split_last_chunk::<4>()
+        .and_then(|next_key| next_key.split_last_chunk::<4>())
         .ok_or(ProgramError::InvalidInstructionData)?;
     let next = u32::from_le_bytes(*next);
     if next_key != key {

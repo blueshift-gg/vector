@@ -11,16 +11,14 @@ import {
 } from "@solana/web3.js";
 import {
   SECP256K1,
-  secp256k1Identity,
   secp256k1CompressedPubkey,
-  createVerifyInstructions,
   findVectorPda,
   fetchVectorAccount,
   createInitializeSecp256k1,
   createCloseSubinstruction,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
-  signAdvanceInstructionSecp256k1,
+  signAdvanceInstructionsSecp256k1,
   advanceVectorDigest,
 } from "../src/index.js";
 import {
@@ -34,9 +32,7 @@ import {
 const SECP_KEY = new Uint8Array(32);
 SECP_KEY[31] = 0x01;
 const SECP256K1_KEY_BYTES = secp256k1CompressedPubkey(SECP_KEY);
-const SECP256K1_IDENTITY = secp256k1Identity(SECP256K1_KEY_BYTES);
-// The account's `Verify`, which goes right before each advance.
-const VERIFY = createVerifyInstructions([{ scheme: SECP256K1, identity: SECP256K1_IDENTITY }], 0);
+const SECP256K1_IDENTITY = SECP256K1_KEY_BYTES;
 
 describe("vector-secp256k1", () => {
   let connection: Connection;
@@ -75,7 +71,7 @@ describe("vector-secp256k1", () => {
   });
 
   test("advance with empty payload", async () => {
-    const advanceIx = signAdvanceInstructionSecp256k1(
+    const advanceIx = signAdvanceInstructionsSecp256k1(
       SECP_KEY,
       currentNonce,
       [],
@@ -83,7 +79,7 @@ describe("vector-secp256k1", () => {
       feePayer.publicKey
     );
 
-    const tx = [...VERIFY, advanceIx];
+    const tx = advanceIx;
     await sendTx(connection, tx, [feePayer]);
 
     currentNonce = advanceVectorDigest(
@@ -112,7 +108,7 @@ describe("vector-secp256k1", () => {
       vectorPda,
       currentNonce,
       (nonce, pre, post) =>
-        signAdvanceInstructionSecp256k1(
+        signAdvanceInstructionsSecp256k1(
           SECP_KEY,
           nonce,
           pre,
@@ -151,14 +147,14 @@ describe("vector-secp256k1", () => {
       SECP256K1_IDENTITY,
       [withdrawSub]
     );
-    const advanceIx = signAdvanceInstructionSecp256k1(
+    const advanceIx = signAdvanceInstructionsSecp256k1(
       SECP_KEY,
       currentNonce,
       [],
       [passthroughIx],
       feePayer.publicKey
     );
-    const tx = [...VERIFY, advanceIx, passthroughIx];
+    const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
     currentNonce = advanceVectorDigest(
@@ -188,14 +184,14 @@ describe("vector-secp256k1", () => {
       SECP256K1_IDENTITY,
       [closeSub]
     );
-    const advanceIx = signAdvanceInstructionSecp256k1(
+    const advanceIx = signAdvanceInstructionsSecp256k1(
       SECP_KEY,
       currentNonce,
       [],
       [passthroughIx],
       feePayer.publicKey
     );
-    const tx = [...VERIFY, advanceIx, passthroughIx];
+    const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
     const info = await connection.getAccountInfo(vectorPda);

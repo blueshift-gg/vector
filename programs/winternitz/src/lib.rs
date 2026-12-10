@@ -1,4 +1,4 @@
-//! The DKKW25 Winternitz verifier for Vector adapter accounts.
+//! The DKKW25 Winternitz verifier for Vector accounts.
 //!
 //! A key signs once, so every `Advance` replaces it: the identity is the
 //! key that signs next, and the entry's next key takes its place. What is
@@ -8,8 +8,8 @@
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 use solana_address::declare_id;
 use solana_nostd_sha256::hash;
-use solana_winternitz::{Signature, VerifyingKey, PUBLIC_KEY_LEN, SIGNATURE_LEN};
-use vector_verifier::{signed, Entry, Lengths};
+use solana_winternitz::{Signature, VerifyingKey, PUBLIC_KEY_LEN};
+use vector_verifier::{signed, Entry};
 
 #[cfg(not(feature = "no-entrypoint"))]
 pinocchio::program_entrypoint!(process_instruction);
@@ -24,12 +24,6 @@ declare_id!("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
 
 /// Length of the identity: the key that signs next.
 pub const IDENTITY_LEN: usize = PUBLIC_KEY_LEN;
-
-/// What an account of this verifier stores as its lengths.
-pub const LENGTHS: Lengths = Lengths {
-    next_key: PUBLIC_KEY_LEN,
-    signature: SIGNATURE_LEN,
-};
 
 /// The program's own errors, as `ProgramError::Custom(code)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +45,7 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    vector_verifier::verify(accounts, instruction_data, LENGTHS, verify)
+    vector_verifier::verify(accounts, instruction_data, verify)
 }
 
 /// Check that the key `identity` signed `entry`'s digest, and that the next
@@ -64,8 +58,10 @@ pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
         .map_err(|_| ProgramError::InvalidInstructionData)?;
     key.verify(&hash(&signed(entry.digest)), signature)
         .map_err(|_| ProgramError::MissingRequiredSignature)?;
-    if entry.next_key == identity {
-        return Err(WinternitzError::KeyReused.into());
+    match entry.next_key {
+        Some(next_key) if next_key != identity => Ok(()),
+        Some(_) => Err(WinternitzError::KeyReused.into()),
+        // The key signs once: it is always replaced.
+        None => Err(ProgramError::InvalidInstructionData),
     }
-    Ok(())
 }

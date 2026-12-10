@@ -15,9 +15,9 @@ pub enum VectorError {
     NotAdvanced,
     /// `Advance` or `Close`: the nonce account belongs to another vector.
     ForeignNonce,
-    /// `InitializeNonce` for a vector whose key changes as it signs
-    /// (Winternitz, XMSS): it signs over its own nonce only, as two nonces
-    /// in flight would be two signatures by one key.
+    /// `Advance`: an account whose key changes (Winternitz, XMSS) is listed
+    /// twice, or signs over a nonce account. Either way one key would sign
+    /// twice: it signs once, over the account's own nonce.
     KeyRotates,
     /// `Advance` or `Close`: the nonce account was created in this slot. It
     /// signs and closes from the next, so it is never created again at a

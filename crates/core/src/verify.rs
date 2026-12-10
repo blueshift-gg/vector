@@ -1,18 +1,18 @@
-//! Check `advance` signatures offline with the program's own code: each
-//! account is initialized and advanced as on chain, so the check cannot
-//! disagree with the program.
+//! Check `advance` signatures offline with each verifier program's own
+//! check, so it cannot disagree with the chain.
 
+use pinocchio::error::ProgramError;
 use solana_address::Address;
 use solana_instruction::Instruction;
 
-use crate::digest::advance_message;
+use crate::digest::{advance_message, signer_digest};
 use crate::instructions::AdvanceSigner;
-use crate::scheme::{find_vector_pda, signed_nonce, VectorAccount, NEVER_EXPIRES};
+use crate::scheme::{find_vector_pda, signed_nonce, Entry, VectorError, NEVER_EXPIRES};
 
 /// Why an offline check failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VerifyError {
-    /// The identity is not a key of its scheme: `initialize` refuses it.
+    /// The identity is not a key its verifier can read.
     InvalidIdentity,
     /// The signature is not one the scheme can read.
     MalformedSignature,
@@ -23,8 +23,9 @@ pub enum VerifyError {
     /// The signer lists a nonce account but is given a vector's own nonce, or
     /// the other way around.
     NonceMismatch,
-    /// The account's verifier refused the signature with this code of its
-    /// own (a Winternitz key reused, an XMSS leaf used).
+    /// The verifier refused the signature with this code of its own (a
+    /// Winternitz key reused, an XMSS leaf used), or the program would with
+    /// this code of its own (`VectorError::KeyRotates`).
     Rejected(u32),
 }
 
@@ -44,7 +45,7 @@ impl core::fmt::Display for VerifyError {
                 "the signer lists a nonce account but is given none, or the other way around",
             ),
             VerifyError::Rejected(code) => {
-                write!(f, "its verifier refuses it: custom error {code}")
+                write!(f, "refused with custom error {code}")
             }
         }
     }
@@ -84,11 +85,12 @@ pub struct AdvanceEntry<'a> {
     pub signer: AdvanceSigner<'a>,
     /// What it signed over.
     pub nonce: SignerNonce,
-    /// Its signature, as it is in the advance's data.
+    /// Its signature, as it is in its `Verify`.
     pub signature: &'a [u8],
-    /// An adapter account whose key changes (Winternitz, XMSS): what it
-    /// holds now after its header, if it has advanced since it was created.
-    /// `None` is the identity.
+    /// What its scheme's check takes as the key, when that is not the
+    /// identity: for an account whose key changes (Winternitz, XMSS), what
+    /// it stores now if it has advanced since it was created; for ML-DSA-44,
+    /// the public key.
     pub current_key: Option<&'a [u8]>,
 }
 
@@ -117,8 +119,7 @@ impl<'a> AdvanceEntry<'a> {
 ///
 /// Not checked, because it takes the chain: that a nonce account is past its
 /// creation slot, that it belongs to the vector, that a vector holds the
-/// nonce given, and that an account whose key has changed holds the
-/// `current_key` given.
+/// nonce given, and that the account holds the `current_key` given.
 ///
 /// `fee_payer` is as in [`advance_vector_digest`](crate::advance_vector_digest).
 pub fn verify_advance(
@@ -178,7 +179,6 @@ fn verify_entry(entry: &AdvanceEntry, message: &[u8; 32]) -> Result<[u8; 32], Ve
         signature,
         current_key,
     } = *entry;
-    let scheme = signer.scheme;
 
     let listed = signer.nonce_account.is_some();
     match nonce {
@@ -186,50 +186,42 @@ fn verify_entry(entry: &AdvanceEntry, message: &[u8; 32]) -> Result<[u8; 32], Ve
         SignerNonce::Account { .. } if !listed => return Err(VerifyError::NonceMismatch),
         _ => {}
     }
-    if signer.identity.len() != scheme.identity_len {
-        return Err(VerifyError::InvalidIdentity);
-    }
-    if signature.len() != scheme.signature_len || signer.next_key.len() != scheme.next_key_len {
+    // As `Advance`: a next key is as long as the identity, and never over a
+    // nonce account.
+    let next_key = (!signer.next_key.is_empty()).then_some(signer.next_key);
+    if next_key.is_some_and(|next_key| next_key.len() != signer.identity.len()) {
         return Err(VerifyError::MalformedSignature);
     }
-    let key = current_key.unwrap_or(signer.identity);
-    if key.len() != scheme.identity_len {
-        return Err(VerifyError::InvalidIdentity);
+    if next_key.is_some() && listed {
+        return Err(VerifyError::Rejected(VectorError::KeyRotates as u32));
     }
 
-    // The account as on chain: 8-byte aligned, the identity after the
-    // header. ML-DSA-44 reads its prepared key in place.
-    let mut account = vec![0u64; scheme.account_len.div_ceil(8)];
+    // The key as on chain: 8-byte aligned, where a verifier may read it in
+    // place.
+    let key = current_key.unwrap_or(signer.identity);
+    let mut aligned = vec![0u64; key.len().div_ceil(8)];
     // SAFETY: any `u64` buffer is a valid byte buffer of 8 times its length.
-    let account = unsafe {
-        core::slice::from_raw_parts_mut(account.as_mut_ptr().cast::<u8>(), scheme.account_len)
+    let aligned =
+        unsafe { core::slice::from_raw_parts_mut(aligned.as_mut_ptr().cast::<u8>(), key.len()) };
+    aligned.copy_from_slice(key);
+
+    let (vector, _) = find_vector_pda(signer.scheme, signer.identity);
+    let digest = signer_digest(message, &nonce.signed(), &vector, signer.next_key);
+    let entry = Entry {
+        digest: &digest,
+        next_key,
+        signature,
     };
-    let stored = &mut account[VectorAccount::HEADER_LEN..];
-    (scheme.initialize)(key, stored).map_err(|_| VerifyError::InvalidIdentity)?;
-
-    // The bytes the program reads for this signer.
-    let mut data = Vec::with_capacity(signer.next_key.len() + signature.len());
-    data.extend_from_slice(signer.next_key);
-    data.extend_from_slice(signature);
-
-    let (vector, _) = find_vector_pda(scheme, signer.identity);
-    let mut digest = nonce.signed();
-    (scheme.advance)(
-        stored,
-        &mut digest,
-        message,
-        vector.as_array(),
-        &mut &data[..],
-    )
-    .map_err(refused)?;
+    (signer.scheme.verify)(aligned, &entry).map_err(refused)?;
     Ok(digest)
 }
 
-/// Why the program, or a verifier, refused a signature.
-fn refused(error: pinocchio::error::ProgramError) -> VerifyError {
+/// Why a verifier refused a signature.
+fn refused(error: ProgramError) -> VerifyError {
     match error {
-        pinocchio::error::ProgramError::MissingRequiredSignature => VerifyError::SignatureInvalid,
-        pinocchio::error::ProgramError::Custom(code) => VerifyError::Rejected(code),
+        ProgramError::MissingRequiredSignature => VerifyError::SignatureInvalid,
+        ProgramError::InvalidAccountData => VerifyError::InvalidIdentity,
+        ProgramError::Custom(code) => VerifyError::Rejected(code),
         _ => VerifyError::MalformedSignature,
     }
 }

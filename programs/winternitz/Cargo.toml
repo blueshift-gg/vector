@@ -3,7 +3,7 @@ name = "vector-winternitz"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "DKKW25 Winternitz verifier for Vector adapter accounts"
+description = "DKKW25 Winternitz verifier for Vector accounts"
 
 [lib]
 crate-type = ["cdylib", "lib"]

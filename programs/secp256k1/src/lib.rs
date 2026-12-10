@@ -1,4 +1,4 @@
-//! The plain secp256k1 ECDSA verifier for Vector adapter accounts.
+//! The plain secp256k1 ECDSA verifier for Vector accounts.
 //!
 //! The identity is the 33-byte sec1-compressed public key. A signature is
 //! the 64-byte `(r, s)`, with no recovery, over the SHA-256 of `"vector:" ||
@@ -10,7 +10,7 @@ use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 use solana_address::declare_id;
 use solana_secp256k1::{CompressedPoint, Secp256k1Point};
 use solana_secp256k1_ecdsa::{hash::sha256::Sha256, Secp256k1EcdsaSignature};
-use vector_verifier::{signed, Entry, Lengths};
+use vector_verifier::{signed, Entry};
 
 #[cfg(not(feature = "no-entrypoint"))]
 pinocchio::program_entrypoint!(process_instruction);
@@ -26,24 +26,21 @@ declare_id!("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
 /// Length of the identity: the compressed public key.
 pub const IDENTITY_LEN: usize = CompressedPoint::SIZE;
 
-/// What an account of this verifier stores as its lengths: the key never
-/// changes.
-pub const LENGTHS: Lengths = Lengths {
-    next_key: 0,
-    signature: 64,
-};
-
 /// `Verify`, the program's one instruction: see [`vector_verifier::verify`].
 pub fn process_instruction(
     _program_id: &Address,
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    vector_verifier::verify(accounts, instruction_data, LENGTHS, verify)
+    vector_verifier::verify(accounts, instruction_data, verify)
 }
 
 /// Check that the key `identity` signed `entry`'s digest.
 pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
+    // The key never changes.
+    if entry.next_key.is_some() {
+        return Err(ProgramError::InvalidInstructionData);
+    }
     // The prefix is checked here: without it, `0x00 || x` would pass as the
     // even point at `x`.
     let key = identity

@@ -20,7 +20,7 @@ import {
   createPassthroughInstruction,
   createSystemPassthroughInstruction,
   createWithdrawSubinstruction,
-  signAdvanceInstructionEd25519,
+  signAdvanceInstructionsEd25519,
   advanceVectorDigest,
   NonceAccount,
   NONCE_ACCOUNT_LEN,
@@ -84,7 +84,7 @@ describe("vector-ed25519", () => {
       vectorPda,
       currentNonce,
       (nonce, pre, post) =>
-        signAdvanceInstructionEd25519(SIGNER_KEY, nonce, pre, post, feePayer.publicKey)
+        signAdvanceInstructionsEd25519(SIGNER_KEY, nonce, pre, post, feePayer.publicKey)
     );
   });
 
@@ -117,14 +117,14 @@ describe("vector-ed25519", () => {
       ED25519_IDENTITY,
       [withdrawSub]
     );
-    const advanceIx = signAdvanceInstructionEd25519(
+    const advanceIx = signAdvanceInstructionsEd25519(
       SIGNER_KEY,
       currentNonce,
       [],
       [passthroughIx],
       feePayer.publicKey
     );
-    const tx = [advanceIx, passthroughIx];
+    const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
     currentNonce = advanceVectorDigest(
@@ -168,14 +168,14 @@ describe("vector-ed25519", () => {
       ED25519_IDENTITY,
       [pay]
     );
-    const advanceIx = signAdvanceInstructionEd25519(
+    const advanceIx = signAdvanceInstructionsEd25519(
       SIGNER_KEY,
       currentNonce,
       [],
       [passthroughIx],
       feePayer.publicKey
     );
-    await sendTx(connection, [advanceIx, passthroughIx], [feePayer]);
+    await sendTx(connection, [...advanceIx, passthroughIx], [feePayer]);
     currentNonce = advanceVectorDigest(
       ED25519,
       currentNonce,
@@ -194,7 +194,7 @@ describe("vector-ed25519", () => {
     const passthroughIx = createPassthroughInstruction(ED25519, ED25519_IDENTITY, [
       createWithdrawSubinstruction(ED25519, ED25519_IDENTITY, feePayer.publicKey, 1n),
     ]);
-    const advanceIx = signAdvanceInstructionEd25519(
+    const advanceIx = signAdvanceInstructionsEd25519(
       SIGNER_KEY,
       currentNonce,
       [],
@@ -203,7 +203,7 @@ describe("vector-ed25519", () => {
       slot - 1n
     );
     await expect(
-      sendTx(connection, [advanceIx, passthroughIx], [feePayer])
+      sendTx(connection, [...advanceIx, passthroughIx], [feePayer])
     ).rejects.toThrow(new RegExp(`custom program error: 0x${VectorError.Expired.toString(16)}`));
   });
 
@@ -218,14 +218,14 @@ describe("vector-ed25519", () => {
       ED25519_IDENTITY,
       [closeSub]
     );
-    const advanceIx = signAdvanceInstructionEd25519(
+    const advanceIx = signAdvanceInstructionsEd25519(
       SIGNER_KEY,
       currentNonce,
       [],
       [passthroughIx],
       feePayer.publicKey
     );
-    const tx = [advanceIx, passthroughIx];
+    const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
     const info = await connection.getAccountInfo(vectorPda);

@@ -6,17 +6,17 @@ use k256::ecdsa::SigningKey as Secp256k1SigningKey;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use vector_adapter::{
-    eip191_identity, secp256k1_compressed_pubkey, secp256k1_eip191_eth_address, secp256k1_identity,
-    sign_advance_instruction_secp256k1_ecdsa, sign_advance_instruction_secp256k1_eip191, EIP191,
+    secp256k1_compressed_pubkey, secp256k1_eip191_eth_address,
+    sign_advance_instructions_secp256k1_ecdsa, sign_advance_instructions_secp256k1_eip191, EIP191,
     SECP256K1,
 };
 use vector_core::{verify_advance_signature, AdvanceSigner, SYSTEM_PROGRAM_ID};
 
 const NONCE: [u8; 32] = [0x01; 32];
 
-/// Deterministic pre/post instructions: the advance sits at index 1, so
-/// every round trip below also exercises the non-zero sysvar index footer
-/// (a zeroed footer only matches an advance at index 0). Byte-identical to
+/// Deterministic pre/post instructions: the advance sits at index 2, after
+/// its `Verify`, so every round trip below also exercises the non-zero
+/// sysvar index footer (a zeroed footer only matches an advance at index 0). Byte-identical to
 /// `fixedIxLists` in `sdk/ts/test/verify.test.ts`.
 fn fixed_ix_lists() -> (Vec<Instruction>, Vec<Instruction>) {
     let pre = Instruction {
@@ -38,9 +38,10 @@ fn fixed_ix_lists() -> (Vec<Instruction>, Vec<Instruction>) {
     (vec![pre], vec![post])
 }
 
-/// Wire signature carried in an `advance` ix: data after the discriminator.
-fn signature_of(advance_ix: &Instruction) -> &[u8] {
-    &advance_ix.data[9..]
+/// The signature a signed advance carries: in its `Verify`, after the
+/// digest and the byte that says the key stays.
+fn signature_of(advance_ixs: &[Instruction]) -> &[u8] {
+    &advance_ixs[0].data[33..]
 }
 
 fn malleate_high_s(sig: &k256::ecdsa::Signature) -> k256::ecdsa::Signature {
@@ -52,10 +53,10 @@ fn malleate_high_s(sig: &k256::ecdsa::Signature) -> k256::ecdsa::Signature {
 #[test]
 fn secp256k1_round_trip_and_high_s_twin() {
     let key = Secp256k1SigningKey::from_slice(&[0x42; 32]).unwrap();
-    let pubkey = secp256k1_identity(&secp256k1_compressed_pubkey(&key));
+    let pubkey = secp256k1_compressed_pubkey(&key);
     let (pre, post) = fixed_ix_lists();
 
-    let advance = sign_advance_instruction_secp256k1_ecdsa(&key, &NONCE, &pre, &post, None);
+    let advance = sign_advance_instructions_secp256k1_ecdsa(&key, &NONCE, &pre, &post, None);
     let wire = signature_of(&advance);
     verify_advance_signature(
         AdvanceSigner::new(&SECP256K1, &pubkey),
@@ -67,16 +68,14 @@ fn secp256k1_round_trip_and_high_s_twin() {
     )
     .expect("round trip must verify");
 
-    // An adapter signature is `digest || signature`.
-    let (digest, signature) = wire.split_at(32);
-    let high_s = malleate_high_s(&k256::ecdsa::Signature::from_slice(signature).unwrap());
+    let high_s = malleate_high_s(&k256::ecdsa::Signature::from_slice(wire).unwrap());
     verify_advance_signature(
         AdvanceSigner::new(&SECP256K1, &pubkey),
         &NONCE,
         &pre,
         &post,
         None,
-        &[digest, &high_s.to_bytes()].concat(),
+        &high_s.to_bytes(),
     )
     .expect("high-S twin must verify offline, matching on-chain acceptance");
 }
@@ -84,10 +83,10 @@ fn secp256k1_round_trip_and_high_s_twin() {
 #[test]
 fn eip191_round_trip_high_s_twin_and_legacy_v() {
     let key = Secp256k1SigningKey::from_slice(&[0x43; 32]).unwrap();
-    let eth_address = eip191_identity(&secp256k1_eip191_eth_address(&key));
+    let eth_address = secp256k1_eip191_eth_address(&key);
     let (pre, post) = fixed_ix_lists();
 
-    let advance = sign_advance_instruction_secp256k1_eip191(&key, &NONCE, &pre, &post, None);
+    let advance = sign_advance_instructions_secp256k1_eip191(&key, &NONCE, &pre, &post, None);
     let wire = signature_of(&advance);
     verify_advance_signature(
         AdvanceSigner::new(&EIP191, &eth_address),
@@ -102,10 +101,9 @@ fn eip191_round_trip_high_s_twin_and_legacy_v() {
     // High-S twin: the recovery id's parity bit flips with the negated s,
     // recovering the same key — exactly what `sol_secp256k1_recover` does
     // on-chain.
-    let (digest, signature) = wire.split_at(32);
-    let low_s = k256::ecdsa::Signature::from_slice(&signature[..64]).unwrap();
-    let mut malleated = [digest, &malleate_high_s(&low_s).to_bytes()].concat();
-    malleated.push(signature[64] ^ 1);
+    let low_s = k256::ecdsa::Signature::from_slice(&wire[..64]).unwrap();
+    let mut malleated = malleate_high_s(&low_s).to_bytes().to_vec();
+    malleated.push(wire[64] ^ 1);
     verify_advance_signature(
         AdvanceSigner::new(&EIP191, &eth_address),
         &NONCE,
@@ -119,7 +117,7 @@ fn eip191_round_trip_high_s_twin_and_legacy_v() {
     // The 27/28 recovery byte wallets emit is the same signature: the
     // program takes `v % 27`.
     let mut legacy = wire.to_vec();
-    legacy[32 + 64] += 27;
+    legacy[64] += 27;
     verify_advance_signature(
         AdvanceSigner::new(&EIP191, &eth_address),
         &NONCE,

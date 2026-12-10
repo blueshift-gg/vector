@@ -1,4 +1,4 @@
-//! The EIP-191 verifier for Vector adapter accounts: secp256k1 ECDSA in an
+//! The EIP-191 verifier for Vector accounts: secp256k1 ECDSA in an
 //! "Ethereum Signed Message" envelope, so any Ethereum wallet's
 //! `personal_sign` produces a signature.
 //!
@@ -11,7 +11,7 @@
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 use solana_address::declare_id;
 use solana_nostd_keccak::{hash, hashv};
-use vector_verifier::{signed, Entry, Lengths};
+use vector_verifier::{signed, Entry};
 
 #[cfg(not(feature = "no-entrypoint"))]
 pinocchio::program_entrypoint!(process_instruction);
@@ -27,24 +27,21 @@ declare_id!("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3");
 /// Length of the identity: the Ethereum address.
 pub const IDENTITY_LEN: usize = 20;
 
-/// What an account of this verifier stores as its lengths: the key never
-/// changes.
-pub const LENGTHS: Lengths = Lengths {
-    next_key: 0,
-    signature: 65,
-};
-
 /// `Verify`, the program's one instruction: see [`vector_verifier::verify`].
 pub fn process_instruction(
     _program_id: &Address,
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    vector_verifier::verify(accounts, instruction_data, LENGTHS, verify)
+    vector_verifier::verify(accounts, instruction_data, verify)
 }
 
 /// Check that the key of the address `identity` signed `entry`'s digest.
 pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
+    // The key never changes.
+    if entry.next_key.is_some() {
+        return Err(ProgramError::InvalidInstructionData);
+    }
     let [rs @ .., v]: &[u8; 65] = entry
         .signature
         .try_into()

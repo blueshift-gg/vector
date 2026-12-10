@@ -1,37 +1,33 @@
 /**
- * Plain secp256k1 ECDSA, through its verifier program. The key is the
- * 33-byte compressed public key, and the identity {@link secp256k1Identity}
- * of it.
+ * Plain secp256k1 ECDSA, through its verifier program. The identity is the
+ * 33-byte compressed public key.
  */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
-import { Lengths, Scheme, adapterIdentity, adapterScheme } from "../scheme.js";
-import {
-  adapterSignature,
-  createInitializeInstruction,
-  createAdvanceInstruction,
-} from "../instructions.js";
+import { Scheme, checkEntry } from "../scheme.js";
+import { createInitializeInstruction, createMultiAdvanceInstructions } from "../instructions.js";
 import { sha256 } from "../bytes.js";
 import { advanceVectorDigest, signedMessage } from "../digest.js";
 
 /** The plain secp256k1 ECDSA verifier program. */
 export const SECP256K1_VERIFIER = new PublicKey("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
 
-const LENGTHS: Lengths = { nextKey: 0, signature: 64 };
+/** Plain secp256k1 ECDSA. The identity is the 33-byte compressed pubkey. */
+export const SECP256K1: Scheme = {
+  verifier: SECP256K1_VERIFIER,
+  verify(key, entry) {
+    checkEntry({ key: 33, signature: 64 }, key, entry);
+    // A high-S signature is accepted, as it is on chain.
+    return secp256k1.verify(entry.signature, sha256(signedMessage(entry.digest)), key, {
+      lowS: false,
+    });
+  },
+};
 
-/** Plain secp256k1 ECDSA. The identity is {@link secp256k1Identity} of the compressed pubkey. */
-// Checked against the programs by `fixtures/program.json`.
-export const SECP256K1: Scheme = adapterScheme(33, LENGTHS);
-
-/** The 33-byte compressed public key of a private key. */
+/** The 33-byte compressed public key (the identity) of a private key. */
 export function secp256k1CompressedPubkey(privateKey: Uint8Array): Uint8Array {
   return secp256k1.getPublicKey(privateKey, true);
-}
-
-/** The identity of the account of a compressed secp256k1 public key. */
-export function secp256k1Identity(compressedPubkey: Uint8Array): Uint8Array {
-  return adapterIdentity(SECP256K1_VERIFIER, LENGTHS, compressedPubkey);
 }
 
 /**
@@ -42,35 +38,34 @@ export function createInitializeSecp256k1(
   payer: PublicKey,
   compressedPubkey: Uint8Array
 ): TransactionInstruction {
-  return createInitializeInstruction(payer, SECP256K1, secp256k1Identity(compressedPubkey));
+  return createInitializeInstruction(payer, SECP256K1, compressedPubkey);
 }
 
 /**
- * Sign one signer's digest ({@link signerDigest}) with a plain secp256k1
- * key: the 64-byte `(r, s)` over the SHA-256 of `"vector:" || digest`, after
- * the digest. For an advance with several signers.
+ * Sign one signer's digest (`signerDigest`) with a plain secp256k1 key: the
+ * 64-byte `(r, s)` over the SHA-256 of `"vector:" || digest`. For an advance
+ * with several signers.
  */
 export function signDigestSecp256k1(privateKey: Uint8Array, digest: Uint8Array): Uint8Array {
-  return adapterSignature(
-    digest,
-    secp256k1.sign(sha256(signedMessage(digest)), privateKey).toBytes("compact")
-  );
+  return secp256k1.sign(sha256(signedMessage(digest)), privateKey).toBytes("compact");
 }
 
 /**
- * Sign an advance with a plain secp256k1 key, over the SHA-256 of `"vector:" ||
- * digest`. The account's `Verify`, from `createVerifyInstructions`, goes
- * between `preInstructions` and it.
+ * Sign an advance with a plain secp256k1 key: its `Verify`, then the advance, to put
+ * together after `preInstructions`. Put any passthrough among
+ * `preInstructions` or `postInstructions`, so the signature covers it.
+ * @param privateKey 32-byte secp256k1 private key
+ * @param validUntil last slot the signature may land in; default never expires
  */
-export function signAdvanceInstructionSecp256k1(
+export function signAdvanceInstructionsSecp256k1(
   privateKey: Uint8Array,
   nonce: Uint8Array,
   preInstructions: TransactionInstruction[],
   postInstructions: TransactionInstruction[],
   feePayer?: PublicKey,
   validUntil?: bigint | number
-): TransactionInstruction {
-  const identity = secp256k1Identity(secp256k1CompressedPubkey(privateKey));
+): TransactionInstruction[] {
+  const identity = secp256k1CompressedPubkey(privateKey);
   const digest = advanceVectorDigest(
     SECP256K1,
     nonce,
@@ -80,11 +75,9 @@ export function signAdvanceInstructionSecp256k1(
     feePayer,
     validUntil
   );
-
-  return createAdvanceInstruction(
-    SECP256K1,
-    identity,
-    signDigestSecp256k1(privateKey, digest),
+  const signature = signDigestSecp256k1(privateKey, digest);
+  return createMultiAdvanceInstructions(
+    [{ scheme: SECP256K1, identity, digest, signature }],
     validUntil
   );
 }
@@ -92,11 +85,11 @@ export function signAdvanceInstructionSecp256k1(
 /**
  * Sign an advance with nothing around it. Landing it only moves the nonce,
  * which cancels everything signed against the old one. Its transaction is
- * its `Verify` and it, and nothing else.
+ * these instructions and nothing else.
  */
-export function signRevocationInstructionSecp256k1(
+export function signRevocationInstructionsSecp256k1(
   privateKey: Uint8Array,
   nonce: Uint8Array
-): TransactionInstruction {
-  return signAdvanceInstructionSecp256k1(privateKey, nonce, [], []);
+): TransactionInstruction[] {
+  return signAdvanceInstructionsSecp256k1(privateKey, nonce, [], []);
 }

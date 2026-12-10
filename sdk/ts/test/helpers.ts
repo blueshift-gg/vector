@@ -35,7 +35,6 @@ import {
   createV1Transaction,
   fetchVectorAccount,
   createPassthroughInstruction,
-  createVerifyInstructions,
 } from "../src/index.js";
 
 // ── PublicKey shims (spl-token@0.4 expects v1 API) ─────────────────────
@@ -137,7 +136,7 @@ export async function sendTx(
  * Returns the advanced nonce.
  *
  * `signAdvance` is the scheme's signer closure already bound to its key and
- * the fee payer: `(nonce, pre, post) => advanceInstruction`. The
+ * the fee payer: `(nonce, pre, post) => [verify, advance]`. The
  * passthrough is built here and threaded through `post`, so the closure
  * stays signer-only.
  */
@@ -152,7 +151,7 @@ export async function splMintAuthorityRoundTrip(
     nonce: Uint8Array,
     pre: TransactionInstruction[],
     post: TransactionInstruction[]
-  ) => TransactionInstruction,
+  ) => TransactionInstruction[],
   // Top-level instructions placed BEFORE `advance`. Committed to by the
   // digest, so threaded through both the signer closure and the nextNonce
   // recompute.
@@ -193,7 +192,7 @@ export async function splMintAuthorityRoundTrip(
     [feePayer]
   );
 
-  // 3. Tx layout: [advance, passthrough(set_authority PDA→EOA), mint_to,
+  // 3. Tx layout: [verify, advance, passthrough(set_authority PDA→EOA), mint_to,
   //    set_authority EOA→PDA]
   const pdaToEoa = createSetAuthorityInstruction(
     mint.publicKey,
@@ -222,12 +221,10 @@ export async function splMintAuthorityRoundTrip(
   //    same order.
   const passthroughIx = createPassthroughInstruction(scheme, identity, [pdaToEoa]);
   const postIxs = [passthroughIx, mintToIx, eoaToPda];
-  const advanceIx = signAdvance(currentNonce, extraPreInstructions, postIxs);
-  // An adapter account's `Verify` goes right before the advance.
-  const verifies = createVerifyInstructions([{ scheme, identity }], extraPreInstructions.length);
+  const advanceIxs = signAdvance(currentNonce, extraPreInstructions, postIxs);
   await sendTx(
     connection,
-    [...extraPreInstructions, ...verifies, advanceIx, ...postIxs],
+    [...extraPreInstructions, ...advanceIxs, ...postIxs],
     [feePayer]
   );
 

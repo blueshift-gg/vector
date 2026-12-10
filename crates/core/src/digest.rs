@@ -8,10 +8,8 @@ use solana_address::Address;
 use solana_instruction::{BorrowedAccountMeta, BorrowedInstruction, Instruction};
 use solana_instructions_sysvar::construct_instructions_data;
 
-use crate::instructions::{
-    create_multi_advance_instruction, create_verify_instructions, AdvanceSigner,
-};
-use crate::scheme::{find_vector_pda, Scheme, NEVER_EXPIRES, VALID_UNTIL_LEN};
+use crate::instructions::{create_advance_instruction, AdvanceSigner};
+use crate::scheme::{find_vector_pda, Scheme, NEVER_EXPIRES};
 
 /// Set each account's flags to what the runtime writes in the instructions
 /// sysvar: signer or writable if any instruction says so, and the fee payer
@@ -37,14 +35,17 @@ fn promote_to_message_flags(instructions: &mut [Instruction], fee_payer: Option<
     }
 }
 
-/// The message every signer of one advance approves: the SHA-256 of the
-/// instructions sysvar without the advance's next keys and signatures. Its
-/// `valid_until` stays in, so every signature covers the one expiry.
+/// The message every signer of one advance approves: the SHA-256 of every
+/// instruction of the transaction as the instructions sysvar holds them,
+/// without the `Verify`s, which carry the signatures, and then the index of
+/// the advance. The advance's `valid_until` is in it, so every signature
+/// covers the one expiry.
 ///
-/// `signers` are the advance's, in order. The advance goes after
-/// `pre_instructions` and the `Verify` of each adapter signer
-/// ([`create_verify_instructions`]). A passthrough is one of the pre or
-/// post instructions, so the message covers it.
+/// `signers` are the advance's, in order. Their `Verify`s and the advance go
+/// after `pre_instructions`
+/// ([`create_multi_advance_instructions`](crate::create_multi_advance_instructions)).
+/// A passthrough is one of the pre or post instructions, so the message
+/// covers it.
 ///
 /// `fee_payer` is as in [`advance_vector_digest`].
 pub fn advance_message(
@@ -54,22 +55,10 @@ pub fn advance_message(
     post_instructions: &[Instruction],
     fee_payer: Option<&Address>,
 ) -> [u8; 32] {
-    // Only the length of the signatures shows: it moves what follows.
-    let placeholders: Vec<Vec<u8>> = signers
-        .iter()
-        .map(|signer| vec![0; signer.scheme.signature_len])
-        .collect();
-    let signed: Vec<_> = signers
-        .iter()
-        .zip(&placeholders)
-        .map(|(&signer, signature)| (signer, signature.as_slice()))
-        .collect();
-
+    // A `Verify` lists its accounts read-only, so leaving them out changes
+    // no flag.
     let mut all: Vec<Instruction> = pre_instructions.to_vec();
-    // Each adapter signer's `Verify` goes right before the advance.
-    all.extend(create_verify_instructions(signers, all.len()));
-    let advance_index = all.len();
-    all.push(create_multi_advance_instruction(valid_until, &signed));
+    all.push(create_advance_instruction(valid_until, signers));
     all.extend_from_slice(post_instructions);
     promote_to_message_flags(&mut all, fee_payer);
 
@@ -89,26 +78,16 @@ pub fn advance_message(
             data: &ix.data,
         })
         .collect();
-    let mut buffer = construct_instructions_data(&borrowed);
+    let buffer = construct_instructions_data(&borrowed);
 
-    // The runtime sets the footer to the executing instruction's index; the
-    // constructed buffer leaves it zeroed.
-    let len = buffer.len();
-    buffer[len - 2..].copy_from_slice(&(advance_index as u16).to_le_bytes());
-
-    // Header: num_instructions (u16) + one offset u16 per instruction.
-    // Region: num_accounts (u16) + 33 * N metas + 32-byte program id +
-    // u16 data_len + data. Everything after the discriminator and
-    // `valid_until` is cut.
-    let offset_pos = 2 + 2 * advance_index;
-    let offset = u16::from_le_bytes([buffer[offset_pos], buffer[offset_pos + 1]]) as usize;
-    let advance = &all[advance_index];
-    let data_end = offset + 2 + 33 * advance.accounts.len() + 32 + 2 + advance.data.len();
-    let cut = advance.data.len() - 1 - VALID_UNTIL_LEN;
+    // The sysvar is the number of instructions and where each starts (u16
+    // each), the instructions, and the index of the executing one (u16).
+    let instructions = &buffer[2 + 2 * all.len()..buffer.len() - 2];
+    let advance_index = (pre_instructions.len() + signers.len()) as u16;
 
     let mut hasher = Sha256::new();
-    hasher.update(&buffer[..data_end - cut]);
-    hasher.update(&buffer[data_end..]);
+    hasher.update(instructions);
+    hasher.update(advance_index.to_le_bytes());
     hasher.finalize().into()
 }
 
@@ -159,8 +138,8 @@ pub fn advance_vector_digest(
     )
 }
 
-/// [`advance_vector_digest`] for an adapter account whose key changes
-/// (Winternitz, XMSS). `next_key` is what its verifier has it hold next: the
+/// [`advance_vector_digest`] for an account whose key changes
+/// (Winternitz, XMSS). `next_key` is what its verifier has it store next: the
 /// next Winternitz key, or the XMSS key and the lowest leaf that may sign
 /// next. `identity` stays the one the account was created with.
 pub fn rotating_advance_vector_digest(
@@ -193,7 +172,7 @@ pub fn rotating_advance_vector_digest(
 
 /// The digest of an advance with nothing around it. Landing that advance only
 /// moves the nonce, which cancels everything signed against the old one. It
-/// must be the only instruction of its transaction.
+/// and its `Verify` must be the only instructions of their transaction.
 pub fn revocation_digest(scheme: &Scheme, nonce: &[u8; 32], identity: &[u8]) -> [u8; 32] {
     advance_vector_digest(scheme, nonce, identity, &[], &[], None)
 }

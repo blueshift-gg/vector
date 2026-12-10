@@ -1,10 +1,4 @@
-//! The Falcon-512 verifier for Vector adapter accounts.
-//!
-//! Its one instruction, `Verify`, fails unless the account's key signed the
-//! digest in its entry of an `Advance`. It writes nothing and needs no
-//! signer: what it says is only worth something to the `Advance` after it,
-//! which checks it was asked about the right account, entry and digest. See
-//! [`vector_verifier`].
+//! The Falcon-512 verifier for Vector accounts. See [`vector_verifier`].
 //!
 //! The identity is the prepared public key: [`prepare`] of the 897-byte
 //! wire key, so that verifying does not redo its NTT. The account stores it
@@ -19,7 +13,7 @@ use solana_falcon512::{
     Falcon512PreparedPubkey, Falcon512Pubkey, Falcon512Signature, FALCON_512_PREPARED_PUBKEY_LEN,
     FALCON_512_PUBKEY_LEN, FALCON_512_SIGNATURE_LEN,
 };
-use vector_verifier::{signed, Entry, Lengths};
+use vector_verifier::{signed, Entry};
 
 #[cfg(not(feature = "no-entrypoint"))]
 pinocchio::program_entrypoint!(process_instruction);
@@ -35,6 +29,9 @@ declare_id!("EziKVYLrMyDsHi8TLtKD6LQEkwAEa8eyCrywGJAL2CfJ");
 /// Length of the identity: the prepared public key.
 pub const IDENTITY_LEN: usize = FALCON_512_PREPARED_PUBKEY_LEN;
 
+/// Length of a signature: the compressed form, zero-padded.
+pub const SIGNATURE_LEN: usize = FALCON_512_SIGNATURE_LEN;
+
 /// The identity of a wire public key: what its account stores.
 pub fn prepare(
     wire_pubkey: &[u8; FALCON_512_PUBKEY_LEN],
@@ -43,25 +40,22 @@ pub fn prepare(
     Ok(*key.try_prepare_pubkey()?.as_bytes())
 }
 
-/// What an account of this verifier stores as its lengths: the key never
-/// changes.
-pub const LENGTHS: Lengths = Lengths {
-    next_key: 0,
-    signature: FALCON_512_SIGNATURE_LEN,
-};
-
 /// `Verify`, the program's one instruction: see [`vector_verifier::verify`].
 pub fn process_instruction(
     _program_id: &Address,
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    vector_verifier::verify(accounts, instruction_data, LENGTHS, verify)
+    vector_verifier::verify(accounts, instruction_data, verify)
 }
 
 /// Check that the key `identity` signed `entry`'s digest.
 pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
-    // Read in place, as 16-bit coefficients: the adapter keeps the identity
+    // The key never changes.
+    if entry.next_key.is_some() {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    // Read in place, as 16-bit coefficients: the header keeps the identity
     // aligned. Every coefficient in range, or it is not a key.
     let key = Falcon512PreparedPubkey::<false>::try_from_slice(identity)
         .map_err(|_| ProgramError::InvalidAccountData)?;

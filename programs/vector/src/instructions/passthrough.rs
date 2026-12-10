@@ -155,8 +155,8 @@ impl<'a> Passthrough<'a> {
         fill(
             buffer,
             self.signers.iter().map(|signer| {
-                // A complete vector account of the program: not a nonce
-                // account, which has no scheme to sign as.
+                // A vector account of the program: not a nonce account,
+                // which no key signs as.
                 VectorAccount::load(signer)?;
                 let listed = (0..advance.num_account_metas()).any(|index| {
                     advance
@@ -203,10 +203,10 @@ impl Signs {
 /// An address the passthrough signs as, with its seeds, which point into a
 /// copy of the account's header.
 enum Authority<'a> {
-    /// The vector account: `["vector", [scheme], seed, [bump]]`.
+    /// The vector account: `["vector", seed, [bump]]`.
     Vector {
         address: &'a Address,
-        seeds: [Seed<'a>; 4],
+        seeds: [Seed<'a>; 3],
     },
     /// Its system PDA, which the program derives: `[vector address,
     /// system_bump]`.
@@ -228,7 +228,6 @@ impl<'a> Authority<'a> {
                 address: vector,
                 seeds: [
                     Seed::from(VECTOR_SEED),
-                    Seed::from(from_ref(&header.scheme)),
                     Seed::from(&header.seed),
                     Seed::from(from_ref(&header.bump)),
                 ],

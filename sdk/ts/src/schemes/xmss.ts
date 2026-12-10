@@ -4,13 +4,11 @@
  * `"vector:" || digest`, where `digest` is `rotatingAdvanceVectorDigest`'s.
  */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
-import { Lengths, Scheme, adapterIdentity, adapterScheme } from "../scheme.js";
-import { concatBytes } from "../bytes.js";
-import {
-  adapterSignature,
-  createInitializeInstruction,
-  createRotatingAdvanceInstruction,
-} from "../instructions.js";
+import * as xmss from "@blueshift-gg/solana-xmss";
+
+import { RejectedError, Scheme, checkEntry } from "../scheme.js";
+import { bytesEqual, concatBytes } from "../bytes.js";
+import { createInitializeInstruction, createMultiAdvanceInstructions } from "../instructions.js";
 import { rotatingAdvanceVectorDigest, signedDigest } from "../digest.js";
 
 /** The XMSS verifier program. */
@@ -19,19 +17,6 @@ export const XMSS_VERIFIER = new PublicKey("DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx
 /** Length of an XMSS public key. */
 export const XMSS_PUBLIC_KEY_LEN = 41;
 
-// What the account stores is the key, then the lowest leaf that may sign
-// next (u32 LE); the next key replaces the whole of it.
-const STATE_LEN = XMSS_PUBLIC_KEY_LEN + 4;
-const LENGTHS: Lengths = { nextKey: STATE_LEN, signature: 1037 };
-
-/**
- * XMSS. The identity is {@link xmssIdentity} of the first key, for good. The
- * account stores the key and the lowest leaf that may sign next, and every
- * advance carries what they become ({@link xmssNextKey}) as its next key.
- */
-// Checked against the programs by `fixtures/program.json`.
-export const XMSS: Scheme = adapterScheme(STATE_LEN, LENGTHS);
-
 /** The verifier program's own errors, as `ProgramError::Custom(code)`. */
 export enum XmssError {
   /** The signature's leaf has signed before. */
@@ -39,6 +24,45 @@ export enum XmssError {
   /** The tree's last leaf signed, and the key was not replaced. */
   TreeExhausted = 1,
 }
+
+const u32 = (bytes: Uint8Array, littleEndian: boolean) =>
+  new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, littleEndian);
+
+/**
+ * XMSS. The identity is {@link xmssIdentity} of the first key, for good. The
+ * account stores the key and the lowest leaf that may sign next (u32 LE),
+ * and every advance carries what they become ({@link xmssNextKey}) as its
+ * next key.
+ */
+export const XMSS: Scheme = {
+  verifier: XMSS_VERIFIER,
+  /**
+   * The leaf must not have signed, and the next identity is the same key at
+   * the leaf after it, or another key at leaf 0.
+   */
+  verify(stored, entry) {
+    checkEntry({ key: XMSS_PUBLIC_KEY_LEN + 4, signature: 1037, rotates: true }, stored, entry);
+    const key = stored.subarray(0, XMSS_PUBLIC_KEY_LEN);
+    // The signature's leaf: its first four bytes, big-endian.
+    const leaf = u32(entry.signature, false);
+    if (leaf < u32(stored.subarray(XMSS_PUBLIC_KEY_LEN), true)) {
+      throw new RejectedError(XmssError.LeafUsed, `xmss: leaf ${leaf} has signed before`);
+    }
+    // `verify` throws when it fails.
+    xmss.VerifyingKey.fromBytes(key).verify(
+      signedDigest(entry.digest),
+      xmss.Signature.fromBytes(entry.signature)
+    );
+
+    const next = entry.nextKey!;
+    const nextLeaf = u32(next.subarray(XMSS_PUBLIC_KEY_LEN), true);
+    if (!bytesEqual(next.subarray(0, XMSS_PUBLIC_KEY_LEN), key)) return nextLeaf === 0;
+    if (leaf + 1 >= xmss.LEAVES) {
+      throw new RejectedError(XmssError.TreeExhausted, "xmss: the last leaf must rotate the key");
+    }
+    return nextLeaf === leaf + 1;
+  },
+};
 
 /**
  * What an XMSS account stores: `publicKey`, and `nextLeaf`, the lowest leaf
@@ -54,9 +78,12 @@ export function xmssNextKey(publicKey: Uint8Array, nextLeaf: number): Uint8Array
   return concatBytes(publicKey, leaf);
 }
 
-/** The identity of the account whose first key is `publicKey`. */
+/**
+ * The identity of the account whose first key is `publicKey`: the key, with
+ * every leaf unused.
+ */
 export function xmssIdentity(publicKey: Uint8Array): Uint8Array {
-  return adapterIdentity(XMSS_VERIFIER, LENGTHS, xmssNextKey(publicKey, 0));
+  return xmssNextKey(publicKey, 0);
 }
 
 /** Initialize a stable account with its first signing key. */
@@ -77,24 +104,24 @@ export interface XmssSigner {
 }
 
 /**
- * Sign one signer's digest ({@link signerDigest}): `signedDigest(digest)`.
+ * Sign one signer's digest (`signerDigest`): `signedDigest(digest)`.
  * For an advance with several signers. The signature spends its leaf even if
  * the transaction never lands: rebroadcast it unchanged, never sign another
  * digest with the same leaf. Sync it with the account's leaf counter first: `signer.requireNextLeafAtLeast(nextLeaf)`.
  */
 export function signDigestXmss(signer: XmssSigner, digest: Uint8Array): Uint8Array {
-  return adapterSignature(digest, signer.sign(signedDigest(digest)).toBytes());
+  return signer.sign(signedDigest(digest)).toBytes();
 }
 
 /**
  * Sign an advance of the account named by `identity` ({@link xmssIdentity}
- * of its first key) and return it. `nextKey` is what the account holds
- * after it ({@link xmssNextKey}): the same key with the leaf after the one
- * `signer` signs with next, or another key with leaf 0; the digest covers
- * it. The account's `Verify`, from `createVerifyInstructions`, goes between
- * `preInstructions` and it. Sync it with the account's leaf counter first: `signer.requireNextLeafAtLeast(nextLeaf)`.
+ * of its first key): its `Verify`, then the advance, to put together after
+ * `preInstructions`. `nextKey` is what the account stores after it
+ * ({@link xmssNextKey}): the same key with the leaf after the one `signer`
+ * signs with next, or another key with leaf 0; the digest covers it. Sync it
+ * with the account's leaf counter first: `signer.requireNextLeafAtLeast(nextLeaf)`.
  */
-export function signAdvanceInstructionXmss(
+export function signAdvanceInstructionsXmss(
   signer: XmssSigner,
   identity: Uint8Array,
   nonce: Uint8Array,
@@ -103,7 +130,7 @@ export function signAdvanceInstructionXmss(
   postInstructions: TransactionInstruction[],
   feePayer?: PublicKey,
   validUntil?: bigint | number
-): TransactionInstruction {
+): TransactionInstruction[] {
   const digest = rotatingAdvanceVectorDigest(
     XMSS,
     nonce,
@@ -114,11 +141,9 @@ export function signAdvanceInstructionXmss(
     feePayer,
     validUntil
   );
-  return createRotatingAdvanceInstruction(
-    XMSS,
-    identity,
-    nextKey,
-    signDigestXmss(signer, digest),
+  const signature = signDigestXmss(signer, digest);
+  return createMultiAdvanceInstructions(
+    [{ scheme: XMSS, identity, nextKey, digest, signature }],
     validUntil
   );
 }

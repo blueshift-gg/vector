@@ -1,9 +1,9 @@
-//! Falcon-512, an adapter account: the Vector program checks the digest and
-//! the Falcon verifier program checks the signature, in a `Verify`
-//! instruction right before the `Advance`.
+//! Falcon-512: the Vector program checks the digest and the Falcon verifier
+//! program checks the signature, in a `Verify` instruction right before the
+//! `Advance`.
 //!
-//! The identity is the verifier, the lengths and the prepared form of the
-//! 897-byte wire public key, which is also what the account stores.
+//! The identity is the prepared form of the 897-byte wire public key, which
+//! is what the account stores.
 
 use mollusk_svm::{
     program::keyed_account_for_system_program,
@@ -18,19 +18,20 @@ use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
 use vector_adapter::{
-    create_initialize_falcon512, falcon512_identity, FALCON512, FALCON512_VERIFIER,
+    create_initialize_falcon512, ed25519_pubkey, falcon512_identity, ED25519, FALCON512,
+    FALCON512_SIGNATURE_LEN, FALCON512_VERIFIER,
 };
 use vector_core::{
-    adapter_identity, adapter_scheme, adapter_signature, advance_message, advance_vector_digest,
-    create_advance_instruction, create_close_subinstruction, create_multi_advance_instruction,
-    create_passthrough_instruction, create_verify_instructions, create_withdraw_subinstruction,
-    ed25519_pubkey, find_vector_pda, signer_digest, verify_advance_signature, AdvanceSigner,
-    Lengths, Pointer, VerifyError, ED25519, NEVER_EXPIRES, PROGRAM_ID,
+    advance_message, advance_vector_digest, create_advance_instructions,
+    create_close_subinstruction, create_multi_advance_instructions, create_passthrough_instruction,
+    create_rotating_advance_instructions, create_withdraw_subinstruction, find_vector_pda,
+    rotating_advance_vector_digest, signer_digest, verify_advance_signature, AdvanceSigner, Scheme,
+    Signed, VectorAccount, VerifyError, NEVER_EXPIRES, PROGRAM_ID,
 };
 
 use crate::common::{
-    build_vector_account, expected_advanced_data, mollusk, process_transaction, run_round_trip_spl,
-    NONCE,
+    account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction,
+    run_round_trip_spl, NONCE,
 };
 
 /// Sign via PQClean and zero-pad the variable-length detached signature to
@@ -39,8 +40,8 @@ fn sign(digest: &[u8; 32], sk: &falcon512::SecretKey) -> Vec<u8> {
     let mut signature = falcon512::detached_sign(&vector_core::signed(digest), sk)
         .as_bytes()
         .to_vec();
-    assert!(signature.len() <= vector_falcon512::LENGTHS.signature);
-    signature.resize(vector_falcon512::LENGTHS.signature, 0);
+    assert!(signature.len() <= FALCON512_SIGNATURE_LEN);
+    signature.resize(FALCON512_SIGNATURE_LEN, 0);
     signature
 }
 
@@ -49,16 +50,17 @@ fn keypair() -> (falcon512::SecretKey, Vec<u8>) {
     let (pk, sk) = falcon512::keypair();
     (
         sk,
-        falcon512_identity(pk.as_bytes().try_into().unwrap()).unwrap(),
+        falcon512_identity(pk.as_bytes().try_into().unwrap())
+            .unwrap()
+            .to_vec(),
     )
 }
 
-/// The `Verify` of an advance by `identity` alone, with nothing before it.
-fn verify(identity: &[u8]) -> Instruction {
-    let [verify] = create_verify_instructions(&[AdvanceSigner::new(&FALCON512, identity)], 0)
+/// `[verify, advance]` for `identity`, carrying `digest` and `signature`.
+fn advance_ixs(identity: &[u8], digest: &[u8; 32], signature: &[u8]) -> [Instruction; 2] {
+    create_advance_instructions(&FALCON512, identity, digest, signature)
         .try_into()
-        .unwrap();
-    verify
+        .unwrap()
 }
 
 /// `[verify, advance]` for `identity` at `nonce`, signed over the
@@ -69,11 +71,8 @@ fn signed_advance(
     nonce: &[u8; 32],
     post: &[Instruction],
 ) -> ([Instruction; 2], [u8; 32]) {
-    let verify = verify(identity);
     let digest = advance_vector_digest(&FALCON512, nonce, identity, &[], post, None);
-    let signature = adapter_signature(&digest, &sign(&digest, sk));
-    let advance = create_advance_instruction(&FALCON512, identity, &signature);
-    ([verify, advance], digest)
+    (advance_ixs(identity, &digest, &sign(&digest, sk)), digest)
 }
 
 #[test]
@@ -106,15 +105,14 @@ fn initialize() {
             Check::success(),
             Check::account(&vector)
                 .owner(&PROGRAM_ID)
-                .space(FALCON512.account_len)
+                .space(account_len(&identity))
                 .build(),
         ],
     );
-    // The account stores the verifier, the lengths and the key, as given.
-    let stored =
-        &result.get_account(&vector).unwrap().data[vector_core::VectorAccount::HEADER_LEN..];
-    assert_eq!(stored, identity);
-    assert_eq!(&stored[..32], FALCON512_VERIFIER.as_ref());
+    // The header names the verifier, and the key follows it as given.
+    let data = &result.get_account(&vector).unwrap().data;
+    assert_eq!(data[VectorAccount::HEADER_LEN..], identity);
+    assert_eq!(&data[64..96], FALCON512_VERIFIER.as_ref());
     println!(
         "falcon512 initialize: {} CUs",
         result.compute_units_consumed
@@ -140,7 +138,7 @@ impl World {
             NONCE,
             &FALCON512,
             &identity,
-            mollusk.sysvars.rent.minimum_balance(FALCON512.account_len),
+            mollusk.sysvars.rent.minimum_balance(account_len(&identity)),
             &identity,
         );
         Self {
@@ -155,20 +153,26 @@ impl World {
     /// The transaction fails at instruction `index` with a bad signature,
     /// and the account is as it was.
     fn assert_refused(&self, instructions: &[&Instruction], index: usize) {
-        self.assert_refused_with(instructions, index, &[]);
+        self.assert_fails(
+            instructions,
+            index,
+            ProgramError::MissingRequiredSignature,
+            &[],
+        );
     }
 
-    fn assert_refused_with(
+    fn assert_fails(
         &self,
         instructions: &[&Instruction],
         index: usize,
+        error: ProgramError,
         others: &[(Address, Account)],
     ) {
         let accounts = [&[(self.vector, self.account.clone())], others].concat();
         let result = process_transaction(&self.mollusk, instructions, &accounts, &[]);
         assert_eq!(
             result.program_result,
-            TransactionProgramResult::Failure(index, ProgramError::MissingRequiredSignature)
+            TransactionProgramResult::Failure(index, error)
         );
         assert_eq!(result.resulting_accounts, accounts);
     }
@@ -195,10 +199,9 @@ fn advance_empty() {
 #[test]
 fn advance_round_trips_spl_mint_authority() {
     let (sk, identity) = keypair();
-    run_round_trip_spl(&FALCON512, &identity, &identity, |nonce, pre, post| {
+    run_round_trip_spl(&FALCON512, &identity, &[], |nonce, pre, post| {
         let digest = advance_vector_digest(&FALCON512, nonce, &identity, pre, post, None);
-        let signature = adapter_signature(&digest, &sign(&digest, &sk));
-        create_advance_instruction(&FALCON512, &identity, &signature)
+        create_advance_instructions(&FALCON512, &identity, &digest, &sign(&digest, &sk))
     });
 }
 
@@ -282,97 +285,70 @@ fn withdraw_via_advance() {
 #[test]
 fn verify_refuses_a_signature_of_another_key() {
     let world = World::new();
-    let ([verify, _], digest) = signed_advance(&world.identity, &world.sk, &NONCE, &[]);
+    let digest = advance_vector_digest(&FALCON512, &NONCE, &world.identity, &[], &[], None);
     let (other, _) = keypair();
-    let signature = adapter_signature(&digest, &sign(&digest, &other));
-    let advance = create_advance_instruction(&FALCON512, &world.identity, &signature);
+    let [verify, advance] = advance_ixs(&world.identity, &digest, &sign(&digest, &other));
     world.assert_refused(&[&verify, &advance], 0);
 }
 
 #[test]
 fn verify_refuses_an_all_zero_signature() {
     let world = World::new();
-    let ([verify, _], digest) = signed_advance(&world.identity, &world.sk, &NONCE, &[]);
-    let signature = adapter_signature(&digest, &[0; vector_falcon512::LENGTHS.signature]);
-    let advance = create_advance_instruction(&FALCON512, &world.identity, &signature);
+    let digest = advance_vector_digest(&FALCON512, &NONCE, &world.identity, &[], &[], None);
+    let [verify, advance] = advance_ixs(&world.identity, &digest, &[0; FALCON512_SIGNATURE_LEN]);
     world.assert_refused(&[&verify, &advance], 0);
 }
 
-/// An account that stores other lengths than the verifier's is refused.
+/// Nobody signs what a `Verify` holds, so anyone can change it: a byte
+/// more or less is no longer a signature.
 #[test]
-fn verify_refuses_an_account_that_stores_other_lengths() {
-    let mut world = World::new();
-    let lengths = Lengths {
-        signature: vector_falcon512::LENGTHS.signature - 1,
-        ..vector_falcon512::LENGTHS
-    };
-    let key = &world.identity[world.identity.len() - vector_falcon512::IDENTITY_LEN..];
-    let identity = adapter_identity(&FALCON512_VERIFIER, lengths, key);
-    let scheme = adapter_scheme(vector_falcon512::IDENTITY_LEN, lengths, FALCON512.advance);
-    world.vector = find_vector_pda(&scheme, &identity).0;
-    world.account = build_vector_account(NONCE, &scheme, &identity, 10_000_000, &identity);
+fn verify_refuses_a_signature_of_another_length() {
+    let world = World::new();
+    let ([verify, advance], _) = signed_advance(&world.identity, &world.sk, &NONCE, &[]);
+    let mut longer = verify.clone();
+    longer.data.push(0);
+    let mut shorter = verify;
+    shorter.data.pop();
+    for verify in [longer, shorter] {
+        world.assert_fails(
+            &[&verify, &advance],
+            0,
+            ProgramError::InvalidInstructionData,
+            &[],
+        );
+    }
+}
 
-    let signer = AdvanceSigner::new(&scheme, &identity);
-    let [verify] = create_verify_instructions(&[signer], 0).try_into().unwrap();
-    let digest = advance_vector_digest(&scheme, &NONCE, &identity, &[], &[], None);
-    let signature = &sign(&digest, &world.sk)[..lengths.signature];
-    let advance =
-        create_advance_instruction(&scheme, &identity, &adapter_signature(&digest, signature));
-    let accounts = [(world.vector, world.account.clone())];
-    let result = process_transaction(&world.mollusk, &[&verify, &advance], &accounts, &[]);
-    assert_eq!(
-        result.program_result,
-        TransactionProgramResult::Failure(0, ProgramError::InvalidAccountData)
+/// The key never changes: a `Verify` that carries a next key is refused,
+/// though the key signed the digest that covers it.
+#[test]
+fn verify_refuses_a_next_key() {
+    let world = World::new();
+    let (_, next_key) = keypair();
+    let digest = rotating_advance_vector_digest(
+        &FALCON512,
+        &NONCE,
+        &world.identity,
+        &next_key,
+        &[],
+        &[],
+        None,
     );
-}
-
-// What `Advance` refuses. In each of these the verifier says yes to a valid
-// signature: it is the wrong question, and only `Advance` can tell.
-
-/// A signature the key made over another digest, as one from a transaction
-/// that failed or expired would be.
-#[test]
-fn advance_refuses_a_signature_over_another_digest() {
-    let world = World::new();
-    let verify = verify(&world.identity);
-    let old = [7; 32];
-    let signature = adapter_signature(&old, &sign(&old, &world.sk));
-    let advance = create_advance_instruction(&FALCON512, &world.identity, &signature);
-    world.assert_refused(&[&verify, &advance], 1);
-}
-
-#[test]
-fn advance_refuses_to_go_without_its_verify() {
-    let world = World::new();
-    let digest = advance_vector_digest(&FALCON512, &NONCE, &world.identity, &[], &[], None);
-    let signature = adapter_signature(&digest, &sign(&digest, &world.sk));
-    let advance = create_advance_instruction(&FALCON512, &world.identity, &signature);
-    world.assert_refused(&[&advance], 0);
-}
-
-/// The key signed an old digest, and the old entry rides in the `Verify`'s
-/// own data, which points at it. The advance carries the right digest and a
-/// signature nobody made.
-#[test]
-fn advance_refuses_a_verify_pointed_at_another_entry() {
-    let world = World::new();
-    let old = [7; 32];
-    let mut verify = verify(&world.identity);
-    let planted = Pointer {
-        instruction: 0,
-        entry: Pointer::LEN as u16,
-        ..Pointer::from_bytes(&verify.data).unwrap()
-    };
-    verify.data = [
-        &planted.to_bytes()[..],
-        &adapter_signature(&old, &sign(&old, &world.sk)),
-    ]
-    .concat();
-
-    let digest = advance_vector_digest(&FALCON512, &NONCE, &world.identity, &[], &[], None);
-    let signature = adapter_signature(&digest, &[0; vector_falcon512::LENGTHS.signature]);
-    let advance = create_advance_instruction(&FALCON512, &world.identity, &signature);
-    world.assert_refused(&[&verify, &advance], 1);
+    let [verify, advance] = create_rotating_advance_instructions(
+        &FALCON512,
+        &world.identity,
+        &next_key,
+        &digest,
+        &sign(&digest, &world.sk),
+    )
+    .try_into()
+    .unwrap();
+    world.assert_fails(
+        &[&verify, &advance],
+        0,
+        ProgramError::InvalidInstructionData,
+        &[],
+    );
 }
 
 /// `Initialize` stores the key as given, so the verifier checks it every
@@ -386,37 +362,54 @@ fn verify_refuses_an_account_whose_key_is_not_a_key() {
     world.vector = find_vector_pda(&FALCON512, &identity).0;
     world.account = build_vector_account(NONCE, &FALCON512, &identity, 10_000_000, &identity);
 
-    let verify = verify(&identity);
-    let digest = advance_vector_digest(&FALCON512, &NONCE, &identity, &[], &[], None);
-    let signature = adapter_signature(&digest, &sign(&digest, &world.sk));
-    let advance = create_advance_instruction(&FALCON512, &identity, &signature);
-    let result = process_transaction(
-        &world.mollusk,
+    let ([verify, advance], _) = signed_advance(&identity, &world.sk, &NONCE, &[]);
+    world.assert_fails(
         &[&verify, &advance],
-        &[(world.vector, world.account.clone())],
+        0,
+        ProgramError::InvalidAccountData,
         &[],
     );
-    assert_eq!(
-        result.program_result,
-        TransactionProgramResult::Failure(0, ProgramError::InvalidAccountData)
-    );
+}
+
+// What `Advance` refuses. In each of these the verifier says yes to a valid
+// signature: it is the wrong question, and only `Advance` can tell.
+
+/// A signature the key made over another digest, as one from a transaction
+/// that failed or expired would be.
+#[test]
+fn advance_refuses_a_signature_over_another_digest() {
+    let world = World::new();
+    let old = [7; 32];
+    let [verify, advance] = advance_ixs(&world.identity, &old, &sign(&old, &world.sk));
+    world.assert_refused(&[&verify, &advance], 1);
+}
+
+#[test]
+fn advance_refuses_to_go_without_its_verify() {
+    let world = World::new();
+    let ([_, advance], _) = signed_advance(&world.identity, &world.sk, &NONCE, &[]);
+    world.assert_refused(&[&advance], 0);
 }
 
 /// The account names another verifier than the program that says yes.
 #[test]
 fn advance_refuses_the_verify_of_a_program_the_account_does_not_name() {
     let mut world = World::new();
-    let key = &world.identity[world.identity.len() - vector_falcon512::IDENTITY_LEN..];
-    let identity = adapter_identity(&Address::new_unique(), vector_falcon512::LENGTHS, key);
-    world.vector = find_vector_pda(&FALCON512, &identity).0;
-    world.account = build_vector_account(NONCE, &FALCON512, &identity, 10_000_000, &identity);
+    let scheme = Scheme {
+        verifier: Address::new_unique(),
+        ..FALCON512
+    };
+    world.vector = find_vector_pda(&scheme, &world.identity).0;
+    world.account =
+        build_vector_account(NONCE, &scheme, &world.identity, 10_000_000, &world.identity);
 
     // The Falcon verifier's `Verify`, on this account.
-    let mut verify = verify(&identity);
+    let digest = advance_vector_digest(&scheme, &NONCE, &world.identity, &[], &[], None);
+    let [mut verify, advance] =
+        create_advance_instructions(&scheme, &world.identity, &digest, &sign(&digest, &world.sk))
+            .try_into()
+            .unwrap();
     verify.program_id = FALCON512_VERIFIER;
-    let digest = advance_vector_digest(&FALCON512, &NONCE, &identity, &[], &[], None);
-    let signature = adapter_signature(&digest, &sign(&digest, &world.sk));
-    let advance = create_advance_instruction(&FALCON512, &identity, &signature);
     world.assert_refused(&[&verify, &advance], 1);
 }
 
@@ -432,24 +425,22 @@ fn advance_refuses_a_verify_that_is_not_right_before_it() {
         (to, Account::new(1_000_000_000, 0, &system_program)),
     ];
 
-    // Signed as it will run: the `Verify` points at instruction 2.
-    let mut verify = verify(&world.identity);
-    let pointer = Pointer {
-        instruction: 2,
-        ..Pointer::from_bytes(&verify.data).unwrap()
-    };
-    verify.data = pointer.to_bytes().to_vec();
+    // Signed as it will run, the transfer before the advance.
     let digest = advance_vector_digest(
         &FALCON512,
         &NONCE,
         &world.identity,
-        &[verify.clone(), between.clone()],
+        std::slice::from_ref(&between),
         &[],
         None,
     );
-    let signature = adapter_signature(&digest, &sign(&digest, &world.sk));
-    let advance = create_advance_instruction(&FALCON512, &world.identity, &signature);
-    world.assert_refused_with(&[&verify, &between, &advance], 2, &others);
+    let [verify, advance] = advance_ixs(&world.identity, &digest, &sign(&digest, &world.sk));
+    world.assert_fails(
+        &[&verify, &between, &advance],
+        2,
+        ProgramError::MissingRequiredSignature,
+        &others,
+    );
 }
 
 /// A `Verify` on another account of the same key and verifier.
@@ -457,24 +448,20 @@ fn advance_refuses_a_verify_that_is_not_right_before_it() {
 fn advance_refuses_a_verify_of_another_account() {
     let world = World::new();
     let (_, other) = keypair();
-    let mut verify = verify(&world.identity);
+    let ([mut verify, advance], _) = signed_advance(&world.identity, &world.sk, &NONCE, &[]);
     verify.accounts[0].pubkey = find_vector_pda(&FALCON512, &other).0;
     // The other account holds the same key, so the signature verifies there.
     let twin = build_vector_account(NONCE, &FALCON512, &other, 10_000_000, &world.identity);
-
-    let digest = advance_vector_digest(&FALCON512, &NONCE, &world.identity, &[], &[], None);
-    let signature = adapter_signature(&digest, &sign(&digest, &world.sk));
-    let advance = create_advance_instruction(&FALCON512, &world.identity, &signature);
-    world.assert_refused_with(
+    world.assert_fails(
         &[&verify, &advance],
         1,
+        ProgramError::MissingRequiredSignature,
         &[(verify.accounts[0].pubkey, twin)],
     );
 }
 
-/// An Ed25519 signer, then two Falcon-512 ones: each `Verify` points at its
-/// own signer's part of the data, and the first adapter signer's is the one
-/// nearest the `Advance`.
+/// An Ed25519 signer, then two Falcon-512 ones: the `Verify`s come before
+/// the `Advance` in the signers' order, each of its own verifier.
 #[test]
 fn advance_with_other_signers_takes_each_verify_in_its_place() {
     use ed25519_dalek::Signer as _;
@@ -507,7 +494,6 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
         })
         .collect();
 
-    let verifies = create_verify_instructions(&signers, 0);
     let message = advance_message(NEVER_EXPIRES, &signers, &[], &[], None);
     let digests: Vec<[u8; 32]> = accounts
         .iter()
@@ -518,21 +504,21 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
             .sign(&vector_core::signed(&digests[0]))
             .to_bytes()
             .to_vec(),
-        adapter_signature(&digests[1], &sign(&digests[1], &bob)),
-        adapter_signature(&digests[2], &sign(&digests[2], &carol)),
+        sign(&digests[1], &bob),
+        sign(&digests[2], &carol),
     ];
-    let signed: Vec<(AdvanceSigner, &[u8])> = signers
+    let signed: Vec<Signed> = signers
         .iter()
+        .zip(&digests)
         .zip(&signatures)
-        .map(|(&signer, signature)| (signer, &signature[..]))
+        .map(|((&signer, digest), signature)| (signer, digest, &signature[..]))
         .collect();
-    let advance = create_multi_advance_instruction(NEVER_EXPIRES, &signed);
-
-    // Carol's `Verify`, then Bob's, then the advance.
-    let [carols, bobs] = &verifies[..] else {
-        panic!("one Verify for each Falcon signer");
+    let [alices, bobs, carols, advance] =
+        &create_multi_advance_instructions(NEVER_EXPIRES, &signed)[..]
+    else {
+        panic!("one Verify for each signer, then the advance");
     };
-    assert_eq!(carols.accounts[0].pubkey, accounts[2].0);
+
     let mut checks = vec![Check::success()];
     checks.extend(
         accounts
@@ -540,18 +526,23 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
             .zip(&digests)
             .map(|((vector, _), digest)| Check::account(vector).data_slice(0, digest).build()),
     );
-    process_transaction(&mollusk, &[carols, bobs, &advance], &accounts, &checks);
+    process_transaction(
+        &mollusk,
+        &[alices, bobs, carols, advance],
+        &accounts,
+        &checks,
+    );
 
-    // The other way around, both still verify, and neither is in its place.
-    let result = process_transaction(&mollusk, &[bobs, carols, &advance], &accounts, &[]);
+    // Bob's and Carol's the other way around: both still verify, and
+    // neither is in its place.
+    let result = process_transaction(&mollusk, &[alices, carols, bobs, advance], &accounts, &[]);
     assert_eq!(
         result.program_result,
-        TransactionProgramResult::Failure(2, ProgramError::MissingRequiredSignature)
+        TransactionProgramResult::Failure(3, ProgramError::MissingRequiredSignature)
     );
 }
 
-/// The client's offline check runs the verifier's own code: the digest
-/// alone is not a signature.
+/// The client's offline check runs the verifier's own code.
 #[test]
 fn the_offline_check_is_the_verifiers() {
     let world = World::new();
@@ -559,8 +550,7 @@ fn the_offline_check_is_the_verifiers() {
     let digest = advance_vector_digest(&FALCON512, &NONCE, &world.identity, &[], &[], None);
     let signature = sign(&digest, &world.sk);
     let check = |nonce: &[u8; 32], signature: &[u8]| {
-        let signature = adapter_signature(&digest, signature);
-        verify_advance_signature(signer, nonce, &[], &[], None, &signature)
+        verify_advance_signature(signer, nonce, &[], &[], None, signature)
     };
 
     assert_eq!(check(&NONCE, &signature), Ok(digest));

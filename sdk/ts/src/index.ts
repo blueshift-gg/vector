@@ -1,17 +1,18 @@
 /**
  * Client helpers for the Vector program: build its instructions and compute
- * the digests it verifies.
+ * the digests it checks.
  *
- * One program serves every signing scheme. An account is named by its scheme
- * and its identity, the key it was created with: the PDA seeds are
- * `["vector", [scheme], sha256(identity)]`.
+ * One program serves every signing scheme, and checks no signature: an
+ * account names the verifier program of its scheme. An account is named by
+ * its verifier and its identity, the key it was created with: the PDA seeds
+ * are `["vector", sha256(verifier || identity)]`.
  *
  * Everything is exported here. Each scheme can also be imported on its own,
  * which pulls in only that scheme's crypto:
  *
  * ```ts
- * import { ED25519, signAdvanceInstructionEd25519 } from "@blueshift-gg/vector";
- * import { ED25519, signAdvanceInstructionEd25519 } from "@blueshift-gg/vector/ed25519";
+ * import { ED25519, signAdvanceInstructionsEd25519 } from "@blueshift-gg/vector";
+ * import { ED25519, signAdvanceInstructionsEd25519 } from "@blueshift-gg/vector/ed25519";
  * ```
  */
 

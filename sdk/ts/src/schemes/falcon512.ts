@@ -1,8 +1,7 @@
 /**
  * Falcon-512, through its verifier program. The key is the 897-byte wire
  * public key, and the identity {@link falcon512Identity} of it: the account
- * stores the key prepared ({@link falcon512Prepare}), so that verifying does
- * not redo its NTT.
+ * stores the key prepared, so that verifying does not redo its NTT.
  *
  * The verifier expects the compressed detached signature, zero-padded to 666
  * bytes: noble's `falcon512`, not `falcon512padded`, which is another format.
@@ -10,12 +9,8 @@
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { falcon512 as nobleFalcon } from "@noble/post-quantum/falcon.js";
 
-import { Lengths, Scheme, adapterIdentity, adapterScheme } from "../scheme.js";
-import {
-  adapterSignature,
-  createInitializeInstruction,
-  createAdvanceInstruction,
-} from "../instructions.js";
+import { Scheme, checkEntry } from "../scheme.js";
+import { createInitializeInstruction, createMultiAdvanceInstructions } from "../instructions.js";
 import { advanceVectorDigest, signedMessage } from "../digest.js";
 import { readU16LE, writeU16LE } from "../bytes.js";
 
@@ -25,16 +20,29 @@ export const FALCON_SECRET_KEY_LEN = 1281;
 /** The Falcon-512 verifier program. */
 export const FALCON512_VERIFIER = new PublicKey("EziKVYLrMyDsHi8TLtKD6LQEkwAEa8eyCrywGJAL2CfJ");
 
-const LENGTHS: Lengths = { nextKey: 0, signature: 666 };
-
 /** Length of the wire public key: a header byte, then 512 coefficients of 14 bits. */
 export const FALCON_PUBLIC_KEY_LEN = 897;
 /** Length of the prepared public key: 512 coefficients, u16 LE. */
 export const FALCON_PREPARED_KEY_LEN = 1024;
+/** Length of a signature: the compressed form, zero-padded. */
+export const FALCON_SIGNATURE_LEN = 666;
 
 /** Falcon-512. The identity is {@link falcon512Identity} of the wire public key. */
-// Checked against the programs by `fixtures/program.json`.
-export const FALCON512: Scheme = adapterScheme(FALCON_PREPARED_KEY_LEN, LENGTHS);
+export const FALCON512: Scheme = {
+  verifier: FALCON512_VERIFIER,
+  verify(prepared, entry) {
+    checkEntry({ key: FALCON_PREPARED_KEY_LEN, signature: FALCON_SIGNATURE_LEN }, prepared, entry);
+    // The compressed stream never ends in a zero byte, so trailing zeros are
+    // padding.
+    let end = entry.signature.length;
+    while (end > 0 && entry.signature[end - 1] === 0) end--;
+    return nobleFalcon.verify(
+      entry.signature.subarray(0, end),
+      signedMessage(entry.digest),
+      falcon512WirePubkey(prepared)
+    );
+  },
+};
 
 // ── The prepared key ─────────────────────────────────────────────────
 //
@@ -69,10 +77,10 @@ function evaluate(coefficients: number[], x: number): number {
 }
 
 /**
- * The prepared form of a 897-byte wire public key, which its account
- * stores. Throws for a key that is not one.
+ * The identity of the account of a 897-byte wire public key: its prepared
+ * form, which the account stores. Throws for a key that is not one.
  */
-export function falcon512Prepare(wirePubkey: Uint8Array): Uint8Array {
+export function falcon512Identity(wirePubkey: Uint8Array): Uint8Array {
   if (wirePubkey.length !== FALCON_PUBLIC_KEY_LEN || wirePubkey[0] !== PUBLIC_KEY_HEADER) {
     throw new Error("Not a Falcon-512 public key");
   }
@@ -87,7 +95,7 @@ export function falcon512Prepare(wirePubkey: Uint8Array): Uint8Array {
   return prepared;
 }
 
-/** The wire public key of a prepared one: {@link falcon512Prepare}, undone. */
+/** The wire public key of a prepared one: {@link falcon512Identity}, undone. */
 export function falcon512WirePubkey(prepared: Uint8Array): Uint8Array {
   if (prepared.length !== FALCON_PREPARED_KEY_LEN) {
     throw new Error("Not a prepared Falcon-512 public key");
@@ -134,14 +142,6 @@ export function falcon512PublicKey(secretKey: Uint8Array): Uint8Array {
   return Uint8Array.from(nobleFalcon.getPublicKey(secretKey));
 }
 
-/**
- * The identity of the account of a Falcon-512 key: its verifier, its
- * lengths and the prepared key.
- */
-export function falcon512Identity(wirePubkey: Uint8Array): Uint8Array {
-  return adapterIdentity(FALCON512_VERIFIER, LENGTHS, falcon512Prepare(wirePubkey));
-}
-
 /** Initialize the vector account of a 897-byte Falcon-512 wire pubkey. */
 export function createInitializeFalcon512(
   payer: PublicKey,
@@ -151,36 +151,39 @@ export function createInitializeFalcon512(
 }
 
 /**
- * Sign one signer's digest ({@link signerDigest}) with a Falcon-512 keypair:
- * `"vector:" || digest`, zero-padded to the 666 bytes the verifier expects,
- * after the digest. For an advance with several signers.
+ * Sign one signer's digest (`signerDigest`) with a Falcon-512 keypair:
+ * `"vector:" || digest`, zero-padded to the 666 bytes the verifier expects.
+ * For an advance with several signers.
  */
 export function signDigestFalcon512(keypair: Falcon512Keypair, digest: Uint8Array): Uint8Array {
   const detached = Uint8Array.from(nobleFalcon.sign(signedMessage(digest), keypair.secretKey));
-  if (detached.length > LENGTHS.signature) {
+  if (detached.length > FALCON_SIGNATURE_LEN) {
     throw new Error(
-      `Falcon-512 signature ${detached.length} B exceeds wire size ${LENGTHS.signature}`
+      `Falcon-512 signature ${detached.length} B exceeds wire size ${FALCON_SIGNATURE_LEN}`
     );
   }
   // Zero-pad the compressed detached signature to the fixed 666-byte wire
   // format `solana-falcon512` reads (matches PQClean's `CRYPTO_BYTES`).
-  const signature = new Uint8Array(LENGTHS.signature);
+  const signature = new Uint8Array(FALCON_SIGNATURE_LEN);
   signature.set(detached, 0);
-  return adapterSignature(digest, signature);
+  return signature;
 }
 
 /**
- * Sign an advance with a Falcon-512 keypair. The account's `Verify`, from
- * `createVerifyInstructions`, goes between `preInstructions` and it.
+ * Sign an advance with a Falcon-512 keypair: its `Verify`, then the advance, to put
+ * together after `preInstructions`. Put any passthrough among
+ * `preInstructions` or `postInstructions`, so the signature covers it.
+ * @param keypair Falcon-512 keypair
+ * @param validUntil last slot the signature may land in; default never expires
  */
-export function signAdvanceInstructionFalcon512(
+export function signAdvanceInstructionsFalcon512(
   keypair: Falcon512Keypair,
   nonce: Uint8Array,
   preInstructions: TransactionInstruction[],
   postInstructions: TransactionInstruction[],
   feePayer?: PublicKey,
   validUntil?: bigint | number
-): TransactionInstruction {
+): TransactionInstruction[] {
   const identity = falcon512Identity(keypair.publicKey);
   const digest = advanceVectorDigest(
     FALCON512,
@@ -191,11 +194,9 @@ export function signAdvanceInstructionFalcon512(
     feePayer,
     validUntil
   );
-
-  return createAdvanceInstruction(
-    FALCON512,
-    identity,
-    signDigestFalcon512(keypair, digest),
+  const signature = signDigestFalcon512(keypair, digest);
+  return createMultiAdvanceInstructions(
+    [{ scheme: FALCON512, identity, digest, signature }],
     validUntil
   );
 }

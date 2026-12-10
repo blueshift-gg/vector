@@ -1,15 +1,17 @@
-//! Offline verification tests: per-scheme sign → verify round trips,
-//! tamper detection, on-chain-acceptance parity for malleated (high-S)
-//! secp256k1 signatures, and the cross-language digest pin shared with
-//! `sdk/ts/test/verify.test.ts`.
+//! Offline verification of Ed25519 advances: sign → verify round trips,
+//! tamper detection, several signers, nonce accounts, expiry, and the
+//! cross-language digest pins shared with `sdk/ts/test/verify.test.ts`.
 
 use ed25519_dalek::SigningKey as Ed25519SigningKey;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
+use vector_adapter::{
+    ed25519_pubkey, sign_advance_instructions_ed25519, sign_revocation_instructions_ed25519,
+    ED25519,
+};
 use vector_core::{
-    advance_vector_digest, ed25519_pubkey, revocation_digest, sign_advance_instruction_ed25519,
-    sign_revocation_instruction_ed25519, signed, verify_advance_signature, AdvanceSigner,
-    VerifyError, ED25519, SYSTEM_PROGRAM_ID,
+    advance_vector_digest, revocation_digest, signed, verify_advance_signature, AdvanceSigner,
+    VerifyError, SYSTEM_PROGRAM_ID,
 };
 
 const NONCE: [u8; 32] = [0x01; 32];
@@ -38,9 +40,10 @@ fn fixed_ix_lists() -> (Vec<Instruction>, Vec<Instruction>) {
     (vec![pre], vec![post])
 }
 
-/// Wire signature carried in an `advance` ix: data after the discriminator.
-fn signature_of(advance_ix: &Instruction) -> &[u8] {
-    &advance_ix.data[9..]
+/// The signature a signed advance carries: what its `Verify`, the first of
+/// its instructions, holds after the digest and the next-key tag.
+fn signature_of(advance: &[Instruction]) -> &[u8] {
+    &advance[0].data[33..]
 }
 
 // ---------------------------------------------------------------------------
@@ -53,7 +56,7 @@ fn ed25519_round_trip() {
     let pubkey = ed25519_pubkey(&key);
     let (pre, post) = fixed_ix_lists();
 
-    let advance = sign_advance_instruction_ed25519(&key, &NONCE, &pre, &post, None);
+    let advance = sign_advance_instructions_ed25519(&key, &NONCE, &pre, &post, None);
     let digest = verify_advance_signature(
         AdvanceSigner::new(&ED25519, &pubkey),
         &NONCE,
@@ -73,7 +76,7 @@ fn tampering_any_committed_byte_fails_verification() {
     let key = Ed25519SigningKey::from_bytes(&[0x42; 32]);
     let pubkey = ed25519_pubkey(&key);
     let (pre, post) = fixed_ix_lists();
-    let advance = sign_advance_instruction_ed25519(&key, &NONCE, &pre, &post, None);
+    let advance = sign_advance_instructions_ed25519(&key, &NONCE, &pre, &post, None);
     let sig = signature_of(&advance);
     let verify =
         |pubkey: &[u8; 32], nonce: &[u8; 32], pre: &[Instruction], post: &[Instruction]| {
@@ -112,11 +115,12 @@ fn tampering_any_committed_byte_fails_verification() {
 // ---------------------------------------------------------------------------
 
 /// Digest of the deterministic layout in `fixed_ix_lists` (ed25519 identity
-/// from seed 0x42·32, nonce 0x01·32, no fee payer, advance at index 1).
+/// from seed 0x42·32, nonce 0x01·32, no fee payer, the `Verify` at index 1
+/// and the advance at index 2).
 /// `sdk/ts/test/verify.test.ts` pins the SAME constant — if either
 /// implementation drifts (hashing, sysvar serialization, flag promotion,
 /// index footer), its half of the pin breaks.
-const PINNED_DIGEST_HEX: &str = "c7a416250641b0799af333015a2b87923131f8cab638b3daafc277e808e74280";
+const PINNED_DIGEST_HEX: &str = "2a84d5a61a29a78c4d8ecd15856a818d99761017745410d72b05a9a209a5a9cc";
 
 #[test]
 fn digest_matches_the_cross_language_pin() {
@@ -129,7 +133,7 @@ fn digest_matches_the_cross_language_pin() {
     assert_eq!(hex, PINNED_DIGEST_HEX);
 
     // And the pinned digest is exactly what a signer commits to.
-    let advance = sign_advance_instruction_ed25519(&key, &NONCE, &pre, &post, None);
+    let advance = sign_advance_instructions_ed25519(&key, &NONCE, &pre, &post, None);
     let verified = verify_advance_signature(
         AdvanceSigner::new(&ED25519, &pubkey),
         &NONCE,
@@ -151,7 +155,7 @@ fn digest_matches_the_cross_language_pin() {
 /// `sdk/ts/test/verify.test.ts` pins the SAME constant — if either
 /// implementation drifts, its half of the pin breaks.
 const PINNED_REVOCATION_DIGEST_HEX: &str =
-    "40ad59cf6f9853f02d2668e092573e6b7b8131cc0c335dd29a03747759b450cf";
+    "ff993fc05330f763351e888d9ad39922d824a780b3291ee9da59881eae5379db";
 
 #[test]
 fn revocation_round_trip_and_cross_language_pin() {
@@ -160,7 +164,7 @@ fn revocation_round_trip_and_cross_language_pin() {
 
     // A revocation is just an advance with empty pre/post, so it verifies
     // through the ordinary advance verifier with empty slices.
-    let revocation = sign_revocation_instruction_ed25519(&key, &NONCE);
+    let revocation = sign_revocation_instructions_ed25519(&key, &NONCE);
     let digest = verify_advance_signature(
         AdvanceSigner::new(&ED25519, &pubkey),
         &NONCE,
@@ -183,7 +187,7 @@ fn revocation_round_trip_and_cross_language_pin() {
 mod multi {
     use super::*;
     use vector_core::{
-        advance_message, create_multi_advance_instruction, find_vector_pda, signed_nonce,
+        advance_message, create_multi_advance_instructions, find_vector_pda, signed_nonce,
         signer_digest, verify_advance, AdvanceEntry, SignerNonce, NEVER_EXPIRES,
     };
 
@@ -273,21 +277,30 @@ mod multi {
         let (signers, signatures) = two.sign(false, NEVER_EXPIRES);
         let entries = two.entries(&signers, &signatures, SignerNonce::Vector(VECTOR_NONCE));
 
-        // What the transaction carries agrees with what is checked.
-        let advance = create_multi_advance_instruction(
-            NEVER_EXPIRES,
-            &signers
-                .iter()
-                .zip(&signatures)
-                .map(|(&signer, signature)| (signer, &signature[..]))
-                .collect::<Vec<_>>(),
-        );
-        assert_eq!(advance.accounts.len(), 3);
-
         let digests =
             verify_advance(NEVER_EXPIRES, &entries, &two.pre, &two.post, None, None).unwrap();
         assert_eq!(digests.len(), 2);
         assert_ne!(digests[0], digests[1]);
+
+        // What the transaction carries agrees with what is checked: a
+        // `Verify` for each signer, with its digest and signature, then the
+        // advance.
+        let signed: Vec<_> = signers
+            .iter()
+            .zip(&digests)
+            .zip(&signatures)
+            .map(|((&signer, digest), signature)| (signer, digest, &signature[..]))
+            .collect();
+        let [alice, bob, advance] = &create_multi_advance_instructions(NEVER_EXPIRES, &signed)[..]
+        else {
+            panic!("two verifies and the advance");
+        };
+        assert_eq!(advance.accounts.len(), 3);
+        for (verify, (digest, signature)) in
+            [alice, bob].iter().zip(digests.iter().zip(&signatures))
+        {
+            assert_eq!(verify.data, [&digest[..], &[0], signature].concat());
+        }
 
         // Each signature is good for its own signer only.
         let swapped = [signatures[1].clone(), signatures[0].clone()];

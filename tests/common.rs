@@ -15,12 +15,12 @@ use spl_token_interface::{
     state::{Account as TokenAccount, AccountState, Mint},
 };
 use vector_adapter::{
-    EIP191_VERIFIER, FALCON512_VERIFIER, SECP256K1_VERIFIER, WINTERNITZ_VERIFIER, XMSS_VERIFIER,
+    ED25519_VERIFIER, EIP191_VERIFIER, FALCON512_VERIFIER, MLDSA44_VERIFIER, SECP256K1_VERIFIER,
+    WINTERNITZ_VERIFIER, XMSS_VERIFIER,
 };
 use vector_core::{
-    adapter_signature, advance_vector_digest, create_passthrough_instruction,
-    create_rotating_advance_instruction, create_verify_instructions, find_system_pda,
-    find_vector_pda, vector_seed, AdvanceSigner, Scheme, PROGRAM_ID,
+    advance_vector_digest, create_passthrough_instruction, find_system_pda, find_vector_pda,
+    vector_seed, Scheme, VectorAccount, PROGRAM_ID,
 };
 
 /// What a hash-based key (Winternitz, XMSS) signs for `digest`: the SHA-256
@@ -51,6 +51,8 @@ pub const SECP256K1_PRIVKEY: [u8; 32] = [
 pub fn mollusk() -> Mollusk {
     let mut mollusk = Mollusk::new(&PROGRAM_ID, "../target/deploy/vector");
     for (verifier, elf) in [
+        (ED25519_VERIFIER, "../target/deploy/vector_ed25519"),
+        (MLDSA44_VERIFIER, "../target/deploy/vector_mldsa44"),
         (FALCON512_VERIFIER, "../target/deploy/vector_falcon512"),
         (SECP256K1_VERIFIER, "../target/deploy/vector_secp256k1"),
         (EIP191_VERIFIER, "../target/deploy/vector_eip191"),
@@ -62,10 +64,9 @@ pub fn mollusk() -> Mollusk {
     mollusk
 }
 
-/// The `Verify` of the one adapter signer of an advance that is the
-/// transaction's instruction `first + 1`.
-pub fn verify_ix(scheme: &Scheme, identity: &[u8], first: usize) -> Instruction {
-    create_verify_instructions(&[AdvanceSigner::new(scheme, identity)], first).remove(0)
+/// Length of the account that stores `identity` after its header.
+pub fn account_len(identity: &[u8]) -> usize {
+    VectorAccount::HEADER_LEN + identity.len()
 }
 
 /// Run `instructions` as one transaction and check its result. The
@@ -99,36 +100,17 @@ fn header(nonce: [u8; 32], scheme: &Scheme, identity: &[u8]) -> Vec<u8> {
     let (_, system_bump) = find_system_pda(&vector);
     [
         &nonce[..],
-        &vector_seed(identity),
+        &vector_seed(scheme, identity),
+        scheme.verifier.as_ref(),
         &0u64.to_le_bytes(),
-        &[scheme.id, bump, system_bump, 0],
+        &[bump, system_bump, 0, 0, 0, 0, 0, 0],
     ]
     .concat()
 }
 
-/// `[verify, advance]` of one adapter signer whose identity changes, as the
-/// first two instructions of a transaction: `signature` is its key's over
-/// `digest`, and `next_key` what the account holds after.
-pub fn rotating_advance_ixs(
-    scheme: &Scheme,
-    identity: &[u8],
-    next_key: &[u8],
-    digest: &[u8; 32],
-    signature: &[u8],
-) -> [Instruction; 2] {
-    [
-        verify_ix(scheme, identity, 0),
-        create_rotating_advance_instruction(
-            scheme,
-            identity,
-            next_key,
-            &adapter_signature(digest, signature),
-        ),
-    ]
-}
-
-/// Build a fully-populated vector account for `identity`. `stored_identity`
-/// is what the account holds after its header (`scheme.stored_identity_len`).
+/// Build a vector account created with `identity`. `stored_identity` is
+/// what it holds after its header now: the identity, unless its key has
+/// changed since.
 pub fn build_vector_account(
     nonce: [u8; 32],
     scheme: &Scheme,
@@ -136,7 +118,6 @@ pub fn build_vector_account(
     lamports: u64,
     stored_identity: &[u8],
 ) -> Account {
-    assert_eq!(stored_identity.len(), scheme.stored_identity_len);
     Account {
         lamports,
         data: expected_advanced_data(nonce, scheme, identity, stored_identity),
@@ -163,22 +144,22 @@ pub fn expected_advanced_data(
 
 /// Drive the SPL mint-authority round-trip flow for any scheme.
 ///
-/// `identity` is the key the account was created with
-/// (`scheme.identity_len`); `stored_identity` is what the account holds
-/// (`scheme.stored_identity_len`). They differ for ML-DSA-44.
+/// `identity` is what the account was created with, and stores.
 ///
-/// `sign_advance(nonce, pre, post)` returns the signed `advance`. The
-/// helper builds the `passthrough` that hands the mint authority over and
-/// passes it in `post`, and an adapter account's `Verify` in `pre`, so the
-/// closure only signs.
+/// `sign_advance(nonce, pre, post)` returns the signed advance: its
+/// `Verify`, then the `advance`. The helper builds the `passthrough` that
+/// hands the mint authority over and passes it in `post`, so the closure
+/// only signs. `extra_accounts` are what the `Verify` reads besides the
+/// vector account (ML-DSA-44: the key account).
 pub fn run_round_trip_spl<F>(
     scheme: &Scheme,
     identity: &[u8],
-    stored_identity: &[u8],
+    extra_accounts: &[(Address, Account)],
     sign_advance: F,
 ) where
-    F: Fn(&[u8; 32], &[Instruction], &[Instruction]) -> Instruction,
+    F: Fn(&[u8; 32], &[Instruction], &[Instruction]) -> Vec<Instruction>,
 {
+    let stored_identity = identity;
     let mut mollusk = mollusk();
     token::add_program(&mut mollusk);
     mollusk.compute_budget.compute_unit_limit = 1_400_000;
@@ -194,7 +175,7 @@ pub fn run_round_trip_spl<F>(
         NONCE,
         scheme,
         identity,
-        mollusk.sysvars.rent.minimum_balance(scheme.account_len),
+        mollusk.sysvars.rent.minimum_balance(account_len(identity)),
         stored_identity,
     );
 
@@ -244,29 +225,30 @@ pub fn run_round_trip_spl<F>(
     .unwrap();
 
     // The passthrough hands the mint authority over, signing as the account.
-    // The transaction is `[verify?, advance, passthrough, mint_to,
-    // eoa_to_pda]`, and the advance's signature covers all of it.
-    let pre_ixs = create_verify_instructions(&[AdvanceSigner::new(scheme, identity)], 0);
+    // The transaction is `[verify, advance, passthrough, mint_to,
+    // eoa_to_pda]`, and the advance's signature covers all of it but the
+    // `Verify`.
     let passthrough_ix = create_passthrough_instruction(scheme, identity, &[pda_to_eoa_ix]);
     let post_ixs = [
         passthrough_ix.clone(),
         mint_to_ix.clone(),
         eoa_to_pda_ix.clone(),
     ];
-    let advance_ix = sign_advance(&NONCE, &[], &post_ixs);
+    let advance_ixs = sign_advance(&NONCE, &[], &post_ixs);
 
     let next_nonce = advance_vector_digest(scheme, &NONCE, identity, &[], &post_ixs, None);
 
     let expected_vector_data =
         expected_advanced_data(next_nonce, scheme, identity, stored_identity);
 
-    let accounts = vec![
+    let mut accounts = extra_accounts.to_vec();
+    accounts.extend([
         (vector, vector_account),
         (token_program, token_program_account),
         (mint, mint_account),
         (destination, destination_account),
         (eoa, eoa_account),
-    ];
+    ]);
 
     let mut expected_mint_data = vec![0u8; Mint::LEN];
     Mint::pack(
@@ -281,9 +263,9 @@ pub fn run_round_trip_spl<F>(
     )
     .unwrap();
 
-    let transaction: Vec<&Instruction> = pre_ixs
+    let transaction: Vec<&Instruction> = advance_ixs
         .iter()
-        .chain([&advance_ix, &passthrough_ix, &mint_to_ix, &eoa_to_pda_ix])
+        .chain([&passthrough_ix, &mint_to_ix, &eoa_to_pda_ix])
         .collect();
     let result = process_transaction(
         &mollusk,
@@ -296,7 +278,7 @@ pub fn run_round_trip_spl<F>(
         ],
     );
     println!(
-        "scheme {} spl-round-trip: {} CUs",
-        scheme.id, result.compute_units_consumed
+        "verifier {} spl-round-trip: {} CUs",
+        scheme.verifier, result.compute_units_consumed
     );
 }

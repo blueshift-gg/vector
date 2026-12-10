@@ -1,6 +1,7 @@
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
-use vector_core::{create_passthrough_instruction, find_vector_pda, ED25519};
+use vector_adapter::ED25519;
+use vector_core::{create_passthrough_instruction, find_vector_pda};
 
 #[test]
 fn passthrough_preserves_external_signers() {

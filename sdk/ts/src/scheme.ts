@@ -5,7 +5,7 @@
 import { Connection, PublicKey } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 
-import { concatBytes, readU64LE, sha256, writeU16LE } from "./bytes.js";
+import { readU64LE, sha256 } from "./bytes.js";
 
 // ── Constants ────────────────────────────────────────────────────────
 
@@ -31,7 +31,7 @@ export enum VectorError {
   NotAdvanced = 1,
   /** `advance`, `close`: the nonce account belongs to another vector. */
   ForeignNonce = 2,
-  /** `initializeNonce`: the vector's key changes as it signs (Winternitz, XMSS), so it signs over its own nonce only. */
+  /** `advance`: an account whose key changes (Winternitz, XMSS) is listed twice, or signs over a nonce account. */
   KeyRotates = 3,
   /** `advance`, `close`: the nonce account was created in this slot. */
   FreshNonce = 4,
@@ -42,102 +42,110 @@ export enum VectorError {
 }
 
 /**
- * The account header: `nonce[32] || seed[32] || created[8] || scheme[1] ||
- * bump[1] || system_bump[1] || pad[1]`. The seed is the SHA-256 of the key the
- * account was created with; `created` is the slot it was created in. The
- * scheme's identity bytes follow.
+ * The account header: `nonce[32] || seed[32] || verifier[32] || created[8] ||
+ * bump[1] || system_bump[1] || pad[6]`. The seed is the SHA-256 of the
+ * verifier and the identity the account was created with; `created` is the
+ * slot it was created in. The identity follows: the key, as its verifier
+ * reads it.
  */
-export const VECTOR_HEADER_LEN = 76;
-/** What one instruction can allocate; a bigger account takes more `initialize` calls. */
-export const MAX_PERMITTED_DATA_INCREASE = 10_240;
+export const VECTOR_HEADER_LEN = 112;
 export const VECTOR_PDA_SEED = new TextEncoder().encode("vector");
 
 // ── Schemes ──────────────────────────────────────────────────────────
 
 /**
- * Everything a client needs to use one signing scheme. Mirrors the `Scheme` struct in the Rust
- * `vector-core` crate.
+ * The data of a `Verify`, one signer's part of an advance: the digest, what
+ * the identity becomes (none for a key that stays; the digest covers it) and
+ * the signature over `"vector:" || digest`.
+ */
+export type Entry = { digest: Uint8Array; nextKey?: Uint8Array; signature: Uint8Array };
+
+/**
+ * A signing scheme: the verifier program that checks its signatures, and
+ * that program's check, for verifying offline. Mirrors the `Scheme` struct
+ * in the Rust `vector-core` crate.
  */
 export interface Scheme {
+  /** The verifier program. An account's address commits to it. */
+  verifier: PublicKey;
   /**
-   * The scheme byte: a header field of every account, a PDA seed, and
-   * what `initialize` takes after its discriminator.
+   * Check that `key` signed `entry`'s digest and may become its next key:
+   * false or a throw if not. `key` is what the account stores after its
+   * header, except where the scheme says otherwise (ML-DSA-44: the public
+   * key).
    */
-  id: number;
-  /** Wire signature length carried in `advance` instruction data. */
-  signatureLen: number;
-  /**
-   * Length of the identity: the key the account is created with, as
-   * `initialize` takes it. It names the account for good, also after a
-   * Winternitz or XMSS key rotates.
-   */
-  identityLen: number;
-  /**
-   * Bytes the on-chain account stores after its header: the key in the
-   * form the scheme verifies against. Equals `identityLen` for schemes that
-   * store the key as given; ML-DSA-44 prepares it.
-   */
-  storedIdentityLen: number;
-  /**
-   * Length of the key an `advance` carries for a scheme whose key rotates
-   * (Winternitz, XMSS): the key that signs next. Zero otherwise.
-   */
-  nextKeyLen: number;
+  verify(key: Uint8Array, entry: Entry): boolean;
 }
 
-/** Total on-chain account size for a scheme. */
-export function vectorAccountLen(scheme: Scheme): number {
-  return VECTOR_HEADER_LEN + scheme.storedIdentityLen;
-}
-
-// ── Adapter ──────────────────────────────────────────────────────────
-
-/**
- * The scheme byte of an adapter account: a verifier program, one for each
- * signature scheme outside the Vector program, checks its signature in a
- * `Verify` right before the `advance` (see `createVerifyInstructions`).
- */
-export const ADAPTER = 8;
-/** Where a `Verify` is pointed in an adapter account: past the header and the verifier. */
-export const ADAPTER_STATE = VECTOR_HEADER_LEN + 32;
-
-/** The lengths of a verifier's next key and signature, which its accounts store. */
-export type Lengths = { nextKey: number; signature: number };
-
-/** The {@link Scheme} of a verifier's accounts, from the length of its key and its lengths. */
-export function adapterScheme(keyLen: number, lengths: Lengths): Scheme {
-  const identityLen = 32 + 4 + keyLen;
-  return {
-    id: ADAPTER,
-    // The digest the signer signed, then its verifier's signature over it.
-    signatureLen: 32 + lengths.signature,
-    identityLen,
-    storedIdentityLen: identityLen,
-    nextKeyLen: lengths.nextKey,
-  };
+/** Base class for every offline-verification failure. */
+export class VerifyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = new.target.name;
+  }
 }
 
 /**
- * The identity of an adapter account: `verifier || nextKeyLen(u16 LE) ||
- * signatureLen(u16 LE) || key`, what the account stores. The address commits
- * to all of it.
+ * The signature or the next key is unusable before any curve math runs
+ * (wrong length, out-of-range scalar, invalid recovery byte, a next key
+ * where the scheme takes none), or the transaction is not laid out as an
+ * `advance`'s.
  */
-export function adapterIdentity(verifier: PublicKey, lengths: Lengths, key: Uint8Array): Uint8Array {
-  const stored = new Uint8Array(4);
-  writeU16LE(stored, lengths.nextKey, 0);
-  writeU16LE(stored, lengths.signature, 2);
-  return concatBytes(verifier.toBytes(), stored, key);
+export class MalformedSignatureError extends VerifyError {}
+
+/**
+ * The key and the identity disagree: a key its verifier cannot read, or an
+ * EIP-191 recovery yielding a different address.
+ */
+export class IdentityMismatchError extends VerifyError {}
+
+/**
+ * A program refuses the signature with an error of its own (`code`): the
+ * account's verifier (a Winternitz key given as its own next key, an XMSS
+ * leaf below the account's counter, the last XMSS leaf keeping its key), or
+ * the Vector program (`VectorError.KeyRotates`).
+ */
+export class RejectedError extends VerifyError {
+  constructor(readonly code: number, message: string) {
+    super(message);
+  }
+}
+
+/**
+ * The lengths every verifier checks first, as its program does: the key and
+ * the signature are as long as the scheme's, and there is a next key if and
+ * only if the scheme's key `rotates`.
+ */
+export function checkEntry(
+  lengths: { key: number; signature: number; rotates?: boolean },
+  key: Uint8Array,
+  entry: Entry
+): void {
+  if ((entry.nextKey !== undefined) !== (lengths.rotates ?? false)) {
+    throw new MalformedSignatureError(
+      lengths.rotates ? "the scheme's key changes: a next key is required" : "the scheme's key never changes: no next key"
+    );
+  }
+  if (key.length !== lengths.key) {
+    throw new IdentityMismatchError(`key must be ${lengths.key} bytes, got ${key.length}`);
+  }
+  if (entry.signature.length !== lengths.signature) {
+    throw new MalformedSignatureError(
+      `signature must be ${lengths.signature} bytes, got ${entry.signature.length}`
+    );
+  }
 }
 
 // ── VectorAccount ────────────────────────────────────────────────────
 
-/** Header of a vector account. Scheme identity follows at offset 76. */
+/** Header of a vector account. The identity follows at offset 112. */
 export interface VectorAccount {
   nonce: Uint8Array; // 32 bytes
   seed: Uint8Array; // 32 bytes
+  /** The program that checks its signatures. */
+  verifier: PublicKey;
   /** The slot the account was created in. It cannot close in that slot. */
   created: bigint;
-  scheme: number; // 1 byte
   bump: number; // 1 byte
   systemBump: number; // 1 byte
 }
@@ -151,32 +159,33 @@ export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
   return {
     nonce: data.slice(0, 32),
     seed: data.slice(32, 64),
-    created: readU64LE(data, 64),
-    scheme: data[72],
-    bump: data[73],
-    systemBump: data[74],
+    verifier: new PublicKey(data.slice(64, 96)),
+    created: readU64LE(data, 96),
+    bump: data[104],
+    systemBump: data[105],
   };
 }
 
 // ── PDA ──────────────────────────────────────────────────────────────
 
-/** The PDA seed for an identity: its SHA-256, for every scheme. */
-export function vectorSeed(identity: Uint8Array): Uint8Array {
-  return sha256(identity);
+/**
+ * The PDA seed of the account of `scheme` and `identity`: the SHA-256 of the
+ * verifier and the identity.
+ */
+export function vectorSeed(scheme: Scheme, identity: Uint8Array): Uint8Array {
+  return sha256(scheme.verifier.toBytes(), identity);
 }
 
-/** Derive `(vector_pda, bump)`. Seeds: `["vector", [scheme], sha256(identity)]`. */
+/**
+ * Derive `(vector_pda, bump)` for a scheme and the identity its account is
+ * created with: what the account first stores after its header. Seeds:
+ * `["vector", sha256(verifier || identity)]`.
+ */
 export function findVectorPda(
   scheme: Scheme,
   identity: Uint8Array
 ): [PublicKey, number] {
-  if (identity.length !== scheme.identityLen) {
-    throw new Error(`Identity must be ${scheme.identityLen} bytes`);
-  }
-  return findProgramAddressSync(
-    [VECTOR_PDA_SEED, Uint8Array.of(scheme.id), vectorSeed(identity)],
-    PROGRAM_ID
-  );
+  return findProgramAddressSync([VECTOR_PDA_SEED, vectorSeed(scheme, identity)], PROGRAM_ID);
 }
 
 /**

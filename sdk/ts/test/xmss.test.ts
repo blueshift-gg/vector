@@ -2,61 +2,67 @@ import { expect, test } from "vitest";
 import { PublicKey } from "@solana/web3.js";
 import {
   XMSS,
-  createAdvanceInstruction,
-  createRotatingAdvanceInstruction,
+  VECTOR_HEADER_LEN,
+  RejectedError,
+  VectorError,
+  createRotatingAdvanceInstructions,
   rotatingAdvanceVectorDigest,
   createInitializeXmss,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
-  findVectorPda,
-  vectorAccountLen,
   xmssIdentity,
   xmssNextKey,
+  findVectorPda,
+  verifyAdvanceSignature,
 } from "../src/index.js";
 
 test("XMSS account and rotation digest match Rust", () => {
-  // Shared with tests/xmss.rs; pins the 41-byte key and 1037-byte signature.
+  // Shared with tests/xmss.rs.
   const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
   const identity = xmssIdentity(publicKey);
   const receiver = new PublicKey(new Uint8Array(32).fill(9));
   const [pda, bump] = findVectorPda(XMSS, identity);
-  expect(pda.toString()).toBe("gq47cD7Q9fX5YMoZ6dpMGKbJ2aG5t9RSCcdD2Dk5YgJ");
-  expect(bump).toBe(255);
-  // The header, the verifier and lengths, the key and its next leaf.
-  expect(vectorAccountLen(XMSS)).toBe(76 + 36 + 45);
+  expect(pda.toString()).toBe("GFkLBSuwd7s57X6rcsz4Y5Xh2Ew66CK7cQxKvX9yvyYX");
+  expect(bump).toBe(254);
+  expect(VECTOR_HEADER_LEN + identity.length).toBe(112 + 45);
 
   const initialize = createInitializeXmss(receiver, publicKey);
   expect(initialize.keys[1].pubkey.toString()).toBe(pda.toString());
-  expect(Array.from(initialize.data)).toEqual([2, XMSS.id, ...identity]);
-  expect(Array.from(identity.subarray(36))).toEqual([...publicKey, 0, 0, 0, 0]);
-  for (const length of [40, 42]) {
-    expect(() => createInitializeXmss(receiver, new Uint8Array(length))).toThrow();
-  }
+  expect(Array.from(initialize.data)).toEqual([2, ...XMSS.verifier.toBytes(), ...identity]);
+  expect(Array.from(identity)).toEqual([...publicKey, 0, 0, 0, 0]);
 
-  // Another key, at its first leaf.
   const nextKey = xmssNextKey(new Uint8Array(41).fill(7), 0);
   const passthrough = createPassthroughInstruction(XMSS, identity, [
     createWithdrawSubinstruction(XMSS, identity, receiver, 1234n),
   ]);
-  // After the discriminator: validUntil (u64 LE, here never), the next key,
-  // then the signature.
-  const signature = new Uint8Array(XMSS.signatureLen);
-  const advance = createRotatingAdvanceInstruction(XMSS, identity, nextKey, signature);
-  expect(Array.from(advance.data.subarray(0, 54))).toEqual([0, ...new Array(8).fill(255), ...nextKey]);
-  expect(advance.data.length).toBe(1 + 8 + 45 + XMSS.signatureLen);
-  expect(createRotatingAdvanceInstruction(XMSS, identity, nextKey, signature, 77n).data.subarray(1, 9)).toEqual(
-    Uint8Array.of(77, 0, 0, 0, 0, 0, 0, 0)
-  );
-  expect(() => createAdvanceInstruction(XMSS, identity, signature)).toThrow();
-  for (const length of [41, 46]) {
-    expect(() =>
-      createRotatingAdvanceInstruction(XMSS, identity, new Uint8Array(length), signature)
-    ).toThrow();
-  }
-  const digest = rotatingAdvanceVectorDigest(
-    XMSS, new Uint8Array(32).fill(255), identity, nextKey, [], [passthrough]
-  );
+  const nonce = new Uint8Array(32).fill(255);
+  const digest = rotatingAdvanceVectorDigest(XMSS, nonce, identity, nextKey, [], [passthrough]);
   expect(Buffer.from(digest).toString("hex")).toBe(
-    "2e1dddfe3e8f0d0f70d7fd830afd2f6efd6bd4daf90e69cdc6798225ee8e0ee1"
+    "f5c601a3310ad654333f2bcd3ba23886f01665c608e0f578b544acdcd5a7642e"
   );
+
+  // The Verify carries the digest, the next key and the signature; the
+  // advance only the expiry (u64 LE, here never).
+  const signature = new Uint8Array(1037).fill(5);
+  const [verify, advance] = createRotatingAdvanceInstructions(XMSS, identity, nextKey, digest, signature);
+  expect(verify.programId.equals(XMSS.verifier)).toBe(true);
+  expect(verify.keys).toEqual([{ pubkey: pda, isSigner: false, isWritable: false }]);
+  expect(Array.from(verify.data)).toEqual([...digest, 1, ...nextKey, ...signature]);
+  expect(Array.from(advance.data)).toEqual([0, ...new Array(8).fill(255)]);
+  expect(advance.keys[0]).toEqual({ pubkey: pda, isSigner: false, isWritable: true });
+  expect(
+    createRotatingAdvanceInstructions(XMSS, identity, nextKey, digest, signature, 77n)[1].data.subarray(1)
+  ).toEqual(Uint8Array.of(77, 0, 0, 0, 0, 0, 0, 0));
+
+  // A key that changes signs over its own nonce only, as on chain.
+  const overNonceAccount = () =>
+    verifyAdvanceSignature(
+      { scheme: XMSS, identity, nextKey, nonceAccount: receiver },
+      { account: nonce, vector: nonce },
+      [],
+      [],
+      signature
+    );
+  expect(overNonceAccount).toThrow(RejectedError);
+  expect(overNonceAccount).toThrow(expect.objectContaining({ code: VectorError.KeyRotates }));
 });

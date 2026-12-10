@@ -13,14 +13,13 @@ import {
   FALCON512,
   falcon512Identity,
   falcon512Keygen,
-  createVerifyInstructions,
   findVectorPda,
   fetchVectorAccount,
   createInitializeFalcon512,
   createCloseSubinstruction,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
-  signAdvanceInstructionFalcon512,
+  signAdvanceInstructionsFalcon512,
   advanceVectorDigest,
 } from "../src/index.js";
 import {
@@ -37,8 +36,6 @@ const FALCON_SEED = new Uint8Array(48);
 FALCON_SEED[47] = 0x01;
 const FALCON_KP = falcon512Keygen(FALCON_SEED);
 const FALCON_IDENTITY = falcon512Identity(FALCON_KP.publicKey);
-// The account's `Verify`, which goes right before every advance.
-const VERIFY = createVerifyInstructions([{ scheme: FALCON512, identity: FALCON_IDENTITY }], 0);
 
 describe("vector-falcon512", () => {
   let connection: Connection;
@@ -61,8 +58,7 @@ describe("vector-falcon512", () => {
     (connection as any)._rpcWebSocket?.close();
   });
 
-  // The account stores its verifier, its lengths and the prepared key, as
-  // the client computed them: one `initialize`.
+  // The account stores the prepared key, as the client computed it.
   test("initialize falcon512 vector account", async () => {
     const ix = createInitializeFalcon512(feePayer.publicKey, FALCON_KP.publicKey);
     const tx = [ix];
@@ -81,7 +77,7 @@ describe("vector-falcon512", () => {
   // The verifier program checks the signature in `Verify`; the advance
   // checks that it did.
   test("advance with empty payload", async () => {
-    const advanceIx = signAdvanceInstructionFalcon512(
+    const advanceIx = signAdvanceInstructionsFalcon512(
       FALCON_KP,
       currentNonce,
       [],
@@ -89,7 +85,7 @@ describe("vector-falcon512", () => {
       feePayer.publicKey
     );
 
-    const tx = [...VERIFY, advanceIx];
+    const tx = advanceIx;
     await sendTx(connection, tx, [feePayer]);
 
     currentNonce = advanceVectorDigest(
@@ -118,7 +114,7 @@ describe("vector-falcon512", () => {
       vectorPda,
       currentNonce,
       (nonce, pre, post) =>
-        signAdvanceInstructionFalcon512(
+        signAdvanceInstructionsFalcon512(
           FALCON_KP,
           nonce,
           pre,
@@ -157,14 +153,14 @@ describe("vector-falcon512", () => {
       FALCON_IDENTITY,
       [withdrawSub]
     );
-    const advanceIx = signAdvanceInstructionFalcon512(
+    const advanceIx = signAdvanceInstructionsFalcon512(
       FALCON_KP,
       currentNonce,
       [],
       [passthroughIx],
       feePayer.publicKey
     );
-    const tx = [...VERIFY, advanceIx, passthroughIx];
+    const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
     currentNonce = advanceVectorDigest(
@@ -194,14 +190,14 @@ describe("vector-falcon512", () => {
       FALCON_IDENTITY,
       [closeSub]
     );
-    const advanceIx = signAdvanceInstructionFalcon512(
+    const advanceIx = signAdvanceInstructionsFalcon512(
       FALCON_KP,
       currentNonce,
       [],
       [passthroughIx],
       feePayer.publicKey
     );
-    const tx = [...VERIFY, advanceIx, passthroughIx];
+    const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
     const info = await connection.getAccountInfo(vectorPda);

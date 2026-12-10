@@ -1,14 +1,14 @@
 {
-  "headerLen": 76,
-  "schemes": [
-    { "id": 1, "signatureLen": 64, "identityLen": 32, "storedIdentityLen": 32, "nextKeyLen": 0 },
-    { "id": 5, "signatureLen": 2420, "identityLen": 1312, "storedIdentityLen": 21856, "nextKeyLen": 0 },
-    { "id": 8, "signatureLen": 698, "identityLen": 1060, "storedIdentityLen": 1060, "nextKeyLen": 0 },
-    { "id": 8, "signatureLen": 96, "identityLen": 69, "storedIdentityLen": 69, "nextKeyLen": 0 },
-    { "id": 8, "signatureLen": 97, "identityLen": 56, "storedIdentityLen": 56, "nextKeyLen": 0 },
-    { "id": 8, "signatureLen": 881, "identityLen": 77, "storedIdentityLen": 77, "nextKeyLen": 41 },
-    { "id": 8, "signatureLen": 1069, "identityLen": 81, "storedIdentityLen": 81, "nextKeyLen": 45 }
-  ],
+  "headerLen": 112,
+  "verifiers": {
+    "ed25519": "7x4nUXXKCHCfg6zCM2eHXcBYFVs7kJWkWqVX5EAR3sNf",
+    "mldsa44": "8pDjwAqThtE93dqcF4oa9ijsnQyiZV7qBcTuqJ6Hh59x",
+    "falcon512": "EziKVYLrMyDsHi8TLtKD6LQEkwAEa8eyCrywGJAL2CfJ",
+    "secp256k1": "7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV",
+    "eip191": "2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3",
+    "winternitz": "9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv",
+    "xmss": "DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P"
+  },
   "errors": {
     "NotTopLevel": 0,
     "NotAdvanced": 1,
