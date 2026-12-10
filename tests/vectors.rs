@@ -1,7 +1,8 @@
 //! `fixtures/vectors.json`: one `Advance` signed by every scheme, Ed25519 over
-//! a nonce account, with a `Passthrough`, an expiry and the `Verify` of its
-//! adapter signer (Falcon-512), as reference signers made it. The TypeScript tests rebuild the same bytes from the same
-//! file, so the two SDKs cannot drift apart or from the program.
+//! a nonce account, with a `Passthrough`, an expiry and the `Verify` of each
+//! adapter signer, as reference signers made it. The TypeScript tests
+//! rebuild the same bytes from the same file, so the two SDKs cannot drift
+//! apart or from the program.
 //!
 //! Signing is randomized for some schemes, so the file is written once by
 //! `regenerate_vectors` and then checked: every byte that follows from the
@@ -19,14 +20,17 @@ use serde_json::{json, Value};
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_winternitz::hazmat;
-use vector_adapter::{falcon512_identity, FALCON512};
+use vector_adapter::{
+    eip191_envelope_hash, eip191_identity, falcon512_identity, secp256k1_compressed_pubkey,
+    secp256k1_eip191_eth_address, secp256k1_identity, winternitz_identity, xmss_identity,
+    xmss_next_key, EIP191, FALCON512, SECP256K1, WINTERNITZ, XMSS,
+};
 use vector_core::{
     adapter_signature, advance_message, advance_vector_digest, create_multi_advance_instruction,
     create_passthrough_instruction, create_verify_instructions, create_withdraw_subinstruction,
-    ed25519_pubkey, eip191_envelope_hash, find_system_pda, find_vector_pda,
-    rotating_advance_vector_digest, secp256k1_compressed_pubkey, secp256k1_eip191_eth_address,
-    signed, signed_nonce, signer_digest, vector_seed, verify_advance, AdvanceEntry, AdvanceSigner,
-    Scheme, SignerNonce, ED25519, EIP191, MLDSA44, SECP256K1, WINTERNITZ, XMSS,
+    ed25519_pubkey, find_system_pda, find_vector_pda, rotating_advance_vector_digest, signed,
+    signed_nonce, signer_digest, vector_seed, verify_advance, AdvanceEntry, AdvanceSigner, Scheme,
+    SignerNonce, ED25519, MLDSA44,
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
@@ -235,12 +239,12 @@ fn regenerate_vectors() {
 
     let identities: [Vec<u8>; 7] = [
         ed25519_pubkey(&ed25519).to_vec(),
-        secp256k1_eip191_eth_address(&eip191).to_vec(),
-        secp256k1_compressed_pubkey(&secp256k1).to_vec(),
+        eip191_identity(&secp256k1_eip191_eth_address(&eip191)),
+        secp256k1_identity(&secp256k1_compressed_pubkey(&secp256k1)),
         falcon512_identity(falcon_pk.as_bytes().try_into().unwrap()).unwrap(),
         mldsa_pk.into_bytes().to_vec(),
-        winternitz.verifying_key().to_bytes().to_vec(),
-        xmss.verifying_key().to_bytes().to_vec(),
+        winternitz_identity(&winternitz.verifying_key().to_bytes()),
+        xmss_identity(&xmss.verifying_key().to_bytes()),
     ];
     let next_keys: [Vec<u8>; 7] = [
         vec![],
@@ -249,8 +253,8 @@ fn regenerate_vectors() {
         vec![],
         vec![],
         winternitz_next.verifying_key().to_bytes().to_vec(),
-        // XMSS keeps its key.
-        identities[6].clone(),
+        // XMSS keeps its key: leaf 5 signs, so leaf 6 is next.
+        xmss_next_key(&xmss.verifying_key().to_bytes(), 6).to_vec(),
     ];
     let signers: Vec<Signer> = SCHEMES
         .iter()
@@ -273,7 +277,10 @@ fn regenerate_vectors() {
             let (signature, recovery) = eip191
                 .sign_prehash_recoverable(&eip191_envelope_hash(&digests[1]))
                 .unwrap();
-            [&signature.to_bytes()[..], &[recovery.to_byte()]].concat()
+            adapter_signature(
+                &digests[1],
+                &[&signature.to_bytes()[..], &[recovery.to_byte()]].concat(),
+            )
         },
         {
             let signature: Secp256k1Signature =
@@ -282,7 +289,7 @@ fn regenerate_vectors() {
                     &crate::common::signed_hash_ecdsa(&digests[2]),
                 )
                 .unwrap();
-            signature.to_bytes().to_vec()
+            adapter_signature(&digests[2], &signature.to_bytes())
         },
         {
             let mut wire = falcon512::detached_sign(&signed(&digests[3]), &falcon_sk)
@@ -295,24 +302,28 @@ fn regenerate_vectors() {
             .try_sign(&signed(&digests[4]), &[])
             .unwrap()
             .to_vec(),
-        winternitz
-            .sign_at(
-                0,
-                &crate::common::signed_hash(&digests[5]),
+        adapter_signature(
+            &digests[5],
+            winternitz
+                .sign_at(
+                    0,
+                    &crate::common::signed_hash(&digests[5]),
+                    fill(&mut state),
+                )
+                .unwrap()
+                .as_bytes(),
+        ),
+        // A leaf past 0, so the leaf field is not all zeros.
+        adapter_signature(
+            &digests[6],
+            xmss.sign_at(
+                5,
+                &crate::common::signed_hash(&digests[6]),
                 fill(&mut state),
             )
             .unwrap()
-            .as_bytes()
-            .to_vec(),
-        // A leaf past 0, so the leaf field is not all zeros.
-        xmss.sign_at(
-            5,
-            &crate::common::signed_hash(&digests[6]),
-            fill(&mut state),
-        )
-        .unwrap()
-        .as_bytes()
-        .to_vec(),
+            .as_bytes(),
+        ),
     ];
     let json = setup.json(&signers, &signatures);
     std::fs::write(FILE, serde_json::to_string_pretty(&json).unwrap() + "\n").unwrap();

@@ -10,21 +10,23 @@ import {
   createCloseSubinstruction,
   findVectorPda,
   vectorAccountLen,
+  winternitzIdentity,
 } from "../src/index.js";
 
 test("Winternitz account and rotation digest match Rust", () => {
   // Shared with tests/winternitz.rs; pins the 849-byte signature.
   const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
-  const identity = publicKey;
+  const identity = winternitzIdentity(publicKey);
   const receiver = new PublicKey(new Uint8Array(32).fill(9));
   const [pda, bump] = findVectorPda(WINTERNITZ, identity);
-  expect(pda.toString()).toBe("Er2fQZXAf3ZoVHiDQAgJGReN5qUz2oh6t8qfU3GGSb9Y");
+  expect(pda.toString()).toBe("aSMQy5u74ErD6i2ma3WXLsetjg9uUiuLaqtEwLscVFa");
   expect(bump).toBe(255);
-  expect(vectorAccountLen(WINTERNITZ)).toBe(117);
+  // The header, the verifier and lengths, the key.
+  expect(vectorAccountLen(WINTERNITZ)).toBe(76 + 36 + 41);
 
   const initialize = createInitializeWinternitz(receiver, publicKey);
   expect(initialize.keys[1].pubkey.toString()).toBe(pda.toString());
-  expect(Array.from(initialize.data)).toEqual([2, WINTERNITZ.id, ...publicKey]);
+  expect(Array.from(initialize.data)).toEqual([2, WINTERNITZ.id, ...identity]);
   for (const length of [40, 42]) {
     expect(() => createInitializeWinternitz(receiver, new Uint8Array(length))).toThrow();
   }
@@ -52,6 +54,6 @@ test("Winternitz account and rotation digest match Rust", () => {
     WINTERNITZ, new Uint8Array(32).fill(255), identity, nextKey, [], [passthrough]
   );
   expect(Buffer.from(digest).toString("hex")).toBe(
-    "c9cbb58a103bb4ddd2626e8d942d1abc4b722413f6a9b47db8f562d33c7b5116"
+    "bc771402421ff4f4496d6f470003a6680ba9d28a907f0958bac9aeb5ee07eb81"
   );
 });

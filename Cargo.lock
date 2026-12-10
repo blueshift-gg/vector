@@ -3661,17 +3661,11 @@ name = "vector"
 version = "2.0.0"
 dependencies = [
  "brine-ed25519",
- "libsecp256k1",
  "pinocchio",
  "pinocchio-system",
  "solana-address 2.9.0",
  "solana-ml-dsa",
- "solana-nostd-keccak",
  "solana-nostd-sha256",
- "solana-secp256k1",
- "solana-secp256k1-ecdsa",
- "solana-winternitz",
- "solana-xmss",
  "vector-verifier",
 ]
 
@@ -3679,11 +3673,18 @@ dependencies = [
 name = "vector-adapter"
 version = "2.0.0"
 dependencies = [
+ "k256",
  "pinocchio",
+ "sha2 0.10.9",
+ "sha3",
  "solana-address 2.9.0",
  "solana-instruction 3.5.1",
  "vector-core",
+ "vector-eip191",
  "vector-falcon512",
+ "vector-secp256k1",
+ "vector-winternitz",
+ "vector-xmss",
 ]
 
 [[package]]
@@ -3691,14 +3692,23 @@ name = "vector-core"
 version = "2.0.0"
 dependencies = [
  "ed25519-dalek",
- "k256",
  "pinocchio",
  "sha2 0.10.9",
- "sha3",
  "solana-address 2.9.0",
  "solana-instruction 3.5.1",
  "solana-instructions-sysvar 3.0.0",
  "vector",
+ "vector-verifier",
+]
+
+[[package]]
+name = "vector-eip191"
+version = "2.0.0"
+dependencies = [
+ "libsecp256k1",
+ "pinocchio",
+ "solana-address 2.9.0",
+ "solana-nostd-keccak",
  "vector-verifier",
 ]
 
@@ -3709,6 +3719,17 @@ dependencies = [
  "pinocchio",
  "solana-address 2.9.0",
  "solana-falcon512",
+ "vector-verifier",
+]
+
+[[package]]
+name = "vector-secp256k1"
+version = "2.0.0"
+dependencies = [
+ "pinocchio",
+ "solana-address 2.9.0",
+ "solana-secp256k1",
+ "solana-secp256k1-ecdsa",
  "vector-verifier",
 ]
 
@@ -3746,11 +3767,38 @@ dependencies = [
  "vector-adapter",
  "vector-core",
  "vector-falcon512",
+ "vector-winternitz",
+ "vector-xmss",
 ]
 
 [[package]]
 name = "vector-verifier"
 version = "2.0.0"
+dependencies = [
+ "pinocchio",
+]
+
+[[package]]
+name = "vector-winternitz"
+version = "2.0.0"
+dependencies = [
+ "pinocchio",
+ "solana-address 2.9.0",
+ "solana-nostd-sha256",
+ "solana-winternitz",
+ "vector-verifier",
+]
+
+[[package]]
+name = "vector-xmss"
+version = "2.0.0"
+dependencies = [
+ "pinocchio",
+ "solana-address 2.9.0",
+ "solana-nostd-sha256",
+ "solana-xmss",
+ "vector-verifier",
+]
 
 [[package]]
 name = "version_check"

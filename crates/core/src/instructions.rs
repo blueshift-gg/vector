@@ -108,9 +108,9 @@ pub fn create_advance_instruction(
     )
 }
 
-/// [`create_advance_instruction`] for Winternitz and XMSS, whose key
-/// rotates: `next_key` is the key that signs next, and the signature covers
-/// it (see [`rotating_advance_vector_digest`](crate::rotating_advance_vector_digest)).
+/// [`create_advance_instruction`] for an adapter account whose key changes
+/// (Winternitz, XMSS): `next_key` is what it holds next, and the signature
+/// covers it (see [`rotating_advance_vector_digest`](crate::rotating_advance_vector_digest)).
 /// Persist that signer before authorizing this instruction.
 pub fn create_rotating_advance_instruction(
     scheme: &Scheme,

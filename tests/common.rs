@@ -14,10 +14,13 @@ use spl_token_interface::{
     instruction::{mint_to, set_authority, AuthorityType},
     state::{Account as TokenAccount, AccountState, Mint},
 };
-use vector_adapter::FALCON512_VERIFIER;
+use vector_adapter::{
+    EIP191_VERIFIER, FALCON512_VERIFIER, SECP256K1_VERIFIER, WINTERNITZ_VERIFIER, XMSS_VERIFIER,
+};
 use vector_core::{
-    advance_vector_digest, create_passthrough_instruction, create_verify_instructions,
-    find_system_pda, find_vector_pda, vector_seed, AdvanceSigner, Scheme, PROGRAM_ID,
+    adapter_signature, advance_vector_digest, create_passthrough_instruction,
+    create_rotating_advance_instruction, create_verify_instructions, find_system_pda,
+    find_vector_pda, vector_seed, AdvanceSigner, Scheme, PROGRAM_ID,
 };
 
 /// What a hash-based key (Winternitz, XMSS) signs for `digest`: the SHA-256
@@ -47,8 +50,22 @@ pub const SECP256K1_PRIVKEY: [u8; 32] = [
 /// and each verifier's.
 pub fn mollusk() -> Mollusk {
     let mut mollusk = Mollusk::new(&PROGRAM_ID, "../target/deploy/vector");
-    mollusk.add_program(&FALCON512_VERIFIER, "../target/deploy/vector_falcon512");
+    for (verifier, elf) in [
+        (FALCON512_VERIFIER, "../target/deploy/vector_falcon512"),
+        (SECP256K1_VERIFIER, "../target/deploy/vector_secp256k1"),
+        (EIP191_VERIFIER, "../target/deploy/vector_eip191"),
+        (WINTERNITZ_VERIFIER, "../target/deploy/vector_winternitz"),
+        (XMSS_VERIFIER, "../target/deploy/vector_xmss"),
+    ] {
+        mollusk.add_program(&verifier, elf);
+    }
     mollusk
+}
+
+/// The `Verify` of the one adapter signer of an advance that is the
+/// transaction's instruction `first + 1`.
+pub fn verify_ix(scheme: &Scheme, identity: &[u8], first: usize) -> Instruction {
+    create_verify_instructions(&[AdvanceSigner::new(scheme, identity)], first).remove(0)
 }
 
 /// Run `instructions` as one transaction and check its result. The
@@ -89,10 +106,25 @@ fn header(nonce: [u8; 32], scheme: &Scheme, identity: &[u8]) -> Vec<u8> {
     .concat()
 }
 
-/// What an XMSS account stores: its key, then the lowest leaf that may sign
-/// next.
-pub fn xmss_stored(key: &[u8], next_leaf: u32) -> Vec<u8> {
-    [key, &next_leaf.to_le_bytes()].concat()
+/// `[verify, advance]` of one adapter signer whose identity changes, as the
+/// first two instructions of a transaction: `signature` is its key's over
+/// `digest`, and `next_key` what the account holds after.
+pub fn rotating_advance_ixs(
+    scheme: &Scheme,
+    identity: &[u8],
+    next_key: &[u8],
+    digest: &[u8; 32],
+    signature: &[u8],
+) -> [Instruction; 2] {
+    [
+        verify_ix(scheme, identity, 0),
+        create_rotating_advance_instruction(
+            scheme,
+            identity,
+            next_key,
+            &adapter_signature(digest, signature),
+        ),
+    ]
 }
 
 /// Build a fully-populated vector account for `identity`. `stored_identity`

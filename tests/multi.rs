@@ -2,10 +2,6 @@
 //! transaction with the `Advance`'s data cut out.
 
 use ed25519_dalek::{Signer, SigningKey};
-use k256::ecdsa::{
-    signature::hazmat::PrehashSigner, Signature as Secp256k1Signature,
-    SigningKey as Secp256k1SigningKey,
-};
 use mollusk_svm::{result::types::TransactionProgramResult, Mollusk};
 use solana_account::Account;
 use solana_address::Address;
@@ -13,23 +9,22 @@ use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use vector_core::{
     advance_message, create_multi_advance_instruction, create_passthrough_instruction,
-    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, secp256k1_compressed_pubkey,
+    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda,
     sign_advance_instruction_ed25519, signer_digest, AdvanceSigner, Scheme, VectorError, ED25519,
-    NEVER_EXPIRES, SECP256K1,
+    NEVER_EXPIRES,
 };
 
 use crate::common::{
     build_vector_account, expected_advanced_data, mollusk, process_transaction, NONCE,
-    SECP256K1_PRIVKEY,
 };
 
 const FUNDS: u64 = 5_000_000_000;
 
-/// An Ed25519 and a secp256k1 account, and somewhere to send to.
+/// Two accounts, and somewhere to send to.
 struct World {
     mollusk: Mollusk,
     alice: SigningKey,
-    bob: Secp256k1SigningKey,
+    bob: SigningKey,
     receiver: Address,
     accounts: Vec<(Address, Account)>,
 }
@@ -38,12 +33,12 @@ impl World {
     fn new() -> Self {
         let mollusk = mollusk();
         let alice = SigningKey::from_bytes(&[1; 32]);
-        let bob = Secp256k1SigningKey::from_bytes(&SECP256K1_PRIVKEY.into()).unwrap();
+        let bob = SigningKey::from_bytes(&[2; 32]);
         let receiver = Address::new_unique();
         let mut accounts = vec![(receiver, Account::new(1_000_000, 0, &Address::default()))];
         for (scheme, identity) in [
             (&ED25519, ed25519_pubkey(&alice).to_vec()),
-            (&SECP256K1, secp256k1_compressed_pubkey(&bob).to_vec()),
+            (&ED25519, ed25519_pubkey(&bob).to_vec()),
         ] {
             let (vector, _) = find_vector_pda(scheme, &identity);
             accounts.push((
@@ -75,16 +70,16 @@ impl World {
     /// [`Self::alice_and_bob`], good through slot `valid_until`.
     fn alice_and_bob_until(&self, valid_until: u64) -> (Vec<Instruction>, [u8; 32], [u8; 32]) {
         let alice = ed25519_pubkey(&self.alice);
-        let bob = secp256k1_compressed_pubkey(&self.bob);
+        let bob = ed25519_pubkey(&self.bob);
         let post = [
             self.withdraw(&ED25519, &alice, 1_000_000_000),
-            self.withdraw(&SECP256K1, &bob, 2_000_000_000),
+            self.withdraw(&ED25519, &bob, 2_000_000_000),
         ];
         let message = advance_message(
             valid_until,
             &[
                 AdvanceSigner::new(&ED25519, &alice),
-                AdvanceSigner::new(&SECP256K1, &bob),
+                AdvanceSigner::new(&ED25519, &bob),
             ],
             &[],
             &post,
@@ -92,23 +87,17 @@ impl World {
         );
         let alice_digest =
             signer_digest(&message, &NONCE, &find_vector_pda(&ED25519, &alice).0, &[]);
-        let bob_digest = signer_digest(&message, &NONCE, &find_vector_pda(&SECP256K1, &bob).0, &[]);
+        let bob_digest = signer_digest(&message, &NONCE, &find_vector_pda(&ED25519, &bob).0, &[]);
         let alice_signature = self
             .alice
             .sign(&vector_core::signed(&alice_digest))
             .to_bytes();
-        let bob_signature: Secp256k1Signature = self
-            .bob
-            .sign_prehash(&crate::common::signed_hash_ecdsa(&bob_digest))
-            .unwrap();
+        let bob_signature = self.bob.sign(&vector_core::signed(&bob_digest)).to_bytes();
         let advance = create_multi_advance_instruction(
             valid_until,
             &[
                 (AdvanceSigner::new(&ED25519, &alice), &alice_signature[..]),
-                (
-                    AdvanceSigner::new(&SECP256K1, &bob),
-                    &bob_signature.to_bytes()[..],
-                ),
+                (AdvanceSigner::new(&ED25519, &bob), &bob_signature[..]),
             ],
         );
         let [first, second] = post;
@@ -155,9 +144,9 @@ fn two_schemes_sign_one_advance() {
 
     let account = |key: &Address| &after.iter().find(|(k, _)| k == key).unwrap().1;
     let alice = ed25519_pubkey(&world.alice);
-    let bob = secp256k1_compressed_pubkey(&world.bob);
+    let bob = ed25519_pubkey(&world.bob);
     let (alice_vector, _) = find_vector_pda(&ED25519, &alice);
-    let (bob_vector, _) = find_vector_pda(&SECP256K1, &bob);
+    let (bob_vector, _) = find_vector_pda(&ED25519, &bob);
     // Each account's next nonce is its own digest of the shared message.
     assert_ne!(alice_digest, bob_digest);
     assert_eq!(
@@ -166,7 +155,7 @@ fn two_schemes_sign_one_advance() {
     );
     assert_eq!(
         account(&bob_vector).data,
-        expected_advanced_data(bob_digest, &SECP256K1, &bob, &bob)
+        expected_advanced_data(bob_digest, &ED25519, &bob, &bob)
     );
     assert_eq!(account(&alice_vector).lamports, FUNDS - 1_000_000_000);
     assert_eq!(account(&bob_vector).lamports, FUNDS - 2_000_000_000);
@@ -297,8 +286,8 @@ fn advance_errors() {
 #[test]
 fn passthrough_without_its_account_in_an_advance_is_rejected() {
     let world = World::new();
-    let bob = secp256k1_compressed_pubkey(&world.bob);
-    let take_from_bob = world.withdraw(&SECP256K1, &bob, 2_000_000_000);
+    let bob = ed25519_pubkey(&world.bob);
+    let take_from_bob = world.withdraw(&ED25519, &bob, 2_000_000_000);
     let advance = sign_advance_instruction_ed25519(
         &world.alice,
         &NONCE,
@@ -320,14 +309,13 @@ fn no_signer_can_extend_the_expiry_alone() {
     let world = World::new();
     let (short, ..) = world.alice_and_bob_until(5);
     let (long, ..) = world.alice_and_bob_until(100);
-    let ed25519_signature = 9..9 + 64;
-    let secp256k1_signature = 9 + 64..9 + 64 + 64;
+    let alice_signature = 9..9 + 64;
+    let bob_signature = 9 + 64..9 + 64 + 64;
 
     // Alice's signature is for slot 5, Bob's for slot 100, under either.
     for (header, stale) in [(&short, &long), (&long, &short)] {
         let mut mixed = header.clone();
-        mixed[0].data[secp256k1_signature.clone()]
-            .copy_from_slice(&stale[0].data[secp256k1_signature.clone()]);
+        mixed[0].data[bob_signature.clone()].copy_from_slice(&stale[0].data[bob_signature.clone()]);
         let (result, after) = world.run(&mixed, &world.accounts);
         assert_eq!(
             result,
@@ -336,7 +324,7 @@ fn no_signer_can_extend_the_expiry_alone() {
         assert_eq!(after, world.accounts);
     }
     let mut mixed = short.clone();
-    mixed[0].data[ed25519_signature.clone()].copy_from_slice(&long[0].data[ed25519_signature]);
+    mixed[0].data[alice_signature.clone()].copy_from_slice(&long[0].data[alice_signature]);
     let (result, _) = world.run(&mixed, &world.accounts);
     assert_eq!(
         result,

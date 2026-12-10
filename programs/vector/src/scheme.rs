@@ -25,7 +25,7 @@ pub const NEVER_EXPIRES: u64 = u64::MAX;
 ///
 /// # Safety
 ///
-/// `Self`, `Key`, `Signature` and `NextKey` are read in place from bytes.
+/// `Self`, `Key` and `Signature` are read in place from bytes.
 /// Each must have alignment 1, no padding and no invalid bit patterns: a
 /// byte array, or a `repr(C)` or `repr(transparent)` struct of them.
 pub unsafe trait SigningScheme: Sized {
@@ -37,10 +37,6 @@ pub unsafe trait SigningScheme: Sized {
 
     /// A signature in `Advance` data.
     type Signature;
-
-    /// The key `Advance` carries for the account to sign with next: `[u8; 0]`
-    /// for a scheme whose key never changes.
-    type NextKey;
 
     /// `Initialize`: validate `key` and write the identity. The buffer is
     /// shorter than `Self` when the account could not be created at full
@@ -55,18 +51,17 @@ pub unsafe trait SigningScheme: Sized {
     }
 
     /// `Advance`: verify `signature` over `signed`, which is `"vector:" ||
-    /// digest`, then take `next_key`, which the digest covers.
+    /// digest`.
     fn advance(
         &mut self,
         signed: &[u8; SIGNED_LEN],
         signature: &Self::Signature,
-        next_key: &Self::NextKey,
     ) -> Result<(), ProgramError>;
 }
 
-/// One account's part of `Advance`, for its scheme: take its next key and
-/// signature off the front of `data`, verify the signature over
-/// `"vector:" || digest` with
+/// One account's part of `Advance`, for its scheme: take its next key (an
+/// adapter account's only) and signature off the front of `data`, verify
+/// the signature over `"vector:" || digest` with
 /// `digest = SHA256(message || nonce || address || next_key)`, and move
 /// `nonce` to that digest. The message covers the expiry, which `Advance`
 /// checks once.
@@ -93,7 +88,8 @@ pub struct Scheme {
     pub account_len: usize,
     /// Length of [`SigningScheme::Signature`].
     pub signature_len: usize,
-    /// Length of [`SigningScheme::NextKey`].
+    /// Length of the key an `Advance` carries for the account to sign with
+    /// next: zero for a key that never changes.
     pub next_key_len: usize,
     /// [`SigningScheme::initialize`], on the key's bytes.
     pub initialize: fn(&[u8], &mut [u8]) -> ProgramResult,
@@ -111,7 +107,8 @@ impl Scheme {
             stored_identity_len: size_of::<T>(),
             account_len: VectorAccount::HEADER_LEN + size_of::<T>(),
             signature_len: size_of::<T::Signature>(),
-            next_key_len: size_of::<T::NextKey>(),
+            // Only an adapter account's key changes.
+            next_key_len: 0,
             initialize: initialize::<T>,
             grow: T::grow,
             advance: advance::<T>,
@@ -135,14 +132,12 @@ fn advance<T: SigningScheme>(
     // SAFETY, each cast: `SigningScheme` promises these types are plain
     // bytes.
     let identity = unsafe { cast_mut::<T>(identity) }.ok_or(ProgramError::AccountDataTooSmall)?;
-    let next_key = take(data, size_of::<T::NextKey>())?;
     let signature = take(data, size_of::<T::Signature>())?;
 
-    let digest = hashv(&[message, nonce, address, next_key]);
+    let digest = hashv(&[message, nonce, address]);
     identity.advance(
         &signed(&digest),
         unsafe { cast(signature) }.ok_or(ProgramError::InvalidInstructionData)?,
-        unsafe { cast(next_key) }.ok_or(ProgramError::InvalidInstructionData)?,
     )?;
     *nonce = digest;
     Ok(())

@@ -11,6 +11,8 @@ import {
 import {
   EIP191,
   eip191Identity,
+  eip191EthAddress,
+  createVerifyInstructions,
   findVectorPda,
   fetchVectorAccount,
   createInitializeEip191,
@@ -30,7 +32,10 @@ import {
 
 const SECP_KEY = new Uint8Array(32);
 SECP_KEY[31] = 0x01;
-const EIP191_IDENTITY = eip191Identity(SECP_KEY);
+const EIP191_KEY_BYTES = eip191EthAddress(SECP_KEY);
+const EIP191_IDENTITY = eip191Identity(EIP191_KEY_BYTES);
+// The account's `Verify`, which goes right before each advance.
+const VERIFY = createVerifyInstructions([{ scheme: EIP191, identity: EIP191_IDENTITY }], 0);
 
 describe("vector-eip191", () => {
   let connection: Connection;
@@ -54,7 +59,7 @@ describe("vector-eip191", () => {
   });
 
   test("initialize eip191 vector account", async () => {
-    const ix = createInitializeEip191(feePayer.publicKey, EIP191_IDENTITY);
+    const ix = createInitializeEip191(feePayer.publicKey, EIP191_KEY_BYTES);
     const tx = [ix];
     await sendTx(connection, tx, [feePayer]);
 
@@ -77,7 +82,7 @@ describe("vector-eip191", () => {
       feePayer.publicKey
     );
 
-    const tx = [advanceIx];
+    const tx = [...VERIFY, advanceIx];
     await sendTx(connection, tx, [feePayer]);
 
     currentNonce = advanceVectorDigest(
@@ -152,7 +157,7 @@ describe("vector-eip191", () => {
       [passthroughIx],
       feePayer.publicKey
     );
-    const tx = [advanceIx, passthroughIx];
+    const tx = [...VERIFY, advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
     currentNonce = advanceVectorDigest(
@@ -189,7 +194,7 @@ describe("vector-eip191", () => {
       [passthroughIx],
       feePayer.publicKey
     );
-    const tx = [advanceIx, passthroughIx];
+    const tx = [...VERIFY, advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
     const info = await connection.getAccountInfo(vectorPda);

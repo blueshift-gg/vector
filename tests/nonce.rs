@@ -8,11 +8,12 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
+use vector_adapter::WINTERNITZ;
 use vector_core::{
     advance_message, create_close_nonce_subinstruction, create_initialize_nonce_instruction,
     create_multi_advance_instruction, create_passthrough_instruction,
     create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, signed_nonce, signer_digest,
-    AdvanceSigner, NonceAccount, VectorError, ED25519, NEVER_EXPIRES, PROGRAM_ID, WINTERNITZ,
+    AdvanceSigner, NonceAccount, VectorError, ED25519, NEVER_EXPIRES, PROGRAM_ID,
 };
 
 use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
@@ -220,7 +221,7 @@ fn initialize_nonce_makes_a_created_account_a_nonce_account() {
 
     // For a vector whose key rotates: two nonces would be two signatures by
     // one key.
-    let identity = [7; 41];
+    let identity = vector_adapter::winternitz_identity(&[7; 41]);
     let (winternitz, _) = find_vector_pda(&WINTERNITZ, &identity);
     let accounts = vec![
         (nonce, created),

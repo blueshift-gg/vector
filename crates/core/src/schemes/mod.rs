@@ -2,8 +2,4 @@
 //! builder, and a signer where this crate has one.
 
 pub mod ed25519;
-pub mod eip191;
 pub mod mldsa44;
-pub mod secp256k1;
-pub mod winternitz;
-pub mod xmss;

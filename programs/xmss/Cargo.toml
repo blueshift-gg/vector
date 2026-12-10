@@ -1,0 +1,22 @@
+[package]
+name = "vector-xmss"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "DKKW25 XMSS verifier for Vector adapter accounts"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+no-entrypoint = []
+
+[dependencies]
+pinocchio = { workspace = true }
+solana-address = { workspace = true, features = ["decode"] }
+solana-nostd-sha256 = { workspace = true }
+solana-xmss = { workspace = true }
+vector-verifier = { workspace = true }
+
+[lints]
+workspace = true

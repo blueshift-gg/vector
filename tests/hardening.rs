@@ -1,7 +1,7 @@
 //! What the 2.0 review closed: a signature is only ever over `"vector:" ||
 //! digest`; a nonce account is not a vector account; a vector does not close
-//! in its creation slot; a transaction expires at its `valid_until`; EIP-191
-//! takes a wallet's `v`; and a secp256k1 key must be a point.
+//! in its creation slot; a transaction expires at its `valid_until`; and
+//! EIP-191 takes a wallet's `v`.
 
 use ed25519_dalek::{Signer, SigningKey};
 use k256::ecdsa::SigningKey as Secp256k1SigningKey;
@@ -10,15 +10,18 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
+use vector_adapter::{
+    eip191_identity, secp256k1_eip191_eth_address, sign_advance_instruction_secp256k1_eip191,
+    EIP191,
+};
 use vector_core::{
     advance_message, create_close_subinstruction, create_initialize_instruction,
     create_initialize_nonce_instruction, create_multi_advance_instruction,
-    create_passthrough_instruction, ed25519_pubkey, find_vector_pda, secp256k1_eip191_eth_address,
-    sign_advance_instruction_secp256k1_eip191, signed, signer_digest, AdvanceSigner, NonceAccount,
-    VectorError, ED25519, EIP191, PROGRAM_ID, SECP256K1,
+    create_passthrough_instruction, ed25519_pubkey, find_vector_pda, signed, signer_digest,
+    AdvanceSigner, NonceAccount, VectorError, ED25519, PROGRAM_ID,
 };
 
-use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
+use crate::common::{build_vector_account, mollusk, process_transaction, verify_ix, NONCE};
 
 const RENT: u64 = 1_500_000;
 
@@ -223,7 +226,8 @@ fn a_signature_is_good_through_its_valid_until_slot() {
 #[test]
 fn eip191_takes_a_wallets_v() {
     let key = Secp256k1SigningKey::from_bytes(&[3u8; 32].into()).unwrap();
-    let address = secp256k1_eip191_eth_address(&key);
+    let address = eip191_identity(&secp256k1_eip191_eth_address(&key));
+    let verify = verify_ix(&EIP191, &address, 0);
     let (vector, _) = find_vector_pda(&EIP191, &address);
     let account = build_vector_account(NONCE, &EIP191, &address, 10_000_000_000, &address);
     let receiver = Address::new_unique();
@@ -246,49 +250,12 @@ fn eip191_takes_a_wallets_v() {
     for add in [0, 27] {
         let mut advance = advance.clone();
         *advance.data.last_mut().unwrap() += add;
-        process_transaction(&at(1), &[&advance, &post], &accounts, &[Check::success()]);
-    }
-}
-
-#[test]
-fn secp256k1_initialize_takes_a_point_only() {
-    let mollusk = mollusk();
-    let (system, system_account) = keyed_account_for_system_program();
-    let payer = Address::new_unique();
-
-    // The first x with no point on the curve.
-    let off_curve = (0u8..=255)
-        .map(|x| {
-            let mut key = [2u8; 33];
-            key[1..].fill(0);
-            key[32] = x;
-            key
-        })
-        .find(|key| k256::PublicKey::from_sec1_bytes(key).is_err())
-        .expect("an x with no point");
-    let on_curve = vector_core::secp256k1_compressed_pubkey(
-        &Secp256k1SigningKey::from_bytes(&[3u8; 32].into()).unwrap(),
-    );
-
-    for (key, expected) in [
-        (off_curve, Some(ProgramError::InvalidInstructionData)),
-        (on_curve, None),
-    ] {
-        let init = create_initialize_instruction(&payer, &SECP256K1, &key);
-        let (vector, _) = find_vector_pda(&SECP256K1, &key);
-        let accounts = [
-            (payer, Account::new(1_000_000_000, 0, &system)),
-            (vector, Account::default()),
-            (system, system_account.clone()),
-        ];
-        let result = mollusk.process_instruction(&init, &accounts);
-        match expected {
-            Some(error) => assert_eq!(
-                result.program_result,
-                mollusk_svm::result::ProgramResult::Failure(error)
-            ),
-            None => assert!(result.program_result.is_ok()),
-        }
+        process_transaction(
+            &at(1),
+            &[&verify, &advance, &post],
+            &accounts,
+            &[Check::success()],
+        );
     }
 }
 

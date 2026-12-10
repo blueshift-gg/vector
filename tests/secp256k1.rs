@@ -4,15 +4,18 @@ use k256::ecdsa::SigningKey as Secp256k1SigningKey;
 use mollusk_svm::{program::keyed_account_for_system_program, result::Check};
 use solana_account::Account;
 use solana_address::Address;
+use vector_adapter::{
+    create_initialize_secp256k1_ecdsa, secp256k1_compressed_pubkey, secp256k1_identity,
+    sign_advance_instruction_secp256k1_ecdsa, SECP256K1,
+};
 use vector_core::{
-    advance_vector_digest, create_close_subinstruction, create_initialize_secp256k1_ecdsa,
-    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda,
-    secp256k1_compressed_pubkey, sign_advance_instruction_secp256k1_ecdsa, PROGRAM_ID, SECP256K1,
+    advance_vector_digest, create_close_subinstruction, create_passthrough_instruction,
+    create_withdraw_subinstruction, find_vector_pda, PROGRAM_ID,
 };
 
 use crate::common::{
     build_vector_account, expected_advanced_data, mollusk, process_transaction, run_round_trip_spl,
-    NONCE, SECP256K1_PRIVKEY,
+    verify_ix, NONCE, SECP256K1_PRIVKEY,
 };
 
 fn signing_key() -> Secp256k1SigningKey {
@@ -23,7 +26,7 @@ fn signing_key() -> Secp256k1SigningKey {
 fn initialize() {
     let mollusk = mollusk();
     let key = signing_key();
-    let identity = secp256k1_compressed_pubkey(&key);
+    let identity = secp256k1_identity(&secp256k1_compressed_pubkey(&key));
 
     let (system_program, system_program_account) = keyed_account_for_system_program();
     let (payer, payer_account) = (
@@ -33,7 +36,7 @@ fn initialize() {
     let (vector, _bump) = find_vector_pda(&SECP256K1, &identity);
     let vector_account = Account::default();
 
-    let init_ix = create_initialize_secp256k1_ecdsa(&payer, &identity);
+    let init_ix = create_initialize_secp256k1_ecdsa(&payer, &secp256k1_compressed_pubkey(&key));
 
     let accounts = vec![
         (payer, payer_account),
@@ -58,7 +61,7 @@ fn initialize() {
 fn advance_empty() {
     let mollusk = mollusk();
     let key = signing_key();
-    let identity = secp256k1_compressed_pubkey(&key);
+    let identity = secp256k1_identity(&secp256k1_compressed_pubkey(&key));
 
     let (vector, _) = find_vector_pda(&SECP256K1, &identity);
     let vector_account = build_vector_account(
@@ -76,15 +79,14 @@ fn advance_empty() {
 
     let accounts = vec![(vector, vector_account)];
 
-    let result = mollusk.process_and_validate_instruction_chain(
-        &[(
-            &advance_ix,
-            &[
-                Check::success(),
-                Check::account(&vector).data(&expected_vector_data).build(),
-            ],
-        )],
+    let result = process_transaction(
+        &mollusk,
+        &[&verify_ix(&SECP256K1, &identity, 0), &advance_ix],
         &accounts,
+        &[
+            Check::success(),
+            Check::account(&vector).data(&expected_vector_data).build(),
+        ],
     );
     println!("secp256k1 advance: {} CUs", result.compute_units_consumed);
 }
@@ -92,7 +94,7 @@ fn advance_empty() {
 #[test]
 fn advance_round_trips_spl_mint_authority() {
     let key = signing_key();
-    let identity = secp256k1_compressed_pubkey(&key);
+    let identity = secp256k1_identity(&secp256k1_compressed_pubkey(&key));
     run_round_trip_spl(&SECP256K1, &identity, &identity, |nonce, pre, post| {
         sign_advance_instruction_secp256k1_ecdsa(&key, nonce, pre, post, None)
     });
@@ -102,7 +104,7 @@ fn advance_round_trips_spl_mint_authority() {
 fn close_via_advance() {
     let mollusk = mollusk();
     let key = signing_key();
-    let identity = secp256k1_compressed_pubkey(&key);
+    let identity = secp256k1_identity(&secp256k1_compressed_pubkey(&key));
 
     let vector_lamports = mollusk.sysvars.rent.minimum_balance(SECP256K1.account_len);
     let (vector, _) = find_vector_pda(&SECP256K1, &identity);
@@ -129,7 +131,11 @@ fn close_via_advance() {
 
     process_transaction(
         &mollusk,
-        &[&advance_ix, &passthrough_ix],
+        &[
+            &verify_ix(&SECP256K1, &identity, 0),
+            &advance_ix,
+            &passthrough_ix,
+        ],
         &accounts,
         &[
             Check::success(),
@@ -145,7 +151,7 @@ fn close_via_advance() {
 fn withdraw_via_advance() {
     let mollusk = mollusk();
     let key = signing_key();
-    let identity = secp256k1_compressed_pubkey(&key);
+    let identity = secp256k1_identity(&secp256k1_compressed_pubkey(&key));
 
     let rent_min = mollusk.sysvars.rent.minimum_balance(SECP256K1.account_len);
     let starting_vector_lamports = rent_min + 5_000_000;
@@ -180,7 +186,11 @@ fn withdraw_via_advance() {
 
     process_transaction(
         &mollusk,
-        &[&advance_ix, &passthrough_ix],
+        &[
+            &verify_ix(&SECP256K1, &identity, 0),
+            &advance_ix,
+            &passthrough_ix,
+        ],
         &accounts,
         &[
             Check::success(),

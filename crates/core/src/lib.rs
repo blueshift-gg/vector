@@ -23,9 +23,9 @@
 //! - An adapter account's signature is checked by a verifier program, in a
 //!   `Verify` instruction ([`create_verify_instructions`]) right before the
 //!   advance. The `vector-adapter` crate has each verifier's `Scheme`.
-//! - [`schemes`] — one module per scheme (`ed25519`, `eip191`, `mldsa44`,
-//!   `secp256k1`, `winternitz`, `xmss`): its `Scheme` const, an
-//!   `initialize` builder, and a signer where one exists.
+//! - [`schemes`] — one module per scheme the program verifies (`ed25519`,
+//!   `mldsa44`): its `Scheme` const, an `initialize` builder, and a signer
+//!   where one exists.
 //!
 //! Everything is re-exported flat at the crate root, so either style works:
 //!
@@ -45,5 +45,5 @@ pub mod verify;
 pub use digest::*;
 pub use instructions::*;
 pub use scheme::*;
-pub use schemes::{ed25519::*, eip191::*, mldsa44::*, secp256k1::*, winternitz::*, xmss::*};
+pub use schemes::{ed25519::*, mldsa44::*};
 pub use verify::*;

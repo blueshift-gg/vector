@@ -1,28 +1,37 @@
-/** Plain secp256k1 ECDSA. The identity is the 33-byte compressed public key. */
+/**
+ * Plain secp256k1 ECDSA, through its verifier program. The key is the
+ * 33-byte compressed public key, and the identity {@link secp256k1Identity}
+ * of it.
+ */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
-import { Scheme } from "../scheme.js";
+import { Lengths, Scheme, adapterIdentity, adapterScheme } from "../scheme.js";
 import {
+  adapterSignature,
   createInitializeInstruction,
   createAdvanceInstruction,
 } from "../instructions.js";
 import { sha256 } from "../bytes.js";
 import { advanceVectorDigest, signedMessage } from "../digest.js";
 
-/** Plain secp256k1 ECDSA — identity is the 33-byte compressed pubkey. */
-// Checked against the program by `fixtures/program.json`.
-export const SECP256K1: Scheme = {
-  id: 3,
-  signatureLen: 64,
-  identityLen: 33,
-  storedIdentityLen: 33,
-  nextKeyLen: 0,
-};
+/** The plain secp256k1 ECDSA verifier program. */
+export const SECP256K1_VERIFIER = new PublicKey("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
 
-/** Plain-secp256k1 identity: the 33-byte compressed pubkey. */
-export function secp256k1Identity(privateKey: Uint8Array): Uint8Array {
+const LENGTHS: Lengths = { nextKey: 0, signature: 64 };
+
+/** Plain secp256k1 ECDSA. The identity is {@link secp256k1Identity} of the compressed pubkey. */
+// Checked against the programs by `fixtures/program.json`.
+export const SECP256K1: Scheme = adapterScheme(33, LENGTHS);
+
+/** The 33-byte compressed public key of a private key. */
+export function secp256k1CompressedPubkey(privateKey: Uint8Array): Uint8Array {
   return secp256k1.getPublicKey(privateKey, true);
+}
+
+/** The identity of the account of a compressed secp256k1 public key. */
+export function secp256k1Identity(compressedPubkey: Uint8Array): Uint8Array {
+  return adapterIdentity(SECP256K1_VERIFIER, LENGTHS, compressedPubkey);
 }
 
 /**
@@ -33,21 +42,25 @@ export function createInitializeSecp256k1(
   payer: PublicKey,
   compressedPubkey: Uint8Array
 ): TransactionInstruction {
-  return createInitializeInstruction(payer, SECP256K1, compressedPubkey);
+  return createInitializeInstruction(payer, SECP256K1, secp256k1Identity(compressedPubkey));
 }
 
 /**
  * Sign one signer's digest ({@link signerDigest}) with a plain secp256k1
- * key: the 64-byte `(r, s)` over the SHA-256 of `"vector:" || digest`. For an
- * advance with several signers.
+ * key: the 64-byte `(r, s)` over the SHA-256 of `"vector:" || digest`, after
+ * the digest. For an advance with several signers.
  */
 export function signDigestSecp256k1(privateKey: Uint8Array, digest: Uint8Array): Uint8Array {
-  return secp256k1.sign(sha256(signedMessage(digest)), privateKey).toBytes("compact");
+  return adapterSignature(
+    digest,
+    secp256k1.sign(sha256(signedMessage(digest)), privateKey).toBytes("compact")
+  );
 }
 
 /**
  * Sign an advance with a plain secp256k1 key, over the SHA-256 of `"vector:" ||
- * digest`. The signature is the 64-byte `(r, s)`.
+ * digest`. The account's `Verify`, from `createVerifyInstructions`, goes
+ * between `preInstructions` and it.
  */
 export function signAdvanceInstructionSecp256k1(
   privateKey: Uint8Array,
@@ -57,7 +70,7 @@ export function signAdvanceInstructionSecp256k1(
   feePayer?: PublicKey,
   validUntil?: bigint | number
 ): TransactionInstruction {
-  const identity = secp256k1Identity(privateKey);
+  const identity = secp256k1Identity(secp256k1CompressedPubkey(privateKey));
   const digest = advanceVectorDigest(
     SECP256K1,
     nonce,
@@ -78,8 +91,8 @@ export function signAdvanceInstructionSecp256k1(
 
 /**
  * Sign an advance with nothing around it. Landing it only moves the nonce,
- * which cancels everything signed against the old one. It must be the only
- * instruction of its transaction.
+ * which cancels everything signed against the old one. Its transaction is
+ * its `Verify` and it, and nothing else.
  */
 export function signRevocationInstructionSecp256k1(
   privateKey: Uint8Array,

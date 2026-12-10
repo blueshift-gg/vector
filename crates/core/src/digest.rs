@@ -159,10 +159,10 @@ pub fn advance_vector_digest(
     )
 }
 
-/// [`advance_vector_digest`] for Winternitz and XMSS, whose key rotates.
-/// `next_key` is the key that signs next: a Winternitz key must change every
-/// time, an XMSS key may stay until its tree runs out. `identity` stays the
-/// first key.
+/// [`advance_vector_digest`] for an adapter account whose key changes
+/// (Winternitz, XMSS). `next_key` is what its verifier has it hold next: the
+/// next Winternitz key, or the XMSS key and the lowest leaf that may sign
+/// next. `identity` stays the one the account was created with.
 pub fn rotating_advance_vector_digest(
     scheme: &Scheme,
     nonce: &[u8; 32],

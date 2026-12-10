@@ -29,22 +29,16 @@ export enum VectorError {
   NotTopLevel = 0,
   /** `passthrough`: no earlier `advance`, or the first one does not list a signer. */
   NotAdvanced = 1,
-  /** Winternitz: the next key is the key that just signed. */
-  KeyReused = 2,
-  /** XMSS: the signature's leaf has signed before. */
-  LeafUsed = 3,
-  /** XMSS: the tree's last leaf signed, and the key was not replaced. */
-  TreeExhausted = 4,
   /** `advance`, `close`: the nonce account belongs to another vector. */
-  ForeignNonce = 5,
-  /** `initializeNonce`: the vector is Winternitz or XMSS, which signs over its own nonce only. */
-  KeyRotates = 6,
+  ForeignNonce = 2,
+  /** `initializeNonce`: the vector's key changes as it signs (Winternitz, XMSS), so it signs over its own nonce only. */
+  KeyRotates = 3,
   /** `advance`, `close`: the nonce account was created in this slot. */
-  FreshNonce = 7,
+  FreshNonce = 4,
   /** `close`: the vector account was created in this slot. */
-  FreshVector = 8,
+  FreshVector = 5,
   /** `advance`: the transaction's `validUntil` slot has passed. */
-  Expired = 9,
+  Expired = 6,
 }
 
 /**

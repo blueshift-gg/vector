@@ -65,7 +65,6 @@ unsafe impl SigningScheme for Ed25519 {
     const ID: u8 = 1;
     type Key = Address;
     type Signature = [u8; 64];
-    type NextKey = [u8; 0];
 
     fn initialize(key: &Address, identity: &mut [u8]) -> Result<(), ProgramError> {
         // A point, in its one canonical encoding, of large order.
@@ -82,7 +81,6 @@ unsafe impl SigningScheme for Ed25519 {
         &mut self,
         signed: &[u8; SIGNED_LEN],
         signature: &[u8; 64],
-        _next_key: &[u8; 0],
     ) -> Result<(), ProgramError> {
         verify::<FastSha512>(&self.public_key, signature, &[signed])
             .map_err(|_| ProgramError::MissingRequiredSignature)

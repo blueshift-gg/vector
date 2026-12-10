@@ -13,15 +13,13 @@
 //! `"vector:" || digest`.
 #![no_std]
 
-use pinocchio::{
-    error::ProgramError, sysvars::instructions::Instructions, AccountView, Address, ProgramResult,
-};
+use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 use solana_address::declare_id;
 use solana_falcon512::{
     Falcon512PreparedPubkey, Falcon512Pubkey, Falcon512Signature, FALCON_512_PREPARED_PUBKEY_LEN,
     FALCON_512_PUBKEY_LEN, FALCON_512_SIGNATURE_LEN,
 };
-use vector_verifier::{signed, Entry, Lengths, Pointer};
+use vector_verifier::{signed, Entry, Lengths};
 
 #[cfg(not(feature = "no-entrypoint"))]
 pinocchio::program_entrypoint!(process_instruction);
@@ -52,45 +50,13 @@ pub const LENGTHS: Lengths = Lengths {
     signature: FALCON_512_SIGNATURE_LEN,
 };
 
-/// # Verify
-///
-/// Accounts:
-///
-/// 1. vector
-/// 2. instructions_sysvar
-///
-/// Parameters: a [`Pointer`] to the account's lengths and identity, and to
-/// its entry in an instruction of this transaction.
-///
-/// It slices the entry by the lengths the account stores, so an account that
-/// stores any but [`LENGTHS`] never verifies.
+/// `Verify`, the program's one instruction: see [`vector_verifier::verify`].
 pub fn process_instruction(
     _program_id: &Address,
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    let [vector, instructions_sysvar, ..] = accounts else {
-        return Err(ProgramError::NotEnoughAccountKeys);
-    };
-    let pointer =
-        Pointer::from_bytes(instruction_data).ok_or(ProgramError::InvalidInstructionData)?;
-
-    let account = vector.try_borrow()?;
-    let (lengths, identity) = account
-        .get(pointer.state.into()..)
-        .and_then(Lengths::split)
-        .ok_or(ProgramError::InvalidAccountData)?;
-
-    // `Instructions` checks the sysvar's address.
-    let instructions = Instructions::try_from(&*instructions_sysvar)?;
-    let advance = instructions.load_instruction_at(pointer.instruction.into())?;
-    let entry = advance
-        .get_instruction_data()
-        .get(pointer.entry.into()..)
-        .and_then(|mut data| Entry::take(&mut data, lengths))
-        .ok_or(ProgramError::InvalidInstructionData)?;
-
-    verify(identity, &entry)
+    vector_verifier::verify(accounts, instruction_data, verify)
 }
 
 /// Check that the key `identity` signed `entry`'s digest. The key never

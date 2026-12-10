@@ -23,8 +23,8 @@ pub enum VerifyError {
     /// The signer lists a nonce account but is given a vector's own nonce, or
     /// the other way around.
     NonceMismatch,
-    /// The program refused the signature for its scheme's own reason, as
-    /// this `VectorError` code (a Winternitz key reused, an XMSS leaf used).
+    /// The account's verifier refused the signature with this code of its
+    /// own (a Winternitz key reused, an XMSS leaf used).
     Rejected(u32),
 }
 
@@ -43,7 +43,9 @@ impl core::fmt::Display for VerifyError {
             VerifyError::NonceMismatch => f.write_str(
                 "the signer lists a nonce account but is given none, or the other way around",
             ),
-            VerifyError::Rejected(code) => write!(f, "the program refuses it: custom error {code}"),
+            VerifyError::Rejected(code) => {
+                write!(f, "its verifier refuses it: custom error {code}")
+            }
         }
     }
 }
@@ -84,8 +86,9 @@ pub struct AdvanceEntry<'a> {
     pub nonce: SignerNonce,
     /// Its signature, as it is in the advance's data.
     pub signature: &'a [u8],
-    /// Winternitz and XMSS: the key the account holds now, if it has rotated
-    /// since it was created. `None` is the identity.
+    /// An adapter account whose key changes (Winternitz, XMSS): what it
+    /// holds now after its header, if it has advanced since it was created.
+    /// `None` is the identity.
     pub current_key: Option<&'a [u8]>,
 }
 
@@ -114,7 +117,8 @@ impl<'a> AdvanceEntry<'a> {
 ///
 /// Not checked, because it takes the chain: that a nonce account is past its
 /// creation slot, that it belongs to the vector, that a vector holds the
-/// nonce given, and an XMSS leaf not used before.
+/// nonce given, and that an account whose key has changed holds the
+/// `current_key` given.
 ///
 /// `fee_payer` is as in [`advance_vector_digest`](crate::advance_vector_digest).
 pub fn verify_advance(

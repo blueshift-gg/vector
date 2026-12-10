@@ -6,7 +6,6 @@
 import { describe, expect, test } from "vitest";
 import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { secp256k1 } from "@noble/curves/secp256k1";
 
 import {
   AdvanceSigner,
@@ -16,12 +15,15 @@ import {
   advanceMessage,
   advanceVectorDigest,
   createV1Transaction,
+  createVerifyInstructions,
   createMultiAdvanceInstruction,
   createMultiPassthroughInstruction,
   createWithdrawSubinstruction,
   ed25519Identity,
   findVectorPda,
+  secp256k1CompressedPubkey,
   secp256k1Identity,
+  signDigestSecp256k1,
   signAdvanceInstructionEd25519,
   signedMessage,
   signedNonce,
@@ -31,12 +33,11 @@ import {
   type NonceAccountState,
   type VectorState,
 } from "../src/index.js";
-import { sha256 } from "../src/bytes.js";
 
 const ED_KEY = new Uint8Array(32).fill(0x42);
 const SECP_KEY = new Uint8Array(32).fill(0x43);
 const ED_IDENTITY = ed25519Identity(ED_KEY);
-const SECP_IDENTITY = secp256k1Identity(SECP_KEY);
+const SECP_IDENTITY = secp256k1Identity(secp256k1CompressedPubkey(SECP_KEY));
 const [ED_VECTOR] = findVectorPda(ED25519, ED_IDENTITY);
 const [SECP_VECTOR] = findVectorPda(SECP256K1, SECP_IDENTITY);
 const RECEIVER = new PublicKey(new Uint8Array(32).fill(9));
@@ -57,8 +58,7 @@ const nonceAccounts: NonceAccountState[] = [
 /** What each scheme's key signs for a digest, as the program verifies it. */
 const signers = {
   ed25519: (digest: Uint8Array) => ed25519.sign(signedMessage(digest), ED_KEY),
-  secp256k1: (digest: Uint8Array) =>
-    secp256k1.sign(sha256(signedMessage(digest)), SECP_KEY).toBytes("compact"),
+  secp256k1: (digest: Uint8Array) => signDigestSecp256k1(SECP_KEY, digest),
 };
 
 /** A passthrough acting as both vectors, then a withdraw each. */
@@ -78,8 +78,9 @@ function post() {
 }
 
 /**
- * An advance of an Ed25519 and a secp256k1 signer, signed. `edNonce` is what
- * the Ed25519 signer signs over, the nonce account's if it lists one.
+ * An advance of an Ed25519 and a secp256k1 signer, signed, behind the
+ * `Verify` of the latter. `edNonce` is what the Ed25519 signer signs over,
+ * the nonce account's if it lists one.
  */
 function twoSigners(options: { nonceAccount?: PublicKey; validUntil?: bigint; edNonce?: Uint8Array } = {}) {
   const listed: AdvanceSigner[] = [
@@ -103,7 +104,8 @@ function twoSigners(options: { nonceAccount?: PublicKey; validUntil?: bigint; ed
     ],
     options.validUntil
   );
-  return { transaction: [advance, ...instructions], edDigest, secpDigest, instructions };
+  const transaction = [...createVerifyInstructions(listed, 0), advance, ...instructions];
+  return { transaction, edDigest, secpDigest, instructions };
 }
 
 describe("an advance of several signers", () => {
@@ -111,7 +113,7 @@ describe("an advance of several signers", () => {
     const { transaction, edDigest, secpDigest } = twoSigners();
     const result = verifyAdvanceTransaction({ transaction, vectors });
     expect(result.ok).toBe(true);
-    expect(result.advanceIndex).toBe(0);
+    expect(result.advanceIndex).toBe(1);
     expect(result.signers.map((s) => s.vector.toBase58())).toEqual([
       ED_VECTOR.toBase58(),
       SECP_VECTOR.toBase58(),
@@ -125,9 +127,9 @@ describe("an advance of several signers", () => {
   test("a change to the transaction fails every signer", () => {
     const { transaction } = twoSigners();
     // The last byte of the passthrough's data is in the withdraw's amount.
-    const changed = transaction[1].data.slice();
+    const changed = transaction[2].data.slice();
     changed[changed.length - 1] ^= 1;
-    transaction[1].data = changed;
+    transaction[2].data = changed;
     const result = verifyAdvanceTransaction({ transaction, vectors });
     expect(result.ok).toBe(false);
     expect(result.signers.map((s) => s.ok)).toEqual([false, false]);
@@ -163,7 +165,7 @@ describe("an advance of several signers", () => {
   test("a transaction with no advance, or data left over, is malformed", () => {
     expect(() => verifyAdvanceTransaction({ transaction: post(), vectors })).toThrow(/no advance/);
     const { transaction } = twoSigners();
-    transaction[0].data = Uint8Array.of(...transaction[0].data, 0);
+    transaction[1].data = Uint8Array.of(...transaction[1].data, 0);
     expect(() => verifyAdvanceTransaction({ transaction, vectors })).toThrow(/after its last/);
     expect(() =>
       verifyAdvanceTransaction({ transaction: twoSigners().transaction, vectors: vectors.slice(0, 1) })
@@ -243,9 +245,9 @@ describe("validUntil", () => {
 
     // The data's `validUntil` is in the message every signer signed: raising
     // it voids both signatures, not one.
-    const raised = transaction[0].data.slice();
+    const raised = transaction[1].data.slice();
     raised[1] = 0xff;
-    transaction[0].data = raised;
+    transaction[1].data = raised;
     expect(verifyAdvanceTransaction({ transaction, vectors }).signers.map((s) => s.ok)).toEqual([
       false,
       false,

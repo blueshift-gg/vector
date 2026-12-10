@@ -12,6 +12,8 @@ import {
 import {
   SECP256K1,
   secp256k1Identity,
+  secp256k1CompressedPubkey,
+  createVerifyInstructions,
   findVectorPda,
   fetchVectorAccount,
   createInitializeSecp256k1,
@@ -31,7 +33,10 @@ import {
 
 const SECP_KEY = new Uint8Array(32);
 SECP_KEY[31] = 0x01;
-const SECP256K1_IDENTITY = secp256k1Identity(SECP_KEY);
+const SECP256K1_KEY_BYTES = secp256k1CompressedPubkey(SECP_KEY);
+const SECP256K1_IDENTITY = secp256k1Identity(SECP256K1_KEY_BYTES);
+// The account's `Verify`, which goes right before each advance.
+const VERIFY = createVerifyInstructions([{ scheme: SECP256K1, identity: SECP256K1_IDENTITY }], 0);
 
 describe("vector-secp256k1", () => {
   let connection: Connection;
@@ -55,7 +60,7 @@ describe("vector-secp256k1", () => {
   });
 
   test("initialize secp256k1 vector account", async () => {
-    const ix = createInitializeSecp256k1(feePayer.publicKey, SECP256K1_IDENTITY);
+    const ix = createInitializeSecp256k1(feePayer.publicKey, SECP256K1_KEY_BYTES);
     const tx = [ix];
     await sendTx(connection, tx, [feePayer]);
 
@@ -78,7 +83,7 @@ describe("vector-secp256k1", () => {
       feePayer.publicKey
     );
 
-    const tx = [advanceIx];
+    const tx = [...VERIFY, advanceIx];
     await sendTx(connection, tx, [feePayer]);
 
     currentNonce = advanceVectorDigest(
@@ -153,7 +158,7 @@ describe("vector-secp256k1", () => {
       [passthroughIx],
       feePayer.publicKey
     );
-    const tx = [advanceIx, passthroughIx];
+    const tx = [...VERIFY, advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
     currentNonce = advanceVectorDigest(
@@ -190,7 +195,7 @@ describe("vector-secp256k1", () => {
       [passthroughIx],
       feePayer.publicKey
     );
-    const tx = [advanceIx, passthroughIx];
+    const tx = [...VERIFY, advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
     const info = await connection.getAccountInfo(vectorPda);

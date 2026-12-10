@@ -7,41 +7,59 @@ use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_winternitz::hazmat::{self, OneTime, SigningKey};
 use solana_xmss as xmss;
+use vector_adapter::{winternitz_identity, xmss_identity, xmss_next_key, WINTERNITZ, XMSS};
 use vector_core::{
-    advance_message, create_close_subinstruction, create_multi_advance_instruction,
-    create_passthrough_instruction, create_rotating_advance_instruction,
+    adapter_signature, advance_message, create_close_subinstruction,
+    create_multi_advance_instruction, create_passthrough_instruction, create_verify_instructions,
     create_withdraw_subinstruction, find_vector_pda, rotating_advance_vector_digest, signer_digest,
-    AdvanceSigner, Scheme, VectorError, NEVER_EXPIRES, WINTERNITZ, XMSS,
+    AdvanceSigner, Scheme, VectorError, NEVER_EXPIRES,
 };
+use vector_winternitz::WinternitzError;
+use vector_xmss::XmssError;
 
 use crate::common::{
-    build_vector_account, expected_advanced_data, mollusk, process_transaction, xmss_stored, NONCE,
+    build_vector_account, expected_advanced_data, mollusk, process_transaction,
+    rotating_advance_ixs, NONCE,
 };
+
+/// The identity of the account whose first key is `key`: what it stores.
+/// After its verifier and lengths ([`STATE`] bytes) is what an advance
+/// replaces: the key, and for XMSS its lowest leaf that may sign next.
+type Identity = fn(key: &[u8]) -> Vec<u8>;
+const STATE: usize = 36;
+
+fn winternitz(key: &[u8]) -> Vec<u8> {
+    winternitz_identity(key.try_into().unwrap())
+}
+
+fn xmss(key: &[u8]) -> Vec<u8> {
+    xmss_identity(key.try_into().unwrap())
+}
 
 #[test]
 fn winternitz_rotates_without_moving_the_account() {
-    round_trip::<hazmat::SecretKey>(&WINTERNITZ, |signature| signature.as_bytes().to_vec());
+    round_trip::<hazmat::SecretKey>(&WINTERNITZ, winternitz, |signature| {
+        signature.as_bytes().to_vec()
+    });
 }
 
 #[test]
 fn xmss_rotates_without_moving_the_account() {
-    round_trip::<xmss::hazmat::SecretKey>(&XMSS, |signature| signature.as_bytes().to_vec());
+    round_trip::<xmss::hazmat::SecretKey>(&XMSS, xmss, |signature| signature.as_bytes().to_vec());
 }
 
-fn round_trip<K: OneTime>(scheme: &Scheme, wire: fn(K::Signature) -> Vec<u8>) {
+fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signature) -> Vec<u8>) {
     let directory = tempfile::tempdir().unwrap();
     let mut first = SigningKey::<K>::create(directory.path().join("first.key")).unwrap();
     let mut second = SigningKey::<K>::create(directory.path().join("second.key")).unwrap();
     let third = SigningKey::<K>::create(directory.path().join("third.key")).unwrap();
+    // What the account holds once `key` is its key: a new XMSS key starts
+    // at leaf 0.
+    let store = identity;
     // The first key names the account for good.
-    let identity = first.verifying_key().as_ref().to_vec();
+    let identity = store(first.verifying_key().as_ref());
     let (vector, _) = find_vector_pda(scheme, &identity);
-    // XMSS also stores its leaf counter, which a new key starts again.
-    let store = |key: &[u8]| match scheme.id == XMSS.id {
-        true => xmss_stored(key, 0),
-        false => key.to_vec(),
-    };
-    let stored = store(&identity);
+    let stored = identity.clone();
     let mollusk = mollusk();
     let rent = mollusk.sysvars.rent.minimum_balance(scheme.account_len);
     let receiver = Address::new_unique();
@@ -56,7 +74,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, wire: fn(K::Signature) -> Vec<u8>) {
     let passthrough = create_passthrough_instruction(scheme, &identity, &[withdraw]);
     // The key changes in the `Advance`; the CPI still signs as the same
     // account.
-    let next_key = second.verifying_key().as_ref().to_vec();
+    let next_key = store(second.verifying_key().as_ref())[STATE..].to_vec();
     let digest = rotating_advance_vector_digest(
         scheme,
         &NONCE,
@@ -67,7 +85,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, wire: fn(K::Signature) -> Vec<u8>) {
         None,
     );
     let signature = wire(first.sign(&crate::common::signed_hash(&digest)).unwrap());
-    let advance = create_rotating_advance_instruction(scheme, &identity, &next_key, &signature);
+    let [verify, advance] = rotating_advance_ixs(scheme, &identity, &next_key, &digest, &signature);
 
     // Without an `Advance`, nothing rotates and nothing moves.
     let result = process_transaction(&mollusk, &[&passthrough], &accounts, &[]);
@@ -76,21 +94,23 @@ fn round_trip<K: OneTime>(scheme: &Scheme, wire: fn(K::Signature) -> Vec<u8>) {
         TransactionProgramResult::Failure(0, VectorError::NotAdvanced.into())
     );
     assert_eq!(result.resulting_accounts, accounts);
-    // The signature covers the next key: another one does not verify.
-    let changed = create_rotating_advance_instruction(
+    // The signature covers the next key: with another one, the digest the
+    // key signed is not the advance's.
+    let [_, changed] = rotating_advance_ixs(
         scheme,
         &identity,
-        third.verifying_key().as_ref(),
+        &store(third.verifying_key().as_ref())[STATE..],
+        &digest,
         &signature,
     );
-    let result = process_transaction(&mollusk, &[&changed, &passthrough], &accounts, &[]);
+    let result = process_transaction(&mollusk, &[&verify, &changed, &passthrough], &accounts, &[]);
     assert_eq!(
         result.program_result,
-        TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
+        TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature)
     );
     assert_eq!(result.resulting_accounts, accounts);
 
-    let transaction = [advance, passthrough];
+    let transaction = [verify, advance, passthrough];
     let result = process_transaction(
         &mollusk,
         &transaction.iter().collect::<Vec<_>>(),
@@ -133,7 +153,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, wire: fn(K::Signature) -> Vec<u8>) {
     // More than the account holds.
     let withdraw = create_withdraw_subinstruction(scheme, &identity, &receiver, rent + 3_000_000);
     let passthrough = create_passthrough_instruction(scheme, &identity, &[withdraw]);
-    let next_key = third.verifying_key().as_ref().to_vec();
+    let next_key = store(third.verifying_key().as_ref())[STATE..].to_vec();
     let next_digest = rotating_advance_vector_digest(
         scheme,
         &digest,
@@ -148,10 +168,9 @@ fn round_trip<K: OneTime>(scheme: &Scheme, wire: fn(K::Signature) -> Vec<u8>) {
             .sign(&crate::common::signed_hash(&next_digest))
             .unwrap(),
     );
-    let next_transaction = [
-        create_rotating_advance_instruction(scheme, &identity, &next_key, &next_signature),
-        passthrough,
-    ];
+    let [verify, advance] =
+        rotating_advance_ixs(scheme, &identity, &next_key, &next_digest, &next_signature);
+    let next_transaction = [verify, advance, passthrough];
     let failed = process_transaction(
         &mollusk,
         &next_transaction.iter().collect::<Vec<_>>(),
@@ -160,7 +179,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, wire: fn(K::Signature) -> Vec<u8>) {
     );
     assert_eq!(
         failed.program_result,
-        TransactionProgramResult::Failure(1, ProgramError::InsufficientFunds)
+        TransactionProgramResult::Failure(2, ProgramError::InsufficientFunds)
     );
     assert_eq!(failed.resulting_accounts, rotated);
 
@@ -200,8 +219,8 @@ fn round_trip<K: OneTime>(scheme: &Scheme, wire: fn(K::Signature) -> Vec<u8>) {
         .find(|(key, _)| *key == vector)
         .unwrap()
         .1
-        .data[76..76 + identity.len()]
-        .copy_from_slice(first.verifying_key().as_ref());
+        .data[76..]
+        .copy_from_slice(&identity);
     let rejected = process_transaction(
         &mollusk,
         &next_transaction.iter().collect::<Vec<_>>(),
@@ -234,7 +253,8 @@ fn winternitz_key_signs_once() {
     let mut state = 1;
     let key = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
     let next = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
-    let identity = key.verifying_key().to_bytes();
+    let current_key = key.verifying_key().to_bytes();
+    let identity = winternitz(&current_key);
     let next_key = next.verifying_key().to_bytes();
     let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
     let mollusk = mollusk();
@@ -256,21 +276,22 @@ fn winternitz_key_signs_once() {
         let signature = key
             .sign_at(0, &crate::common::signed_hash(&digest), fill(&mut state))
             .unwrap();
-        let advance = create_rotating_advance_instruction(
+        let [verify, advance] = rotating_advance_ixs(
             &WINTERNITZ,
             &identity,
             next_key,
+            &digest,
             signature.as_bytes(),
         );
-        let result = process_transaction(&mollusk, &[&advance], &accounts, &[]);
+        let result = process_transaction(&mollusk, &[&verify, &advance], &accounts, &[]);
         (result.program_result, result.resulting_accounts, digest)
     };
 
     // Keeping the key would let it sign again.
-    let (result, resulting, _) = send(&identity);
+    let (result, resulting, _) = send(&current_key);
     assert_eq!(
         result,
-        TransactionProgramResult::Failure(0, VectorError::KeyReused.into())
+        TransactionProgramResult::Failure(0, WinternitzError::KeyReused.into())
     );
     assert_eq!(resulting, accounts);
 
@@ -279,33 +300,47 @@ fn winternitz_key_signs_once() {
     assert_eq!(result, TransactionProgramResult::Success);
     assert_eq!(
         resulting[0].1.data,
-        expected_advanced_data(digest, &WINTERNITZ, &identity, &next_key)
+        expected_advanced_data(digest, &WINTERNITZ, &identity, &winternitz(&next_key))
     );
 
-    // Listed twice in one `Advance`, the account is advanced twice: the
-    // second signature must be by the key the first stored, so the key
-    // cannot sign two digests.
+    // Listed twice in one `Advance`, the account is refused: every `Verify`
+    // runs before the advance, so both entries would be checked against the
+    // one key, which would then have signed two digests.
     let signer = AdvanceSigner {
         next_key: &next_key,
         ..AdvanceSigner::new(&WINTERNITZ, &identity)
     };
     let message = advance_message(NEVER_EXPIRES, &[signer, signer], &[], &[], None);
-    let first = signer_digest(&message, &NONCE, &vector, &next_key);
-    let second = signer_digest(&message, &first, &vector, &next_key);
-    let first = key
-        .sign_at(0, &crate::common::signed_hash(&first), fill(&mut state))
-        .unwrap();
-    let second = key
-        .sign_at(0, &crate::common::signed_hash(&second), fill(&mut state))
-        .unwrap();
+    let first_digest = signer_digest(&message, &NONCE, &vector, &next_key);
+    let second_digest = signer_digest(&message, &first_digest, &vector, &next_key);
+    let mut sign = |digest| {
+        key.sign_at(0, &crate::common::signed_hash(digest), fill(&mut state))
+            .unwrap()
+    };
+    let (first, second) = (sign(&first_digest), sign(&second_digest));
     let twice = create_multi_advance_instruction(
         NEVER_EXPIRES,
-        &[(signer, first.as_bytes()), (signer, second.as_bytes())],
+        &[
+            (
+                signer,
+                &adapter_signature(&first_digest, first.as_bytes())[..],
+            ),
+            (
+                signer,
+                &adapter_signature(&second_digest, second.as_bytes())[..],
+            ),
+        ],
     );
-    let result = process_transaction(&mollusk, &[&twice], &accounts, &[]);
+    let verifies = create_verify_instructions(&[signer, signer], 0);
+    let result = process_transaction(
+        &mollusk,
+        &[&verifies[0], &verifies[1], &twice],
+        &accounts,
+        &[],
+    );
     assert_eq!(
         result.program_result,
-        TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
+        TransactionProgramResult::Failure(0, ProgramError::InvalidInstructionData)
     );
     assert_eq!(result.resulting_accounts, accounts);
 }
@@ -315,61 +350,69 @@ fn xmss_leaf_signs_once_and_the_last_leaf_must_rotate() {
     let mut state = 2;
     let key = xmss::hazmat::SecretKey::generate(fill(&mut state)).unwrap();
     let next = xmss::hazmat::SecretKey::generate(fill(&mut state)).unwrap();
-    let identity = key.verifying_key().to_bytes();
+    let key_bytes = key.verifying_key().to_bytes();
+    let next_bytes = next.verifying_key().to_bytes();
+    let identity = xmss(&key_bytes);
     let (vector, _) = find_vector_pda(&XMSS, &identity);
     let mollusk = mollusk();
     let rent = mollusk.sysvars.rent.minimum_balance(XMSS.account_len);
+    // What the account holds with `key` at `next_leaf`.
+    let holding =
+        |key, next_leaf| [&identity[..STATE], &xmss_next_key(key, next_leaf)[..]].concat();
     let account = |next_leaf| {
-        let stored = xmss_stored(&identity, next_leaf);
+        let stored = holding(&key_bytes, next_leaf);
         [(
             vector,
             build_vector_account(NONCE, &XMSS, &identity, rent, &stored),
         )]
     };
-    let mut send = |next_leaf, leaf, next_key: &[u8]| {
+    // The account at `next_leaf`; `leaf` signs, naming `next` as what it
+    // holds after.
+    let mut send = |next_leaf, leaf, next: [u8; XMSS.next_key_len]| {
         let digest =
-            rotating_advance_vector_digest(&XMSS, &NONCE, &identity, next_key, &[], &[], None);
+            rotating_advance_vector_digest(&XMSS, &NONCE, &identity, &next, &[], &[], None);
         let signature = key
             .sign_at(leaf, &crate::common::signed_hash(&digest), fill(&mut state))
             .unwrap();
-        let advance =
-            create_rotating_advance_instruction(&XMSS, &identity, next_key, signature.as_bytes());
-        let result = process_transaction(&mollusk, &[&advance], &account(next_leaf), &[]);
+        let [verify, advance] =
+            rotating_advance_ixs(&XMSS, &identity, &next, &digest, signature.as_bytes());
+        let result = process_transaction(&mollusk, &[&verify, &advance], &account(next_leaf), &[]);
         (
             result.program_result,
             result.resulting_accounts[0].1.data.clone(),
             digest,
         )
     };
-    let next_key = next.verifying_key().to_bytes();
+    let refused = |error: ProgramError| TransactionProgramResult::Failure(0, error);
 
     // A leaf below the counter has signed already, whatever the nonce says.
-    let (result, data, _) = send(5, 4, &identity);
-    assert_eq!(
-        result,
-        TransactionProgramResult::Failure(0, VectorError::LeafUsed.into())
-    );
+    let (result, data, _) = send(5, 4, xmss_next_key(&key_bytes, 5));
+    assert_eq!(result, refused(XmssError::LeafUsed.into()));
     assert_eq!(data, account(5)[0].1.data);
-    // Keeping the key moves the counter past the leaf.
-    let (result, data, digest) = send(5, 5, &identity);
+    // Keeping the key moves the counter past the leaf, and nowhere else.
+    for next_leaf in [5, 7] {
+        let (result, ..) = send(5, 5, xmss_next_key(&key_bytes, next_leaf));
+        assert_eq!(result, refused(ProgramError::InvalidInstructionData));
+    }
+    let (result, data, digest) = send(5, 5, xmss_next_key(&key_bytes, 6));
     assert_eq!(result, TransactionProgramResult::Success);
     assert_eq!(
         data,
-        expected_advanced_data(digest, &XMSS, &identity, &xmss_stored(&identity, 6))
+        expected_advanced_data(digest, &XMSS, &identity, &holding(&key_bytes, 6))
     );
 
     // After the last leaf the key cannot sign again: it must be replaced.
     let last = xmss::LEAVES - 1;
-    let (result, ..) = send(last, last, &identity);
-    assert_eq!(
-        result,
-        TransactionProgramResult::Failure(0, VectorError::TreeExhausted.into())
-    );
-    let (result, data, digest) = send(last, last, &next_key);
+    let (result, ..) = send(last, last, xmss_next_key(&key_bytes, last + 1));
+    assert_eq!(result, refused(XmssError::TreeExhausted.into()));
+    // Another key starts at its leaf 0.
+    let (result, ..) = send(last, last, xmss_next_key(&next_bytes, 1));
+    assert_eq!(result, refused(ProgramError::InvalidInstructionData));
+    let (result, data, digest) = send(last, last, xmss_next_key(&next_bytes, 0));
     assert_eq!(result, TransactionProgramResult::Success);
     assert_eq!(
         data,
-        expected_advanced_data(digest, &XMSS, &identity, &xmss_stored(&next_key, 0))
+        expected_advanced_data(digest, &XMSS, &identity, &holding(&next_bytes, 0))
     );
 }
 
@@ -384,8 +427,8 @@ fn a_rotated_key_verifies_against_the_key_the_account_holds_now() {
     let mut second =
         SigningKey::<hazmat::SecretKey>::create(directory.path().join("2.key")).unwrap();
     let third = SigningKey::<hazmat::SecretKey>::create(directory.path().join("3.key")).unwrap();
-    let identity = first.verifying_key().as_ref().to_vec();
-    let current = second.verifying_key().as_ref().to_vec();
+    let identity = winternitz(first.verifying_key().as_ref());
+    let current = winternitz(second.verifying_key().as_ref());
     let next_key = third.verifying_key().as_ref().to_vec();
     let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
 
@@ -396,11 +439,8 @@ fn a_rotated_key_verifies_against_the_key_the_account_holds_now() {
     };
     let message = advance_message(NEVER_EXPIRES, &[signer], &[], &[], None);
     let digest = signer_digest(&message, &NONCE, &vector, &next_key);
-    let signature = second
-        .sign(&crate::common::signed_hash(&digest))
-        .unwrap()
-        .as_bytes()
-        .to_vec();
+    let signature = second.sign(&crate::common::signed_hash(&digest)).unwrap();
+    let signature = adapter_signature(&digest, signature.as_bytes());
 
     let mut entry = AdvanceEntry::new(signer, SignerNonce::Vector(NONCE), &signature);
     assert_eq!(
@@ -416,36 +456,36 @@ fn a_rotated_key_verifies_against_the_key_the_account_holds_now() {
 
 #[test]
 fn winternitz_account_closes() {
-    closes::<hazmat::SecretKey>(&WINTERNITZ, |signature| signature.as_bytes().to_vec());
+    closes::<hazmat::SecretKey>(&WINTERNITZ, winternitz, |signature| {
+        signature.as_bytes().to_vec()
+    });
 }
 
 #[test]
 fn xmss_account_closes() {
-    closes::<xmss::hazmat::SecretKey>(&XMSS, |signature| signature.as_bytes().to_vec());
+    closes::<xmss::hazmat::SecretKey>(&XMSS, xmss, |signature| signature.as_bytes().to_vec());
 }
 
 /// `Close` and a `Withdraw` of every lamport empty the account like any
 /// other. Created again, it starts over at its first key (and, for XMSS,
 /// leaf 0) with a fresh nonce, so no advance signed before verifies: only a
 /// signer that kept its record of used keys and leaves may sign for it.
-fn closes<K: OneTime>(scheme: &Scheme, wire: fn(K::Signature) -> Vec<u8>) {
+fn closes<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signature) -> Vec<u8>) {
+    let store = identity;
     let directory = tempfile::tempdir().unwrap();
     let mollusk = mollusk();
     let lamports = mollusk.sysvars.rent.minimum_balance(scheme.account_len) + 5_000_000;
     let receiver = Address::new_unique();
     let next = SigningKey::<K>::create(directory.path().join("next.key")).unwrap();
-    let next_key = next.verifying_key().as_ref().to_vec();
+    let next_key = store(next.verifying_key().as_ref())[STATE..].to_vec();
 
     // Each attempt signs with a key of its own, over an account of its own,
     // so no one-time key signs twice.
     let attempt = |name: &str, action: fn(&Scheme, &[u8], &Address, u64) -> Instruction| {
         let mut key = SigningKey::<K>::create(directory.path().join(name)).unwrap();
-        let identity = key.verifying_key().as_ref().to_vec();
+        let identity = store(key.verifying_key().as_ref());
         let (vector, _) = find_vector_pda(scheme, &identity);
-        let stored = match scheme.id == XMSS.id {
-            true => xmss_stored(&identity, 0),
-            false => identity.clone(),
-        };
+        let stored = identity.clone();
         let account = build_vector_account(NONCE, scheme, &identity, lamports, &stored);
         let passthrough = create_passthrough_instruction(
             scheme,
@@ -462,10 +502,11 @@ fn closes<K: OneTime>(scheme: &Scheme, wire: fn(K::Signature) -> Vec<u8>) {
             None,
         );
         let signature = wire(key.sign(&crate::common::signed_hash(&digest)).unwrap());
-        let advance = create_rotating_advance_instruction(scheme, &identity, &next_key, &signature);
+        let [verify, advance] =
+            rotating_advance_ixs(scheme, &identity, &next_key, &digest, &signature);
         let result = process_transaction(
             &mollusk,
-            &[&advance, &passthrough],
+            &[&verify, &advance, &passthrough],
             &[
                 (vector, account),
                 (receiver, Account::new(1_000_000, 0, &Address::default())),

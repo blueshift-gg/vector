@@ -1,5 +1,6 @@
 //! Randomized hardening: one valid transaction, an Ed25519 signer over a
-//! nonce account and an XMSS signer, then a `Passthrough` withdrawal. Every
+//! nonce account and an XMSS signer behind its `Verify`, then a
+//! `Passthrough` withdrawal. Every
 //! change to its instruction data or accounts must fail and leave every
 //! account as it was. The signatures are made once; no key signs twice.
 
@@ -11,13 +12,15 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_xmss::hazmat::SecretKey;
+use vector_adapter::{xmss_identity, xmss_next_key, XMSS};
 use vector_core::{
-    advance_message, create_multi_advance_instruction, create_passthrough_instruction,
-    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, signed, signed_nonce,
-    signer_digest, AdvanceSigner, ED25519, NEVER_EXPIRES, PROGRAM_ID, XMSS,
+    adapter_signature, advance_message, create_multi_advance_instruction,
+    create_passthrough_instruction, create_verify_instructions, create_withdraw_subinstruction,
+    ed25519_pubkey, find_vector_pda, signed, signed_nonce, signer_digest, AdvanceSigner, ED25519,
+    NEVER_EXPIRES, PROGRAM_ID,
 };
 
-use crate::common::{build_vector_account, mollusk, process_transaction, xmss_stored, NONCE};
+use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
 
 const ITERATIONS: usize = 1_500;
 const FUNDS: u64 = 10_000_000_000;
@@ -55,7 +58,10 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
 
     let mut state = 7;
     let xmss = SecretKey::generate(crate::rotation::fill(&mut state)).unwrap();
-    let bob = xmss.verifying_key().to_bytes();
+    let bob_key = xmss.verifying_key().to_bytes();
+    let bob = xmss_identity(&bob_key);
+    // Bob keeps his key: leaf 0 signs, leaf 1 is next.
+    let bob_next = xmss_next_key(&bob_key, 1);
     let (bob_vector, _) = find_vector_pda(&XMSS, &bob);
 
     let receiver = Address::new_unique();
@@ -79,7 +85,7 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
         ),
         (
             bob_vector,
-            build_vector_account(NONCE, &XMSS, &bob, FUNDS, &xmss_stored(&bob, 0)),
+            build_vector_account(NONCE, &XMSS, &bob, FUNDS, &bob),
         ),
         (stranger, Account::new(1_000_000, 0, &Address::default())),
     ];
@@ -96,9 +102,8 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
             nonce_account: Some(nonce),
             ..AdvanceSigner::new(&ED25519, &alice)
         },
-        // Bob keeps his key.
         AdvanceSigner {
-            next_key: &bob,
+            next_key: &bob_next,
             ..AdvanceSigner::new(&XMSS, &bob)
         },
     ];
@@ -111,7 +116,7 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     );
     let alice_digest = signer_digest(&message, &signed_nonce(&FIRST, &NONCE), &alice_vector, &[]);
     let alice_signature = ed25519.sign(&signed(&alice_digest)).to_bytes();
-    let bob_digest = signer_digest(&message, &NONCE, &bob_vector, &bob);
+    let bob_digest = signer_digest(&message, &NONCE, &bob_vector, &bob_next);
     let bob_signature = xmss
         .sign_at(
             0,
@@ -123,10 +128,14 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
         NEVER_EXPIRES,
         &[
             (signers[0], &alice_signature[..]),
-            (signers[1], bob_signature.as_bytes()),
+            (
+                signers[1],
+                &adapter_signature(&bob_digest, bob_signature.as_bytes()),
+            ),
         ],
     );
-    let transaction = [advance, passthrough];
+    let verify = create_verify_instructions(&signers, 0).remove(0);
+    let transaction = [verify, advance, passthrough];
 
     let mollusk = at(1);
     let run = |transaction: &[Instruction]| {
@@ -158,7 +167,7 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     let mut tried = 0;
     while tried < ITERATIONS {
         let mut changed = transaction.clone();
-        let instruction = &mut changed[rng.below(2)];
+        let instruction = &mut changed[rng.below(3)];
         match rng.below(6) {
             // Flip one bit of the data.
             0 => {

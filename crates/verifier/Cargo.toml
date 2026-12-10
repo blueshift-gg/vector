@@ -5,5 +5,8 @@ edition.workspace = true
 license.workspace = true
 description = "The contract between the Vector program and a verifier program"
 
+[dependencies]
+pinocchio = { workspace = true }
+
 [lints]
 workspace = true

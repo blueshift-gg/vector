@@ -53,8 +53,9 @@ jobs:
       - name: build-sbf (v0, no frame overflow)
         run: |
           set -o pipefail
-          cargo build-sbf --arch v0 --manifest-path programs/vector/Cargo.toml 2>&1 | tee build.log
-          cargo build-sbf --arch v0 --manifest-path programs/falcon512/Cargo.toml 2>&1 | tee -a build.log
+          for program in vector falcon512 secp256k1 eip191 winternitz xmss; do
+            cargo build-sbf --arch v0 --manifest-path programs/$program/Cargo.toml 2>&1 | tee -a build.log
+          done
           ! grep -q 'overflows the maximum allowed frame space' build.log
       - run: cargo test --locked --workspace
       - uses: oven-sh/setup-bun@v2

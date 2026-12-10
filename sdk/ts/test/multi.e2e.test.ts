@@ -37,7 +37,9 @@ import {
   createMultiPassthroughInstruction,
   createWithdrawSubinstruction,
   ed25519Identity,
+  secp256k1CompressedPubkey,
   secp256k1Identity,
+  eip191EthAddress,
   eip191Identity,
   signDigestEd25519,
   signDigestSecp256k1,
@@ -54,8 +56,10 @@ const ALICE_KEY = new Uint8Array(32).fill(0x61);
 const BOB_KEY = new Uint8Array(32).fill(0x62);
 const CAROL_KEY = new Uint8Array(32).fill(0x63);
 const ALICE = ed25519Identity(ALICE_KEY);
-const BOB = secp256k1Identity(BOB_KEY);
-const CAROL = eip191Identity(CAROL_KEY);
+const BOB_PUBKEY = secp256k1CompressedPubkey(BOB_KEY);
+const BOB = secp256k1Identity(BOB_PUBKEY);
+const CAROL_ADDRESS = eip191EthAddress(CAROL_KEY);
+const CAROL = eip191Identity(CAROL_ADDRESS);
 const DAVE_KP = falcon512Keygen(new Uint8Array(48).fill(0x64));
 const DAVE = falcon512Identity(DAVE_KP.publicKey);
 
@@ -82,8 +86,8 @@ describe("vector-multi", () => {
       connection,
       [
         createInitializeEd25519(feePayer.publicKey, ALICE),
-        createInitializeSecp256k1(feePayer.publicKey, BOB),
-        createInitializeEip191(feePayer.publicKey, CAROL),
+        createInitializeSecp256k1(feePayer.publicKey, BOB_PUBKEY),
+        createInitializeEip191(feePayer.publicKey, CAROL_ADDRESS),
         ...[alicePda, bobPda].map((toPubkey) =>
           SystemProgram.transfer({ fromPubkey: feePayer.publicKey, toPubkey, lamports: 5_000_000 })
         )
@@ -157,7 +161,12 @@ describe("vector-multi", () => {
     const nonceAccounts = [
       { address: nonceAccount.publicKey, nonce: nonce.nonce, vector: alicePda },
     ];
-    const transaction: TransactionInstruction[] = [advance, passthrough];
+    // Bob's and Carol's `Verify`, where their verifiers check their signatures.
+    const transaction: TransactionInstruction[] = [
+      ...createVerifyInstructions(signers, 0),
+      advance,
+      passthrough,
+    ];
     const verified = verifyAdvanceTransaction({
       transaction,
       vectors,
@@ -217,7 +226,7 @@ describe("vector-multi", () => {
       { scheme: SECP256K1, identity: BOB },
       { scheme: FALCON512, identity: DAVE },
     ];
-    // Dave's `Verify`, where the Falcon-512 verifier checks his signature.
+    // Bob's and Dave's `Verify`, where their verifiers check their signatures.
     const verifies = createVerifyInstructions(signers, 0);
     const message = advanceMessage(signers, [], [], feePayer.publicKey);
     const digests = [

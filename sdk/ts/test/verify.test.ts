@@ -17,6 +17,7 @@ import {
   SECP256K1,
   advanceVectorDigest,
   ed25519Identity,
+  eip191EthAddress,
   eip191Identity,
   falcon512Identity,
   falcon512Keygen,
@@ -28,6 +29,8 @@ import {
   createWithdrawSubinstruction,
   findVectorPda,
   revocationDigest,
+  secp256k1CompressedPubkey,
+  signDigestEip191,
   secp256k1Identity,
   signAdvanceInstructionEd25519,
   signAdvanceInstructionEip191,
@@ -104,7 +107,7 @@ describe("sign → verify round trips", () => {
 
   test("secp256k1 (64-byte compact, raw digest) + high-S twin", () => {
     const key = new Uint8Array(32).fill(0x42);
-    const pubkey = secp256k1Identity(key);
+    const pubkey = secp256k1Identity(secp256k1CompressedPubkey(key));
     const { pre, post } = fixedIxLists();
 
     const advance = signAdvanceInstructionSecp256k1(key, NONCE, pre, post);
@@ -115,13 +118,20 @@ describe("sign → verify round trips", () => {
     // On-chain `solana-secp256k1-ecdsa` accepts both s normalizations, so
     // the offline check must accept the malleated twin too.
     expect(() =>
-      verifyAdvanceSignature({ scheme: SECP256K1, identity: pubkey }, NONCE, pre, post, malleateHighS(wire))
+      verifyAdvanceSignature(
+        { scheme: SECP256K1, identity: pubkey },
+        NONCE,
+        pre,
+        post,
+        // An adapter signature is `digest || signature`.
+        Uint8Array.of(...wire.subarray(0, 32), ...malleateHighS(wire.subarray(32)))
+      )
     ).not.toThrow();
   });
 
   test("eip191 (65-byte r||s||v, envelope, address recovery) + high-S twin", () => {
     const key = new Uint8Array(32).fill(0x43);
-    const ethAddress = eip191Identity(key);
+    const ethAddress = eip191Identity(eip191EthAddress(key));
     const { pre, post } = fixedIxLists();
 
     const advance = signAdvanceInstructionEip191(key, NONCE, pre, post);
@@ -131,9 +141,9 @@ describe("sign → verify round trips", () => {
 
     // High-S twin: the recovery id's parity bit flips with the negated s,
     // recovering the same key — what `sol_secp256k1_recover` does on-chain.
-    const malleated = new Uint8Array(65);
-    malleated.set(malleateHighS(wire.subarray(0, 64)));
-    malleated[64] = wire[64] ^ 1;
+    const malleated = wire.slice();
+    malleated.set(malleateHighS(wire.subarray(32, 96)), 32);
+    malleated[96] ^= 1;
     expect(() =>
       verifyAdvanceSignature({ scheme: EIP191, identity: ethAddress }, NONCE, pre, post, malleated)
     ).not.toThrow();
@@ -249,13 +259,13 @@ describe("tamper detection", () => {
 
 describe("eip191 recovery byte", () => {
   const key = new Uint8Array(32).fill(0x43);
-  const ethAddress = eip191Identity(key);
+  const ethAddress = eip191Identity(eip191EthAddress(key));
   const { pre, post } = fixedIxLists();
   const signature = sigOf(signAdvanceInstructionEip191(key, NONCE, pre, post));
 
   test("wallet 27/28 form is accepted, as on chain (v % 27)", () => {
     const legacy = new Uint8Array(signature);
-    legacy[64] = signature[64] + 27; // what Ethereum tooling emits
+    legacy[96] = signature[96] + 27; // what Ethereum tooling emits
     expect(() =>
       verifyAdvanceSignature({ scheme: EIP191, identity: ethAddress }, NONCE, pre, post, legacy)
     ).not.toThrow();
@@ -263,16 +273,18 @@ describe("eip191 recovery byte", () => {
 
   test("a recovery byte outside 0..=3 and 27..=30 is malformed", () => {
     const bad = new Uint8Array(signature);
-    bad[64] = 4;
+    bad[96] = 4;
     expect(() =>
       verifyAdvanceSignature({ scheme: EIP191, identity: ethAddress }, NONCE, pre, post, bad)
     ).toThrow(MalformedSignatureError);
   });
 
   test("signature from a different key reports an identity mismatch", () => {
-    const otherAddress = eip191Identity(new Uint8Array(32).fill(0x44));
+    // The right digest, signed by another key.
+    const digest = advanceVectorDigest(EIP191, NONCE, ethAddress, pre, post);
+    const other = signDigestEip191(new Uint8Array(32).fill(0x44), digest);
     expect(() =>
-      verifyAdvanceSignature({ scheme: EIP191, identity: otherAddress }, NONCE, pre, post, signature)
+      verifyAdvanceSignature({ scheme: EIP191, identity: ethAddress }, NONCE, pre, post, other)
     ).toThrow(IdentityMismatchError);
   });
 });

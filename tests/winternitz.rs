@@ -8,26 +8,31 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
 use solana_winternitz::{self as winternitz, hazmat};
+use vector_adapter::{create_initialize_winternitz, winternitz_identity, WINTERNITZ};
 use vector_core::{
-    create_close_subinstruction, create_initialize_winternitz, create_passthrough_instruction,
-    create_rotating_advance_instruction, create_withdraw_subinstruction, find_vector_pda,
-    rotating_advance_vector_digest, PROGRAM_ID, WINTERNITZ,
+    create_close_subinstruction, create_passthrough_instruction, create_withdraw_subinstruction,
+    find_vector_pda, rotating_advance_vector_digest, PROGRAM_ID,
 };
 
 use crate::common::{
-    build_vector_account, expected_advanced_data, mollusk, process_transaction, NONCE,
+    build_vector_account, expected_advanced_data, mollusk, process_transaction,
+    rotating_advance_ixs, NONCE,
 };
+
+/// Where the key starts in the account: after the header, the verifier and
+/// the lengths.
+const KEY: usize = 76 + 36;
 
 #[test]
 fn initialize_and_client_encoding() {
     let mollusk = mollusk();
     let public_key = core::array::from_fn(|i| i as u8);
-    let identity = public_key;
+    let identity = winternitz_identity(&public_key);
     let (vector, bump) = find_vector_pda(&WINTERNITZ, &identity);
     // Shared with sdk/ts/test/winternitz.test.ts.
     assert_eq!(
         vector.to_string(),
-        "Er2fQZXAf3ZoVHiDQAgJGReN5qUz2oh6t8qfU3GGSb9Y"
+        "aSMQy5u74ErD6i2ma3WXLsetjg9uUiuLaqtEwLscVFa"
     );
     assert_eq!(bump, 255);
     let receiver = Address::new_from_array([9; 32]);
@@ -44,8 +49,8 @@ fn initialize_and_client_encoding() {
             None
         ),
         [
-            201, 203, 181, 138, 16, 59, 180, 221, 210, 98, 110, 141, 148, 45, 26, 188, 75, 114, 36,
-            19, 246, 169, 180, 125, 184, 245, 98, 211, 60, 123, 81, 22
+            188, 119, 20, 2, 66, 31, 244, 244, 73, 109, 111, 71, 0, 3, 166, 104, 11, 169, 210, 138,
+            144, 127, 9, 88, 186, 201, 174, 181, 238, 7, 235, 129
         ],
     );
 
@@ -78,11 +83,11 @@ fn initialize_and_client_encoding() {
     assert_eq!(&stored[32..64], &vector_core::vector_seed(&identity));
     let (_, system_bump) = vector_core::find_system_pda(&vector);
     assert_eq!(stored[72..76], [WINTERNITZ.id, bump, system_bump, 0]);
-    assert_eq!(&stored[76..], &public_key);
+    assert_eq!(&stored[76..], &identity);
 
     // A key of another length has another address, and the scheme refuses it.
     for length in [40, 42] {
-        let key = vec![0; length];
+        let key = [&identity[..36], &vec![0; length][..]].concat();
         let (address, _) = Address::find_program_address(
             &[b"vector", &[WINTERNITZ.id], &vector_core::vector_seed(&key)],
             &PROGRAM_ID,
@@ -108,8 +113,8 @@ fn signature_binds_withdrawal_and_rejects_replay() {
     let directory = tempfile::tempdir().unwrap();
     let mut signer = winternitz::SigningKey::create(directory.path().join("signer.key")).unwrap();
     let public_key = signer.verifying_key().to_bytes();
-    let identity = public_key;
-    let stored = public_key.to_vec();
+    let identity = winternitz_identity(&public_key);
+    let stored = identity.clone();
     let mollusk = mollusk();
     let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
     let lamports = mollusk.sysvars.rent.minimum_balance(WINTERNITZ.account_len) + 5_000_000;
@@ -132,16 +137,21 @@ fn signature_binds_withdrawal_and_rejects_replay() {
         .sign(&crate::common::signed_hash(&digest))
         .unwrap()
         .to_bytes();
-    let advance =
-        create_rotating_advance_instruction(&WINTERNITZ, &identity, &next_key, &signature);
-    let expected = expected_advanced_data(digest, &WINTERNITZ, &identity, &next_key);
+    let [verify, advance] =
+        rotating_advance_ixs(&WINTERNITZ, &identity, &next_key, &digest, &signature);
+    let expected = expected_advanced_data(
+        digest,
+        &WINTERNITZ,
+        &identity,
+        &winternitz_identity(&next_key),
+    );
 
     let other_withdraw = create_withdraw_subinstruction(&WINTERNITZ, &identity, &other, 5_000_000);
     let changed_action = create_passthrough_instruction(&WINTERNITZ, &identity, &[other_withdraw]);
     let mut tampered = signature;
     tampered[winternitz::SIGNATURE_LEN - 1] ^= 1;
     let mut wrong_key = account.clone();
-    wrong_key.data[76] ^= 1;
+    wrong_key.data[KEY] ^= 1;
     let mut advanced = account.clone();
     advanced.data = expected.clone();
 
@@ -180,15 +190,15 @@ fn signature_binds_withdrawal_and_rejects_replay() {
     ] {
         // The builder refuses a short signature, so cut it from the data.
         let mut padded = bytes.to_vec();
-        padded.resize(WINTERNITZ.signature_len, 0);
-        let mut invalid =
-            create_rotating_advance_instruction(&WINTERNITZ, &identity, &next_key, &padded);
+        padded.resize(winternitz::SIGNATURE_LEN, 0);
+        let [_, mut invalid] =
+            rotating_advance_ixs(&WINTERNITZ, &identity, &next_key, &digest, &padded);
         invalid
             .data
-            .truncate(invalid.data.len() - (WINTERNITZ.signature_len - bytes.len()));
+            .truncate(invalid.data.len() - (winternitz::SIGNATURE_LEN - bytes.len()));
         process_transaction(
             &mollusk,
-            &[&invalid, &action],
+            &[&verify, &invalid, &action],
             &[
                 (vector, state.clone()),
                 (receiver, Account::new(1_000_000, 0, &Address::default())),
@@ -203,7 +213,7 @@ fn signature_binds_withdrawal_and_rejects_replay() {
 
     let result = process_transaction(
         &mollusk,
-        &[&advance, &passthrough],
+        &[&verify, &advance, &passthrough],
         &[
             (vector, account),
             (receiver, Account::new(1_000_000, 0, &Address::default())),
@@ -242,11 +252,21 @@ fn advance_with(
             crate::rotation::fill(state),
         )
         .unwrap();
-    let advance =
-        create_rotating_advance_instruction(&WINTERNITZ, identity, next_key, signature.as_bytes());
+    let [verify, advance] = rotating_advance_ixs(
+        &WINTERNITZ,
+        identity,
+        next_key,
+        &digest,
+        signature.as_bytes(),
+    );
     // The account is named by the first key, whichever key it holds now.
     let (vector, _) = find_vector_pda(&WINTERNITZ, identity);
-    let result = process_transaction(&mollusk(), &[&advance], &[(vector, account.clone())], &[]);
+    let result = process_transaction(
+        &mollusk(),
+        &[&verify, &advance],
+        &[(vector, account.clone())],
+        &[],
+    );
     let after = result.resulting_accounts[0].1.clone();
     (result.program_result, after, digest)
 }
@@ -265,19 +285,22 @@ fn rotating_back_to_an_old_key_is_accepted_and_the_signer_must_prevent_it() {
         .sysvars
         .rent
         .minimum_balance(WINTERNITZ.account_len);
-    let account = build_vector_account(NONCE, &WINTERNITZ, &a_key, rent, &a_key);
+    let identity = winternitz_identity(&a_key);
+    let account = build_vector_account(NONCE, &WINTERNITZ, &identity, rent, &identity);
 
-    let (result, account, nonce) = advance_with(&a, &mut state, &a_key, &account, &NONCE, &b_key);
+    let (result, account, nonce) =
+        advance_with(&a, &mut state, &identity, &account, &NONCE, &b_key);
     assert_eq!(result, TransactionProgramResult::Success);
-    assert_eq!(account.data[76..], b_key);
-    let (result, account, nonce) = advance_with(&b, &mut state, &a_key, &account, &nonce, &a_key);
+    assert_eq!(account.data[KEY..], b_key);
+    let (result, account, nonce) =
+        advance_with(&b, &mut state, &identity, &account, &nonce, &a_key);
     assert_eq!(result, TransactionProgramResult::Success);
-    assert_eq!(account.data[76..], a_key);
+    assert_eq!(account.data[KEY..], a_key);
     // A, which signed once already, is the current key again and signs a
     // second time, naming B.
-    let (result, account, _) = advance_with(&a, &mut state, &a_key, &account, &nonce, &b_key);
+    let (result, account, _) = advance_with(&a, &mut state, &identity, &account, &nonce, &b_key);
     assert_eq!(result, TransactionProgramResult::Success);
-    assert_eq!(account.data[76..], b_key);
+    assert_eq!(account.data[KEY..], b_key);
 }
 
 /// A `next_key` or signature of the wrong length is refused.
@@ -285,7 +308,7 @@ fn rotating_back_to_an_old_key_is_accepted_and_the_signer_must_prevent_it() {
 fn wrong_length_next_key_or_signature_is_refused() {
     let mut state = 6;
     let key = hazmat::SecretKey::generate(crate::rotation::fill(&mut state)).unwrap();
-    let identity = key.verifying_key().to_bytes();
+    let identity = winternitz_identity(&key.verifying_key().to_bytes());
     let next_key = [7; 41];
     let mollusk = mollusk();
     let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
@@ -300,13 +323,14 @@ fn wrong_length_next_key_or_signature_is_refused() {
             crate::rotation::fill(&mut state),
         )
         .unwrap();
-    let advance = create_rotating_advance_instruction(
+    let [verify, advance] = rotating_advance_ixs(
         &WINTERNITZ,
         &identity,
         &next_key,
+        &digest,
         signature.as_bytes(),
     );
-    // `[discriminator, valid_until, next_key, signature]`
+    // `[discriminator, valid_until, next_key, digest, signature]`
     let key_end = 9 + WINTERNITZ.next_key_len;
     // Too short a key or signature does not parse. Too long ones leave bytes
     // over, which are refused after the signature is checked; the extra bytes
@@ -324,15 +348,14 @@ fn wrong_length_next_key_or_signature_is_refused() {
             2 => drop(invalid.data.pop()),
             _ => invalid.data.push(0),
         }
-        mollusk.process_and_validate_instruction_chain(
-            &[(
-                &invalid,
-                &[
-                    Check::err(error),
-                    Check::account(&vector).data(&account.data).build(),
-                ],
-            )],
+        process_transaction(
+            &mollusk,
+            &[&verify, &invalid],
             &[(vector, account.clone())],
+            &[
+                Check::err(error),
+                Check::account(&vector).data(&account.data).build(),
+            ],
         );
     }
 }

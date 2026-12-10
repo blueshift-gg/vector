@@ -33,7 +33,6 @@ unsafe impl SigningScheme for MlDsa44 {
     const ID: u8 = 5;
     type Key = VerifyingKey<false>;
     type Signature = Signature;
-    type NextKey = [u8; 0];
 
     fn initialize(key: &VerifyingKey<false>, identity: &mut [u8]) -> Result<(), ProgramError> {
         write(identity, key.as_bytes())?;
@@ -48,7 +47,6 @@ unsafe impl SigningScheme for MlDsa44 {
         &mut self,
         signed: &[u8; SIGNED_LEN],
         signature: &Signature,
-        _next_key: &[u8; 0],
     ) -> Result<(), ProgramError> {
         PreparedKey::ref_from_bytes(&self.prepared)
             .map_err(|_| ProgramError::InvalidAccountData)?

@@ -1,31 +1,47 @@
-/** DKKW25 one-time Winternitz. Signing state belongs to the caller's persistent signer.
+/** DKKW25 one-time Winternitz, through its verifier program. Signing state belongs to the caller's persistent signer.
  *
  * A one-time key signs 32 bytes: `signedDigest(digest)`, the SHA-256 of
  * `"vector:" || digest`, where `digest` is `rotatingAdvanceVectorDigest`'s.
  */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
-import { Scheme } from "../scheme.js";
+import { Lengths, Scheme, adapterIdentity, adapterScheme } from "../scheme.js";
 import {
+  adapterSignature,
   createInitializeInstruction,
   createRotatingAdvanceInstruction,
 } from "../instructions.js";
 import { rotatingAdvanceVectorDigest, signedDigest } from "../digest.js";
 
-// Checked against the program by `fixtures/program.json`.
-export const WINTERNITZ: Scheme = {
-  id: 6,
-  signatureLen: 849,
-  identityLen: 41,
-  storedIdentityLen: 41,
-  nextKeyLen: 41,
-};
+/** The Winternitz verifier program. */
+export const WINTERNITZ_VERIFIER = new PublicKey("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
+
+const LENGTHS: Lengths = { nextKey: 41, signature: 849 };
+
+/**
+ * Winternitz. The identity is {@link winternitzIdentity} of the first key,
+ * for good. The account stores the key that signs next, and every advance
+ * carries the one after it as its next key.
+ */
+// Checked against the programs by `fixtures/program.json`.
+export const WINTERNITZ: Scheme = adapterScheme(41, LENGTHS);
+
+/** The verifier program's own errors, as `ProgramError::Custom(code)`. */
+export enum WinternitzError {
+  /** The next key is the key that just signed. */
+  KeyReused = 0,
+}
+
+/** The identity of the account whose first key is `publicKey`. */
+export function winternitzIdentity(publicKey: Uint8Array): Uint8Array {
+  return adapterIdentity(WINTERNITZ_VERIFIER, LENGTHS, publicKey);
+}
 
 /** Initialize a stable account with its first signing key. */
 export function createInitializeWinternitz(
   payer: PublicKey,
   publicKey: Uint8Array
 ): TransactionInstruction {
-  return createInitializeInstruction(payer, WINTERNITZ, publicKey);
+  return createInitializeInstruction(payer, WINTERNITZ, winternitzIdentity(publicKey));
 }
 
 /**
@@ -44,13 +60,15 @@ export interface WinternitzSigner {
  * digest with the same leaf.
  */
 export function signDigestWinternitz(signer: WinternitzSigner, digest: Uint8Array): Uint8Array {
-  return signer.sign(signedDigest(digest)).toBytes();
+  return adapterSignature(digest, signer.sign(signedDigest(digest)).toBytes());
 }
 
 /**
- * Sign an advance of the account named by `identity` (its first key) and
- * return it, ready to submit. `nextKey` is the key the account holds after
- * it; the digest covers it.
+ * Sign an advance of the account named by `identity`
+ * ({@link winternitzIdentity} of its first key) and return it. `nextKey` is
+ * the key the account holds after it, another than the one that signs; the
+ * digest covers it. The account's `Verify`, from `createVerifyInstructions`,
+ * goes between `preInstructions` and it.
  */
 export function signAdvanceInstructionWinternitz(
   signer: WinternitzSigner,

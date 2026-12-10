@@ -2,7 +2,7 @@
  * `fixtures/vectors.json`, written by reference signers in Rust and checked
  * there by `vectors_are_what_the_program_and_sdk_compute`: one advance
  * signed by every scheme, Ed25519 over a nonce account, with a passthrough,
- * an expiry and the `Verify` of its adapter signer (Falcon-512). The SDK must rebuild every byte of it and accept every
+ * an expiry and the `Verify` of each adapter signer. The SDK must rebuild every byte of it and accept every
  * signature the program accepts.
  */
 import { expect, test } from "vitest";

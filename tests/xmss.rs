@@ -6,28 +6,39 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
 use solana_xmss::{self as xmss, hazmat};
+use vector_adapter::{create_initialize_xmss, xmss_identity, xmss_next_key, XMSS};
 use vector_core::{
-    create_initialize_xmss, create_passthrough_instruction, create_rotating_advance_instruction,
-    create_withdraw_subinstruction, find_vector_pda, rotating_advance_vector_digest, VectorError,
-    PROGRAM_ID, XMSS,
+    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda,
+    rotating_advance_vector_digest, PROGRAM_ID,
 };
+use vector_xmss::XmssError;
 
 use crate::common::{
-    build_vector_account, expected_advanced_data, mollusk, process_transaction, xmss_stored, NONCE,
+    build_vector_account, expected_advanced_data, mollusk, process_transaction,
+    rotating_advance_ixs, NONCE,
 };
+
+/// Where the key starts in the account: after the header, the verifier and
+/// the lengths.
+const KEY: usize = 76 + 36;
+
+/// What the account of `identity` holds with `key` at `next_leaf`.
+fn xmss_stored(identity: &[u8], key: &[u8; 41], next_leaf: u32) -> Vec<u8> {
+    [&identity[..36], &xmss_next_key(key, next_leaf)[..]].concat()
+}
 
 #[test]
 fn initialize_checks_key_length_and_pda() {
     let mollusk = mollusk();
     let public_key = core::array::from_fn(|i| i as u8);
-    let identity = public_key;
+    let identity = xmss_identity(&public_key);
     let (system, system_account) = keyed_account_for_system_program();
     let payer = Address::new_unique();
     let (vector, bump) = find_vector_pda(&XMSS, &identity);
     // Shared with sdk/ts/test/xmss.test.ts.
     assert_eq!(
         vector.to_string(),
-        "4kd7ArVtukusWaCpQgEZsqabWcnQbB4KjjwYnHVExk7c"
+        "gq47cD7Q9fX5YMoZ6dpMGKbJ2aG5t9RSCcdD2Dk5YgJ"
     );
     assert_eq!(bump, 255);
     let receiver = Address::new_from_array([9; 32]);
@@ -38,14 +49,14 @@ fn initialize_checks_key_length_and_pda() {
             &XMSS,
             &NONCE,
             &identity,
-            &[7; 41],
+            &xmss_next_key(&[7; 41], 0),
             &[],
             &[passthrough],
             None
         ),
         [
-            29, 105, 205, 166, 164, 7, 39, 200, 172, 179, 152, 231, 49, 141, 198, 123, 174, 2, 190,
-            22, 183, 150, 212, 200, 3, 26, 203, 187, 226, 46, 153, 168
+            46, 29, 221, 254, 62, 143, 13, 15, 112, 215, 253, 131, 10, 253, 47, 110, 253, 107, 212,
+            218, 249, 14, 105, 205, 198, 121, 130, 37, 238, 142, 14, 225
         ],
     );
     let accounts = [
@@ -75,11 +86,11 @@ fn initialize_checks_key_length_and_pda() {
     assert_eq!(&stored[32..64], &vector_core::vector_seed(&identity));
     let (_, system_bump) = vector_core::find_system_pda(&vector);
     assert_eq!(stored[72..76], [XMSS.id, bump, system_bump, 0]);
-    assert_eq!(&stored[76..], &xmss_stored(&public_key, 0));
+    assert_eq!(&stored[76..], &identity);
 
     // A key of another length has another address, and the scheme refuses it.
-    for length in [40, 42] {
-        let key = vec![0; length];
+    for length in [44, 46] {
+        let key = [&identity[..36], &vec![0; length][..]].concat();
         let (address, _) = Address::find_program_address(
             &[b"vector", &[XMSS.id], &vector_core::vector_seed(&key)],
             &PROGRAM_ID,
@@ -115,8 +126,8 @@ fn advance_rejects_replay_wrong_key_and_malformed_signatures() {
     let directory = tempfile::tempdir().unwrap();
     let mut signer = xmss::SigningKey::create(directory.path().join("signer.key")).unwrap();
     let public_key = signer.verifying_key().to_bytes();
-    let identity = public_key;
-    let stored = xmss_stored(&public_key, 0);
+    let identity = xmss_identity(&public_key);
+    let stored = identity.clone();
     let mollusk = mollusk();
     let (vector, _) = find_vector_pda(&XMSS, &identity);
     let account = build_vector_account(
@@ -126,57 +137,59 @@ fn advance_rejects_replay_wrong_key_and_malformed_signatures() {
         mollusk.sysvars.rent.minimum_balance(XMSS.account_len),
         &stored,
     );
-    // The same key next keeps it.
-    let digest =
-        rotating_advance_vector_digest(&XMSS, &NONCE, &identity, &identity, &[], &[], None);
+    // The same key next keeps it: leaf 0 signs, so leaf 1 is the lowest
+    // that may sign next.
+    let next = xmss_next_key(&public_key, signer.next_leaf() + 1);
+    let digest = rotating_advance_vector_digest(&XMSS, &NONCE, &identity, &next, &[], &[], None);
     let signature = signer.sign(&crate::common::signed_hash(&digest)).unwrap();
-    let advance =
-        create_rotating_advance_instruction(&XMSS, &identity, &identity, signature.as_bytes());
-    // Leaf 0 signed, so leaf 1 is the lowest that may sign next.
-    let expected = expected_advanced_data(digest, &XMSS, &identity, &xmss_stored(&public_key, 1));
-    let result = mollusk.process_and_validate_instruction_chain(
-        &[(
-            &advance,
-            &[
-                Check::success(),
-                Check::account(&vector).data(&expected).build(),
-            ],
-        )],
+    let [verify, advance] =
+        rotating_advance_ixs(&XMSS, &identity, &next, &digest, signature.as_bytes());
+    let expected = expected_advanced_data(
+        digest,
+        &XMSS,
+        &identity,
+        &xmss_stored(&identity, &public_key, 1),
+    );
+    let result = process_transaction(
+        &mollusk,
+        &[&verify, &advance],
         &[(vector, account.clone())],
+        &[
+            Check::success(),
+            Check::account(&vector).data(&expected).build(),
+        ],
     );
     println!("xmss advance: {} CUs", result.compute_units_consumed);
 
     // Its leaf has signed, so the same signature cannot land again.
     let mut advanced = account.clone();
     advanced.data = expected.clone();
-    mollusk.process_and_validate_instruction_chain(
-        &[(
-            &advance,
-            &[
-                Check::err(VectorError::LeafUsed.into()),
-                Check::account(&vector).data(&expected).build(),
-            ],
-        )],
+    process_transaction(
+        &mollusk,
+        &[&verify, &advance],
         &[(vector, advanced)],
+        &[
+            Check::err(XmssError::LeafUsed.into()),
+            Check::account(&vector).data(&expected).build(),
+        ],
     );
 
     // The nonce, the key, and the leaf counter's high byte.
     for (offset, error) in [
         (0, ProgramError::MissingRequiredSignature),
-        (76, ProgramError::MissingRequiredSignature),
-        (account.data.len() - 1, VectorError::LeafUsed.into()),
+        (KEY, ProgramError::MissingRequiredSignature),
+        (account.data.len() - 1, XmssError::LeafUsed.into()),
     ] {
         let mut changed = account.clone();
         changed.data[offset] ^= 1;
-        mollusk.process_and_validate_instruction_chain(
-            &[(
-                &advance,
-                &[
-                    Check::err(error),
-                    Check::account(&vector).data(&changed.data).build(),
-                ],
-            )],
+        process_transaction(
+            &mollusk,
+            &[&verify, &advance],
             &[(vector, changed.clone())],
+            &[
+                Check::err(error),
+                Check::account(&vector).data(&changed.data).build(),
+            ],
         );
     }
 
@@ -197,20 +210,19 @@ fn advance_rejects_replay_wrong_key_and_malformed_signatures() {
     ] {
         // The builder refuses a short signature, so cut it from the data.
         let mut padded = bytes.to_vec();
-        padded.resize(XMSS.signature_len, 0);
-        let mut invalid = create_rotating_advance_instruction(&XMSS, &identity, &identity, &padded);
+        padded.resize(xmss::SIGNATURE_LEN, 0);
+        let [_, mut invalid] = rotating_advance_ixs(&XMSS, &identity, &next, &digest, &padded);
         invalid
             .data
-            .truncate(invalid.data.len() - (XMSS.signature_len - bytes.len()));
-        mollusk.process_and_validate_instruction_chain(
-            &[(
-                &invalid,
-                &[
-                    Check::err(error),
-                    Check::account(&vector).data(&account.data).build(),
-                ],
-            )],
+            .truncate(invalid.data.len() - (xmss::SIGNATURE_LEN - bytes.len()));
+        process_transaction(
+            &mollusk,
+            &[&verify, &invalid],
             &[(vector, account.clone())],
+            &[
+                Check::err(error),
+                Check::account(&vector).data(&account.data).build(),
+            ],
         );
     }
 }
@@ -220,8 +232,8 @@ fn advance_binds_and_authorizes_withdrawal() {
     let directory = tempfile::tempdir().unwrap();
     let mut signer = xmss::SigningKey::create(directory.path().join("signer.key")).unwrap();
     let public_key = signer.verifying_key().to_bytes();
-    let identity = public_key;
-    let stored = xmss_stored(&public_key, 0);
+    let identity = xmss_identity(&public_key);
+    let stored = identity.clone();
     // Abandoned authorizations spend leaves even when no transaction lands.
     signer.sign(&[0; 32]).unwrap();
 
@@ -236,26 +248,28 @@ fn advance_binds_and_authorizes_withdrawal() {
     ];
     let withdraw = create_withdraw_subinstruction(&XMSS, &identity, &receiver, 3_000_000);
     let passthrough = create_passthrough_instruction(&XMSS, &identity, &[withdraw]);
+    // The advance names the leaf after the one that signs it.
+    let next = xmss_next_key(&public_key, signer.next_leaf() + 1);
     let digest = rotating_advance_vector_digest(
         &XMSS,
         &NONCE,
         &identity,
-        &identity,
+        &next,
         &[],
         std::slice::from_ref(&passthrough),
         None,
     );
     let signature = signer.sign(&crate::common::signed_hash(&digest)).unwrap();
     assert_eq!(signature.leaf(), 1);
-    let advance =
-        create_rotating_advance_instruction(&XMSS, &identity, &identity, signature.as_bytes());
+    let [verify, advance] =
+        rotating_advance_ixs(&XMSS, &identity, &next, &digest, signature.as_bytes());
 
     // The signature must bind the downstream action, not just the nonce.
     let changed_withdraw = create_withdraw_subinstruction(&XMSS, &identity, &receiver, 4_000_000);
     let changed = create_passthrough_instruction(&XMSS, &identity, &[changed_withdraw]);
     process_transaction(
         &mollusk,
-        &[&advance, &changed],
+        &[&verify, &advance, &changed],
         &accounts,
         &[
             Check::err(ProgramError::MissingRequiredSignature),
@@ -264,10 +278,15 @@ fn advance_binds_and_authorizes_withdrawal() {
     );
 
     // Leaf 0 was abandoned and leaf 1 signed: a signer may skip leaves.
-    let expected = expected_advanced_data(digest, &XMSS, &identity, &xmss_stored(&public_key, 2));
+    let expected = expected_advanced_data(
+        digest,
+        &XMSS,
+        &identity,
+        &xmss_stored(&identity, &public_key, 2),
+    );
     process_transaction(
         &mollusk,
-        &[&advance, &passthrough],
+        &[&verify, &advance, &passthrough],
         &accounts,
         &[
             Check::success(),
@@ -279,7 +298,8 @@ fn advance_binds_and_authorizes_withdrawal() {
 }
 
 /// Signs `leaf` of `key` over the advance of `account` (at `nonce`) naming
-/// `next_key`, and runs it. Returns the result and the account afterwards.
+/// `next` as what it holds after, and runs it. Returns the result, the
+/// account afterwards and the new nonce.
 fn advance_at(
     key: &hazmat::SecretKey,
     state: &mut u64,
@@ -287,9 +307,10 @@ fn advance_at(
     leaf: u32,
     account: &Account,
     nonce: &[u8; 32],
-    next_key: &[u8],
+    next: (&[u8; 41], u32),
 ) -> (TransactionProgramResult, Account, [u8; 32]) {
-    let digest = rotating_advance_vector_digest(&XMSS, nonce, identity, next_key, &[], &[], None);
+    let next = xmss_next_key(next.0, next.1);
+    let digest = rotating_advance_vector_digest(&XMSS, nonce, identity, &next, &[], &[], None);
     let signature = key
         .sign_at(
             leaf,
@@ -297,19 +318,27 @@ fn advance_at(
             crate::rotation::fill(state),
         )
         .unwrap();
-    let advance =
-        create_rotating_advance_instruction(&XMSS, identity, next_key, signature.as_bytes());
+    let [verify, advance] =
+        rotating_advance_ixs(&XMSS, identity, &next, &digest, signature.as_bytes());
     // The account is named by the first key, whichever key it holds now.
     let (vector, _) = find_vector_pda(&XMSS, identity);
-    let result = process_transaction(&mollusk(), &[&advance], &[(vector, account.clone())], &[]);
+    let result = process_transaction(
+        &mollusk(),
+        &[&verify, &advance],
+        &[(vector, account.clone())],
+        &[],
+    );
     let after = result.resulting_accounts[0].1.clone();
     (result.program_result, after, digest)
 }
 
-/// Known limitation: the program only checks that the next key differs from
-/// the current one, so A -> B -> A is accepted and A's leaf counter starts
-/// again at 0. A's used leaves can sign a second time; the signer must never
-/// rotate back to a key it has used.
+const LEAF_USED: TransactionProgramResult =
+    TransactionProgramResult::Failure(0, ProgramError::Custom(XmssError::LeafUsed as u32));
+
+/// Known limitation: the verifier only checks that another key starts at
+/// leaf 0, so A -> B -> A is accepted and A's leaf counter starts again at
+/// 0. A's used leaves can sign a second time; the signer must never rotate
+/// back to a key it has used.
 #[test]
 fn rotating_back_to_an_old_key_reopens_its_leaves_and_the_signer_must_prevent_it() {
     let mut state = 3;
@@ -317,26 +346,27 @@ fn rotating_back_to_an_old_key_reopens_its_leaves_and_the_signer_must_prevent_it
     let b = hazmat::SecretKey::generate(crate::rotation::fill(&mut state)).unwrap();
     let a_key = a.verifying_key().to_bytes();
     let b_key = b.verifying_key().to_bytes();
+    let identity = xmss_identity(&a_key);
     let rent = mollusk().sysvars.rent.minimum_balance(XMSS.account_len);
-    let account = build_vector_account(NONCE, &XMSS, &a_key, rent, &xmss_stored(&a_key, 0));
+    let account = build_vector_account(NONCE, &XMSS, &identity, rent, &identity);
+    let mut advance = |key, leaf, account: &Account, nonce, next| {
+        advance_at(key, &mut state, &identity, leaf, account, nonce, next)
+    };
 
     // A signs leaf 0, naming B.
-    let (result, account, nonce) = advance_at(&a, &mut state, &a_key, 0, &account, &NONCE, &b_key);
+    let (result, account, nonce) = advance(&a, 0, &account, &NONCE, (&b_key, 0));
     assert_eq!(result, TransactionProgramResult::Success);
     // B signs leaf 0, naming A again: accepted.
-    let (result, account, nonce) = advance_at(&b, &mut state, &a_key, 0, &account, &nonce, &a_key);
+    let (result, account, nonce) = advance(&b, 0, &account, &nonce, (&a_key, 0));
     assert_eq!(result, TransactionProgramResult::Success);
-    assert_eq!(account.data[76..], xmss_stored(&a_key, 0));
+    assert_eq!(account.data[KEY..], xmss_next_key(&a_key, 0));
     // Leaf 0 of A signs again: it is open once more.
-    let (result, account, nonce) = advance_at(&a, &mut state, &a_key, 0, &account, &nonce, &a_key);
+    let (result, account, nonce) = advance(&a, 0, &account, &nonce, (&a_key, 1));
     assert_eq!(result, TransactionProgramResult::Success);
-    assert_eq!(account.data[76..], xmss_stored(&a_key, 1));
+    assert_eq!(account.data[KEY..], xmss_next_key(&a_key, 1));
     // Only now is leaf 0 used up again.
-    let (result, after, _) = advance_at(&a, &mut state, &a_key, 0, &account, &nonce, &a_key);
-    assert_eq!(
-        result,
-        TransactionProgramResult::Failure(0, VectorError::LeafUsed.into())
-    );
+    let (result, after, _) = advance(&a, 0, &account, &nonce, (&a_key, 1));
+    assert_eq!(result, LEAF_USED);
     assert_eq!(after, account);
 }
 
@@ -344,43 +374,44 @@ fn rotating_back_to_an_old_key_reopens_its_leaves_and_the_signer_must_prevent_it
 fn skipped_leaves_may_sign_but_never_a_lower_one() {
     let mut state = 4;
     let key = hazmat::SecretKey::generate(crate::rotation::fill(&mut state)).unwrap();
-    let identity = key.verifying_key().to_bytes();
+    let key_bytes = key.verifying_key().to_bytes();
+    let identity = xmss_identity(&key_bytes);
     let rent = mollusk().sysvars.rent.minimum_balance(XMSS.account_len);
-    let account = build_vector_account(NONCE, &XMSS, &identity, rent, &xmss_stored(&identity, 0));
+    let account = build_vector_account(NONCE, &XMSS, &identity, rent, &identity);
+    let mut advance = |leaf, account: &Account, nonce| {
+        let next = (&key_bytes, leaf + 1);
+        advance_at(&key, &mut state, &identity, leaf, account, nonce, next)
+    };
 
     // Leaf 5 first, with the counter at 0.
-    let (result, account, nonce) =
-        advance_at(&key, &mut state, &identity, 5, &account, &NONCE, &identity);
+    let (result, account, nonce) = advance(5, &account, &NONCE);
     assert_eq!(result, TransactionProgramResult::Success);
-    assert_eq!(account.data[76..], xmss_stored(&identity, 6));
+    assert_eq!(account.data[KEY..], xmss_next_key(&key_bytes, 6));
     // Leaf 3 was skipped and is gone for good.
-    let (result, after, _) =
-        advance_at(&key, &mut state, &identity, 3, &account, &nonce, &identity);
-    assert_eq!(
-        result,
-        TransactionProgramResult::Failure(0, VectorError::LeafUsed.into())
-    );
+    let (result, after, _) = advance(3, &account, &nonce);
+    assert_eq!(result, LEAF_USED);
     assert_eq!(after, account);
     // Leaf 6 is the lowest open leaf.
-    let (result, account, _) =
-        advance_at(&key, &mut state, &identity, 6, &account, &nonce, &identity);
+    let (result, account, _) = advance(6, &account, &nonce);
     assert_eq!(result, TransactionProgramResult::Success);
-    assert_eq!(account.data[76..], xmss_stored(&identity, 7));
+    assert_eq!(account.data[KEY..], xmss_next_key(&key_bytes, 7));
 }
 
 #[test]
 fn tampered_signature_fields_are_rejected_and_leave_the_account_unchanged() {
     let directory = tempfile::tempdir().unwrap();
     let mut signer = xmss::SigningKey::create(directory.path().join("signer.key")).unwrap();
-    let identity = signer.verifying_key().to_bytes();
+    let public_key = signer.verifying_key().to_bytes();
+    let identity = xmss_identity(&public_key);
     let mollusk = mollusk();
     let (vector, _) = find_vector_pda(&XMSS, &identity);
     let rent = mollusk.sysvars.rent.minimum_balance(XMSS.account_len);
     // Leaf 0 is abandoned, so the counter is 1 and the signature is leaf 1.
     signer.sign(&[0; 32]).unwrap();
-    let account = build_vector_account(NONCE, &XMSS, &identity, rent, &xmss_stored(&identity, 1));
-    let digest =
-        rotating_advance_vector_digest(&XMSS, &NONCE, &identity, &identity, &[], &[], None);
+    let stored = xmss_stored(&identity, &public_key, 1);
+    let account = build_vector_account(NONCE, &XMSS, &identity, rent, &stored);
+    let next = xmss_next_key(&public_key, 2);
+    let digest = rotating_advance_vector_digest(&XMSS, &NONCE, &identity, &next, &[], &[], None);
     let signature = signer
         .sign(&crate::common::signed_hash(&digest))
         .unwrap()
@@ -391,7 +422,7 @@ fn tampered_signature_fields_are_rejected_and_leave_the_account_unchanged() {
     // chains, then the authentication path.
     for (offset, error) in [
         // Leaf 1 -> 0: below the counter.
-        (3, VectorError::LeafUsed.into()),
+        (3, XmssError::LeafUsed.into()),
         // Leaf 1 -> 3: above the counter, but not the leaf that signed.
         (3 + 0x100, ProgramError::MissingRequiredSignature),
         // Leaf 1 -> 2^24 + 1 and 257: out of the tree.
@@ -416,16 +447,15 @@ fn tampered_signature_fields_are_rejected_and_leave_the_account_unchanged() {
             0x103 => tampered[3] ^= 2,
             _ => tampered[offset] ^= 1,
         }
-        let advance = create_rotating_advance_instruction(&XMSS, &identity, &identity, &tampered);
-        mollusk.process_and_validate_instruction_chain(
-            &[(
-                &advance,
-                &[
-                    Check::err(error),
-                    Check::account(&vector).data(&account.data).build(),
-                ],
-            )],
+        let [verify, advance] = rotating_advance_ixs(&XMSS, &identity, &next, &digest, &tampered);
+        process_transaction(
+            &mollusk,
+            &[&verify, &advance],
             &[(vector, account.clone())],
+            &[
+                Check::err(error),
+                Check::account(&vector).data(&account.data).build(),
+            ],
         );
     }
 }
@@ -436,17 +466,18 @@ fn tampered_signature_fields_are_rejected_and_leave_the_account_unchanged() {
 fn wrong_length_next_key_or_signature_is_invalid_instruction_data() {
     let directory = tempfile::tempdir().unwrap();
     let mut signer = xmss::SigningKey::create(directory.path().join("signer.key")).unwrap();
-    let identity = signer.verifying_key().to_bytes();
+    let public_key = signer.verifying_key().to_bytes();
+    let identity = xmss_identity(&public_key);
     let mollusk = mollusk();
     let (vector, _) = find_vector_pda(&XMSS, &identity);
     let rent = mollusk.sysvars.rent.minimum_balance(XMSS.account_len);
-    let account = build_vector_account(NONCE, &XMSS, &identity, rent, &xmss_stored(&identity, 0));
-    let digest =
-        rotating_advance_vector_digest(&XMSS, &NONCE, &identity, &identity, &[], &[], None);
+    let account = build_vector_account(NONCE, &XMSS, &identity, rent, &identity);
+    let next = xmss_next_key(&public_key, 1);
+    let digest = rotating_advance_vector_digest(&XMSS, &NONCE, &identity, &next, &[], &[], None);
     let signature = signer.sign(&crate::common::signed_hash(&digest)).unwrap();
-    let advance =
-        create_rotating_advance_instruction(&XMSS, &identity, &identity, signature.as_bytes());
-    // `[discriminator, valid_until, next_key, signature]`
+    let [verify, advance] =
+        rotating_advance_ixs(&XMSS, &identity, &next, &digest, signature.as_bytes());
+    // `[discriminator, valid_until, next_key, digest, signature]`
     let key_end = 9 + XMSS.next_key_len;
     // Too short a key or signature does not parse. Too long ones leave bytes
     // over, which are refused after the signature is checked; the extra bytes
@@ -464,15 +495,14 @@ fn wrong_length_next_key_or_signature_is_invalid_instruction_data() {
             2 => drop(invalid.data.pop()),
             _ => invalid.data.push(0),
         }
-        mollusk.process_and_validate_instruction_chain(
-            &[(
-                &invalid,
-                &[
-                    Check::err(error),
-                    Check::account(&vector).data(&account.data).build(),
-                ],
-            )],
+        process_transaction(
+            &mollusk,
+            &[&verify, &invalid],
             &[(vector, account.clone())],
+            &[
+                Check::err(error),
+                Check::account(&vector).data(&account.data).build(),
+            ],
         );
     }
 }

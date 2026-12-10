@@ -27,7 +27,7 @@ test("the SDK's numbers are the program's", () => {
   );
   expect({
     headerLen: VECTOR_HEADER_LEN,
-    schemes: [ED25519, EIP191, SECP256K1, MLDSA44, WINTERNITZ, XMSS, FALCON512],
+    schemes: [ED25519, MLDSA44, FALCON512, SECP256K1, EIP191, WINTERNITZ, XMSS],
     errors: Object.fromEntries(
       Object.entries(VectorError).filter(([, code]) => typeof code === "number")
     ),

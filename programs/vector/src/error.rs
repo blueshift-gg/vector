@@ -13,17 +13,11 @@ pub enum VectorError {
     /// `Passthrough`: no `Advance` comes earlier, or the first one does not
     /// list a signer.
     NotAdvanced,
-    /// Winternitz: the next key is the key that just signed.
-    KeyReused,
-    /// XMSS: the signature's leaf has signed before.
-    LeafUsed,
-    /// XMSS: the tree's last leaf signed, and the key was not replaced.
-    TreeExhausted,
     /// `Advance` or `Close`: the nonce account belongs to another vector.
     ForeignNonce,
-    /// `InitializeNonce` for a Winternitz or XMSS vector: it signs over its
-    /// own nonce only, as two nonces in flight would be two signatures by
-    /// one key.
+    /// `InitializeNonce` for a vector whose key changes as it signs
+    /// (Winternitz, XMSS): it signs over its own nonce only, as two nonces
+    /// in flight would be two signatures by one key.
     KeyRotates,
     /// `Advance` or `Close`: the nonce account was created in this slot. It
     /// signs and closes from the next, so it is never created again at a

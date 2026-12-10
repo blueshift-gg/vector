@@ -3,6 +3,10 @@ resolver = "2"
 members = [
     "programs/vector",
     "programs/falcon512",
+    "programs/secp256k1",
+    "programs/eip191",
+    "programs/winternitz",
+    "programs/xmss",
     "crates/verifier",
     "crates/adapter",
     "crates/core",
@@ -17,6 +21,10 @@ members = [
 default-members = [
     "programs/vector",
     "programs/falcon512",
+    "programs/secp256k1",
+    "programs/eip191",
+    "programs/winternitz",
+    "programs/xmss",
     "crates/verifier",
     "crates/adapter",
     "crates/core",

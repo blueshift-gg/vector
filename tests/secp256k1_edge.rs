@@ -9,22 +9,22 @@
 //! generated with `k256`; none of them is a Wycheproof vector.
 
 use k256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey as Secp256k1SigningKey};
-use mollusk_svm::{
-    program::keyed_account_for_system_program,
-    result::{Check, ProgramResult},
-};
+use mollusk_svm::{program::keyed_account_for_system_program, result::Check};
 use sha2::{Digest, Sha256};
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
+use vector_adapter::{
+    eip191_envelope_hash, eip191_identity, secp256k1_compressed_pubkey,
+    secp256k1_eip191_eth_address, secp256k1_identity, EIP191, SECP256K1,
+};
 use vector_core::{
-    advance_vector_digest, create_advance_instruction, create_initialize_instruction,
-    eip191_envelope_hash, find_vector_pda, secp256k1_compressed_pubkey,
-    secp256k1_eip191_eth_address, signed, EIP191, SECP256K1,
+    adapter_signature, advance_vector_digest, create_advance_instruction,
+    create_initialize_instruction, find_vector_pda, signed,
 };
 
-use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
+use crate::common::{build_vector_account, mollusk, process_transaction, verify_ix, NONCE};
 
 /// The order of the group, big-endian.
 const N: [u8; 32] = [
@@ -69,14 +69,19 @@ fn rs(r: &[u8; 32], s: &[u8; 32]) -> [u8; 64] {
 
 /// A secp256k1 account for `key` and the digest an empty `Advance` signs.
 struct Account1 {
-    identity: [u8; 33],
+    identity: Vec<u8>,
     vector: Address,
     accounts: Vec<(Address, Account)>,
     digest: [u8; 32],
 }
 
 fn world(key: &Secp256k1SigningKey) -> Account1 {
-    let identity = secp256k1_compressed_pubkey(key);
+    world_of(&secp256k1_compressed_pubkey(key))
+}
+
+/// As [`world`], for 33 bytes that may not be a key.
+fn world_of(key: &[u8; 33]) -> Account1 {
+    let identity = secp256k1_identity(key);
     let (vector, _) = find_vector_pda(&SECP256K1, &identity);
     let lamports = mollusk()
         .sysvars
@@ -106,14 +111,24 @@ fn sign(key: &Secp256k1SigningKey, prehash: &[u8; 32]) -> [u8; 64] {
     signature.to_bytes().into()
 }
 
-/// Run an `Advance` with `signature` on `world`'s account; `None` is success.
+/// Run an `Advance` with `signature`, behind its `Verify`, on `world`'s
+/// account; `None` is success.
 fn advance(world: &Account1, signature: &[u8], expected: Option<ProgramError>) {
-    let ix = create_advance_instruction(&SECP256K1, &world.identity, signature);
+    let ix = create_advance_instruction(
+        &SECP256K1,
+        &world.identity,
+        &adapter_signature(&world.digest, signature),
+    );
     let check = match expected {
         None => Check::success(),
         Some(error) => Check::err(error),
     };
-    process_transaction(&mollusk(), &[&ix], &world.accounts, &[check]);
+    process_transaction(
+        &mollusk(),
+        &[&verify_ix(&SECP256K1, &world.identity, 0), &ix],
+        &world.accounts,
+        &[check],
+    );
 }
 
 const REJECTED: Option<ProgramError> = Some(ProgramError::MissingRequiredSignature);
@@ -207,7 +222,7 @@ fn a_signature_under_a_different_key_fails() {
 #[test]
 fn keys_at_the_generator_initialize_and_sign() {
     for key in [small(1), n_minus_one(), small(2)] {
-        let identity = secp256k1_compressed_pubkey(&key);
+        let identity = secp256k1_identity(&secp256k1_compressed_pubkey(&key));
         let (system, system_account) = keyed_account_for_system_program();
         let payer = Address::new_unique();
         let (vector, _) = find_vector_pda(&SECP256K1, &identity);
@@ -230,23 +245,6 @@ fn keys_at_the_generator_initialize_and_sign() {
     }
 }
 
-fn initialize_result(key: &[u8]) -> ProgramResult {
-    let (system, system_account) = keyed_account_for_system_program();
-    let payer = Address::new_unique();
-    let (vector, _) = find_vector_pda(&SECP256K1, key);
-    let init = create_initialize_instruction(&payer, &SECP256K1, key);
-    mollusk()
-        .process_instruction(
-            &init,
-            &[
-                (payer, Account::new(1_000_000_000, 0, &system)),
-                (vector, Account::default()),
-                (system, system_account),
-            ],
-        )
-        .program_result
-}
-
 fn compressed(prefix: u8, x: &[u8; 32]) -> [u8; 33] {
     let mut key = [0u8; 33];
     key[0] = prefix;
@@ -254,50 +252,25 @@ fn compressed(prefix: u8, x: &[u8; 32]) -> [u8; 33] {
     key
 }
 
+/// `Initialize` stores a key as given, so the verifier is what refuses one
+/// that is not a key: no signature passes for it.
 #[test]
-fn edge_case_public_keys_are_refused() {
-    let invalid = ProgramResult::Failure(ProgramError::InvalidInstructionData);
-    let mut zero = [0u8; 32];
+fn edge_case_public_keys_never_verify() {
     let mut generator_x = [0u8; 32];
     generator_x.copy_from_slice(&secp256k1_compressed_pubkey(&small(1))[1..]);
-    assert_ne!(zero, generator_x);
 
-    // x = 0, n, p and 2^256-1 under both parities. x = p and 2^256-1 are not
-    // field elements. x = 0 and x = n are, so the curve decides, and the program must
-    // agree with it (but for the x = n case below).
-    for x in [zero, N, P, [0xff; 32]] {
-        for prefix in [2u8, 3] {
-            let key = compressed(prefix, &x);
-            let on_curve = k256::PublicKey::from_sec1_bytes(&key).is_ok();
-            // Real behavior: x = n has a point, and the program still refuses
-            // it (its `lift_x` takes x below the group order). A false
-            // refusal, not a false accept: nobody knows that point's private
-            // key, so no account is lost by it.
-            let expected = if on_curve && x != N {
-                ProgramResult::Success
-            } else {
-                invalid.clone()
-            };
-            assert_eq!(initialize_result(&key), expected, "{key:02x?}");
-        }
+    // x = 0, n, p and 2^256-1 under both parities, and a valid x under a
+    // prefix that does not mean compressed. Where x has a point (x = n),
+    // nobody knows its private key.
+    let keys = [[0; 32], N, P, [0xff; 32]]
+        .into_iter()
+        .flat_map(|x| [compressed(2, &x), compressed(3, &x)])
+        .chain([0x00, 0x01, 0x04, 0x05, 0xff].map(|prefix| compressed(prefix, &generator_x)));
+    for key in keys {
+        let world = world_of(&key);
+        let signature = sign(&small(1), &prehash(&world.digest));
+        advance(&world, &signature, REJECTED);
     }
-    assert!(k256::PublicKey::from_sec1_bytes(&compressed(2, &P)).is_err());
-
-    // A valid x under a prefix that does not mean compressed.
-    for prefix in [0x00, 0x01, 0x04, 0x05, 0xff] {
-        assert_eq!(
-            initialize_result(&compressed(prefix, &generator_x)),
-            invalid,
-            "prefix {prefix:#x}"
-        );
-    }
-    zero[31] = 1;
-    // x = 1 as a control: whichever way the curve goes, the program agrees.
-    let key = compressed(2, &zero);
-    assert_eq!(
-        initialize_result(&key).is_ok(),
-        k256::PublicKey::from_sec1_bytes(&key).is_ok()
-    );
 }
 
 /// Keccak-256 (the `sha3` crate is not a dependency of these tests).
@@ -379,10 +352,13 @@ fn keccak256(input: &[u8]) -> [u8; 32] {
     out
 }
 
-/// An EIP-191 account and an `Advance` signed for it by `key`, whose `v` is
-/// the last byte of the data.
-fn eip191_advance(key: &Secp256k1SigningKey) -> (Instruction, Vec<(Address, Account)>, [u8; 32]) {
-    let identity = secp256k1_eip191_eth_address(key);
+/// `[verify, advance]`, the accounts, and the digest.
+type Eip191Advance = ([Instruction; 2], Vec<(Address, Account)>, [u8; 32]);
+
+/// An EIP-191 account and an `Advance` signed for it by `key`, behind its
+/// `Verify`. Its `v` is the last byte of the advance's data.
+fn eip191_advance(key: &Secp256k1SigningKey) -> Eip191Advance {
+    let identity = eip191_identity(&secp256k1_eip191_eth_address(key));
     let (vector, _) = find_vector_pda(&EIP191, &identity);
     let lamports = mollusk().sysvars.rent.minimum_balance(EIP191.account_len);
     let accounts = vec![(
@@ -396,14 +372,17 @@ fn eip191_advance(key: &Secp256k1SigningKey) -> (Instruction, Vec<(Address, Acco
     bytes[..64].copy_from_slice(&signature.to_bytes());
     bytes[64] = recovery.to_byte();
     (
-        create_advance_instruction(&EIP191, &identity, &bytes),
+        [
+            verify_ix(&EIP191, &identity, 0),
+            create_advance_instruction(&EIP191, &identity, &adapter_signature(&digest, &bytes)),
+        ],
         accounts,
         digest,
     )
 }
 
 fn run_with_v(
-    ix: &Instruction,
+    [verify, ix]: &[Instruction; 2],
     accounts: &[(Address, Account)],
     v: u8,
     expected: Option<ProgramError>,
@@ -414,14 +393,14 @@ fn run_with_v(
         None => Check::success(),
         Some(error) => Check::err(error),
     };
-    process_transaction(&mollusk(), &[&ix], accounts, &[check]);
+    process_transaction(&mollusk(), &[verify, &ix], accounts, &[check]);
 }
 
 #[test]
 fn eip191_takes_only_the_recovery_ids_v() {
     for k in [3u8, 4, 5, 6] {
         let (ix, accounts, _) = eip191_advance(&small(k));
-        let recovery = *ix.data.last().unwrap();
+        let recovery = *ix[1].data.last().unwrap();
         assert!(recovery <= 1);
         let wrong = 1 - recovery;
 
@@ -450,7 +429,6 @@ fn eip191_takes_only_the_recovery_ids_v() {
 fn eip191_refuses_a_personal_sign_of_another_length() {
     let key = small(3);
     let (ix, accounts, digest) = eip191_advance(&key);
-    let recovery = *ix.data.last().unwrap();
     let keccak = |length: &str, message: &[u8]| -> [u8; 32] {
         keccak256(
             &[
@@ -477,10 +455,9 @@ fn eip191_refuses_a_personal_sign_of_another_length() {
         for v in [0u8, 1] {
             let (signature, _): (Signature, _) = key.sign_prehash(&hash).unwrap();
             let mut ix = ix.clone();
-            let end = ix.data.len();
-            ix.data[end - 65..end - 1].copy_from_slice(&signature.to_bytes());
+            let end = ix[1].data.len();
+            ix[1].data[end - 65..end - 1].copy_from_slice(&signature.to_bytes());
             run_with_v(&ix, &accounts, v, REJECTED);
         }
     }
-    let _ = recovery;
 }

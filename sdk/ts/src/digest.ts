@@ -198,9 +198,9 @@ export function advanceVectorDigest(
 
 /**
  * {@link advanceVectorDigest} for Winternitz and XMSS, whose key rotates.
- * `nextKey` is the key that signs next: a Winternitz key must change every
- * time, an XMSS key may stay until its tree runs out. `identity` stays the
- * first key.
+ * `nextKey` is what the account holds next: for Winternitz the next key,
+ * which must change every time; for XMSS `xmssNextKey`, whose key may stay
+ * until its tree runs out. `identity` stays the first key's.
  */
 export function rotatingAdvanceVectorDigest(
   scheme: Scheme,
@@ -224,8 +224,9 @@ export function rotatingAdvanceVectorDigest(
 
 /**
  * The digest of an advance with nothing around it. Landing that advance only
- * moves the nonce, which cancels everything signed against the old one. It
- * must be the only instruction of its transaction.
+ * moves the nonce, which cancels everything signed against the old one. Its
+ * transaction is it, behind its `Verify` for an adapter account, and nothing
+ * else.
  */
 export function revocationDigest(
   scheme: Scheme,

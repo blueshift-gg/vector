@@ -8,10 +8,17 @@ description = "Client-side helpers for the Vector verifier programs"
 [dependencies]
 vector-core = { path = "../core" }
 # Each verifier, as a library: its ID, its lengths and its check.
+vector-eip191 = { path = "../../programs/eip191", features = ["no-entrypoint"] }
 vector-falcon512 = { path = "../../programs/falcon512", features = ["no-entrypoint"] }
+vector-secp256k1 = { path = "../../programs/secp256k1", features = ["no-entrypoint"] }
+vector-winternitz = { path = "../../programs/winternitz", features = ["no-entrypoint"] }
+vector-xmss = { path = "../../programs/xmss", features = ["no-entrypoint"] }
 pinocchio = { workspace = true }
 solana-address = { workspace = true }
 solana-instruction = { workspace = true }
+sha2 = "0.10"
+k256 = { version = "0.13", features = ["ecdsa"] }
+sha3 = "0.10"
 
 [lints]
 workspace = true

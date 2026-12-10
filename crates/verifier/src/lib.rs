@@ -22,6 +22,10 @@
 //! transaction makes. Both land or neither does.
 #![no_std]
 
+use pinocchio::{
+    error::ProgramError, sysvars::instructions::Instructions, AccountView, ProgramResult,
+};
+
 /// What every signature starts with. A key signs `vector:` and then the
 /// digest, never the digest alone, so a signature made for some other
 /// purpose over 32 bytes (a login challenge, say) is not an authorization.
@@ -124,4 +128,53 @@ impl Pointer {
             entry: u16::from_le_bytes([e0, e1]),
         })
     }
+}
+
+/// A verifier's `Verify`: read what `data`, a [`Pointer`], points at, and
+/// `check` the account's identity against its entry of the `Advance`.
+///
+/// Accounts:
+///
+/// 1. vector
+/// 2. instructions_sysvar
+///
+/// The entry is sliced by the lengths the account stores, so an account that
+/// stores others than the verifier's never verifies. An account whose
+/// identity changes is listed once in its `Advance`: listed twice, the
+/// second entry would be checked against the identity the first replaces.
+pub fn verify(
+    accounts: &[AccountView],
+    data: &[u8],
+    check: fn(identity: &[u8], entry: &Entry) -> ProgramResult,
+) -> ProgramResult {
+    let [vector, instructions_sysvar, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let pointer = Pointer::from_bytes(data).ok_or(ProgramError::InvalidInstructionData)?;
+
+    let account = vector.try_borrow()?;
+    let (lengths, identity) = account
+        .get(pointer.state.into()..)
+        .and_then(Lengths::split)
+        .ok_or(ProgramError::InvalidAccountData)?;
+
+    // `Instructions` checks the sysvar's address.
+    let instructions = Instructions::try_from(instructions_sysvar)?;
+    let advance = instructions.load_instruction_at(pointer.instruction.into())?;
+    if lengths.next_key != 0 {
+        let listed = (0..advance.num_account_metas())
+            .filter_map(|index| advance.get_instruction_account_at(index).ok())
+            .filter(|listed| &listed.key == vector.address())
+            .count();
+        if listed != 1 {
+            return Err(ProgramError::InvalidInstructionData);
+        }
+    }
+    let entry = advance
+        .get_instruction_data()
+        .get(pointer.entry.into()..)
+        .and_then(|mut data| Entry::take(&mut data, lengths))
+        .ok_or(ProgramError::InvalidInstructionData)?;
+
+    check(identity, &entry)
 }

@@ -4,15 +4,12 @@
 //! `sdk/ts/test/verify.test.ts`.
 
 use ed25519_dalek::SigningKey as Ed25519SigningKey;
-use k256::ecdsa::SigningKey as Secp256k1SigningKey;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use vector_core::{
-    advance_vector_digest, ed25519_pubkey, revocation_digest, secp256k1_compressed_pubkey,
-    secp256k1_eip191_eth_address, sign_advance_instruction_ed25519,
-    sign_advance_instruction_secp256k1_ecdsa, sign_advance_instruction_secp256k1_eip191,
+    advance_vector_digest, ed25519_pubkey, revocation_digest, sign_advance_instruction_ed25519,
     sign_revocation_instruction_ed25519, signed, verify_advance_signature, AdvanceSigner,
-    VerifyError, ED25519, EIP191, SECP256K1, SYSTEM_PROGRAM_ID,
+    VerifyError, ED25519, SYSTEM_PROGRAM_ID,
 };
 
 const NONCE: [u8; 32] = [0x01; 32];
@@ -69,94 +66,6 @@ fn ed25519_round_trip() {
 
     let expected = advance_vector_digest(&ED25519, &NONCE, &pubkey, &pre, &post, None);
     assert_eq!(digest, expected, "returned digest is the next nonce");
-}
-
-/// Negate `s` — the high-S malleated twin of a (k256-produced) low-S sig.
-/// On-chain verifiers accept both `s` normalizations, so the offline
-/// verifiers must accept the twin too or PASS/FAIL diverges.
-fn malleate_high_s(sig: &k256::ecdsa::Signature) -> k256::ecdsa::Signature {
-    use k256::elliptic_curve::scalar::IsHigh;
-    assert!(!bool::from(sig.s().is_high()), "k256 signs low-S");
-    k256::ecdsa::Signature::from_scalars(*sig.r(), -*sig.s().as_ref()).unwrap()
-}
-
-#[test]
-fn secp256k1_round_trip_and_high_s_twin() {
-    let key = Secp256k1SigningKey::from_slice(&[0x42; 32]).unwrap();
-    let pubkey = secp256k1_compressed_pubkey(&key);
-    let (pre, post) = fixed_ix_lists();
-
-    let advance = sign_advance_instruction_secp256k1_ecdsa(&key, &NONCE, &pre, &post, None);
-    let wire = signature_of(&advance);
-    verify_advance_signature(
-        AdvanceSigner::new(&SECP256K1, &pubkey),
-        &NONCE,
-        &pre,
-        &post,
-        None,
-        wire,
-    )
-    .expect("round trip must verify");
-
-    let high_s = malleate_high_s(&k256::ecdsa::Signature::from_slice(wire).unwrap());
-    verify_advance_signature(
-        AdvanceSigner::new(&SECP256K1, &pubkey),
-        &NONCE,
-        &pre,
-        &post,
-        None,
-        &high_s.to_bytes(),
-    )
-    .expect("high-S twin must verify offline, matching on-chain acceptance");
-}
-
-#[test]
-fn eip191_round_trip_high_s_twin_and_legacy_v() {
-    let key = Secp256k1SigningKey::from_slice(&[0x43; 32]).unwrap();
-    let eth_address = secp256k1_eip191_eth_address(&key);
-    let (pre, post) = fixed_ix_lists();
-
-    let advance = sign_advance_instruction_secp256k1_eip191(&key, &NONCE, &pre, &post, None);
-    let wire = signature_of(&advance);
-    verify_advance_signature(
-        AdvanceSigner::new(&EIP191, &eth_address),
-        &NONCE,
-        &pre,
-        &post,
-        None,
-        wire,
-    )
-    .expect("round trip must verify");
-
-    // High-S twin: the recovery id's parity bit flips with the negated s,
-    // recovering the same key — exactly what `sol_secp256k1_recover` does
-    // on-chain.
-    let low_s = k256::ecdsa::Signature::from_slice(&wire[..64]).unwrap();
-    let mut malleated = malleate_high_s(&low_s).to_bytes().to_vec();
-    malleated.push(wire[64] ^ 1);
-    verify_advance_signature(
-        AdvanceSigner::new(&EIP191, &eth_address),
-        &NONCE,
-        &pre,
-        &post,
-        None,
-        &malleated,
-    )
-    .expect("high-S eip191 twin must verify offline, matching on-chain acceptance");
-
-    // The 27/28 recovery byte wallets emit is the same signature: the
-    // program takes `v % 27`.
-    let mut legacy = wire.to_vec();
-    legacy[64] += 27;
-    verify_advance_signature(
-        AdvanceSigner::new(&EIP191, &eth_address),
-        &NONCE,
-        &pre,
-        &post,
-        None,
-        &legacy,
-    )
-    .expect("a wallet's v must verify");
 }
 
 #[test]
@@ -273,7 +182,6 @@ fn revocation_round_trip_and_cross_language_pin() {
 
 mod multi {
     use super::*;
-    use sha2::{Digest, Sha256};
     use vector_core::{
         advance_message, create_multi_advance_instruction, find_vector_pda, signed_nonce,
         signer_digest, verify_advance, AdvanceEntry, SignerNonce, NEVER_EXPIRES,
@@ -285,8 +193,8 @@ mod multi {
     struct Two {
         alice: Ed25519SigningKey,
         alice_id: [u8; 32],
-        bob: Secp256k1SigningKey,
-        bob_id: [u8; 33],
+        bob: Ed25519SigningKey,
+        bob_id: [u8; 32],
         nonce_account: Address,
         pre: Vec<Instruction>,
         post: Vec<Instruction>,
@@ -295,11 +203,11 @@ mod multi {
     impl Two {
         fn new() -> Self {
             let alice = Ed25519SigningKey::from_bytes(&[0x42; 32]);
-            let bob = Secp256k1SigningKey::from_bytes(&[0x24; 32].into()).unwrap();
+            let bob = Ed25519SigningKey::from_bytes(&[0x24; 32]);
             let (pre, post) = fixed_ix_lists();
             Self {
                 alice_id: ed25519_pubkey(&alice),
-                bob_id: secp256k1_compressed_pubkey(&bob),
+                bob_id: ed25519_pubkey(&bob),
                 alice,
                 bob,
                 nonce_account: Address::new_from_array([0x55; 32]),
@@ -315,7 +223,7 @@ mod multi {
                 AdvanceSigner::new(&ED25519, &self.alice_id),
                 AdvanceSigner {
                     nonce_account: listed.then_some(self.nonce_account),
-                    ..AdvanceSigner::new(&SECP256K1, &self.bob_id)
+                    ..AdvanceSigner::new(&ED25519, &self.bob_id)
                 },
             ];
             let message = advance_message(valid_until, &signers, &self.pre, &self.post, None);
@@ -333,18 +241,13 @@ mod multi {
             let bob_digest = signer_digest(
                 &message,
                 &bob_nonce,
-                &find_vector_pda(&SECP256K1, &self.bob_id).0,
+                &find_vector_pda(&ED25519, &self.bob_id).0,
                 &[],
             );
             use ed25519_dalek::Signer;
-            use k256::ecdsa::signature::hazmat::PrehashSigner;
             let alice = self.alice.sign(&signed(&alice_digest)).to_bytes().to_vec();
-            let (bob, _): (k256::ecdsa::Signature, _) = self
-                .bob
-                .sign_prehash(&Sha256::digest(signed(&bob_digest)))
-                .map(|signature: k256::ecdsa::Signature| (signature, ()))
-                .unwrap();
-            (signers, vec![alice, bob.to_bytes().to_vec()])
+            let bob = self.bob.sign(&signed(&bob_digest)).to_bytes().to_vec();
+            (signers, vec![alice, bob])
         }
 
         fn entries<'a>(
