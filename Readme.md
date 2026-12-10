@@ -70,7 +70,7 @@ The contents of the `Verify`s are deliberately unsigned: a signature cannot cove
 - **The digest and the next key.** `Advance` recomputes the digest, and the digest takes in the next key.
 - **The program and the account.** `Advance` checks both against the account it advances.
 - **The signature.** The verifier checks it. Another valid signature over the same digest is the same approval.
-- **Any further account** (ML-DSA-44's key account). The verifier checks it is what the stored key names.
+- **Any further account.** No verifier reads one.
 
 A verifier validates everything it reads, because no signature vouches for it.
 
@@ -97,7 +97,7 @@ A verifier has one instruction, `Verify`, with no discriminator (see [What a `Ve
 | [Secp256k1](programs/secp256k1/) | 33-byte compressed pubkey | 64 bytes `(r, s)` | none | its SHA-256 |
 | [EIP-191](programs/eip191/) | 20-byte ETH address | 65 bytes `(r, s, v)` | none | its EIP-191 envelope |
 | [Falcon-512](programs/falcon512/) | 1,024-byte prepared pubkey | 666 bytes, zero-padded compressed | none | `"vector:" \|\| digest` |
-| [ML-DSA-44](programs/mldsa44/) | 64-byte hash of the public key | 2,420 bytes | none | `"vector:" \|\| digest` |
+| [ML-DSA-44](programs/mldsa44/) | 20,544-byte prepared public key | 2,420 bytes | none | `"vector:" \|\| digest` |
 | [Winternitz](programs/winternitz/) | 41-byte current key | 849 bytes | the next 41-byte key | its SHA-256 |
 | [XMSS](programs/xmss/) | 41-byte current key + 4 B next leaf | 1,037 bytes | the next key and leaf, 45 bytes | its SHA-256 |
 
@@ -147,15 +147,24 @@ Falcon signatures are variable-length (compressed Huffman); the wire format zero
 
 A verifier program, [`programs/mldsa44`](programs/mldsa44/), for [ML-DSA-44 (FIPS 204)](https://csrc.nist.gov/pubs/fips/204/final) through [`solana-ml-dsa`](https://github.com/blueshift-gg/solana-ml-dsa), using SHAKE128/256 and an empty context. Rust callers supply signatures from an external signer; the TypeScript SDK uses Noble's `ml_dsa44`.
 
-Verifying against the 1,312-byte public key expands it first, at about a million compute units. So a key is prepared once, into an account of the verifier, and `Verify` reads it there:
+Verifying against the 1,312-byte public key expands it first, at about a million compute units. So the account stores the key already expanded, its *prepared* form: 20,544 bytes, which `Verify` reads in place. That is more than a transaction carries, so the verifier expands the key on chain, as the account is created, in one transaction:
 
-- **Identity.** The vector account stores the public key's 64-byte hash (`tr` in FIPS 204), which a prepared key ends with: `mldsa44_identity` / `mldsa44Identity`.
-- **`Prepare`.** The verifier's second instruction, told apart from `Verify` by the length of its data, which is the public key. Its one account is the key account, `[signer, mut]`: 20,544 bytes, owned by the verifier, created by a System `CreateAccount` in the same transaction. The key account signs both, so no one writes it in between. `create_prepare_mldsa44` / `createPrepareMlDsa44` build the two.
-- **`Verify`.** Accounts `[vector, key]`. It refuses a key account that is not the verifier's, or whose prepared key does not hash to the stored identity. Only `Prepare` writes an account of the verifier, from the key itself, so any account that holds that key prepared will do: prepare a key once, and every account and advance of that key can name it.
+```
+System.CreateAccount(scratch)       20,544 bytes, owned by the verifier
+verifier.Prepare(scratch)           data: the 1,312-byte public key
+Vector.Initialize(source: scratch)  three times: an account grows 10,240 bytes an instruction
+verifier.Close(scratch)             its lamports back to the payer
+```
 
-The verifier has no instruction that closes a key account, so its rent stays there.
+- **`Prepare`.** Told apart from `Verify` by the length of its data, which is the public key. Its one account is the scratch account, `[signer, mut]`, of the verifier.
+- **`Initialize`** copies the scratch account's data into the vector account (see [Initialization](#initialization)).
+- **`Close`.** Empty data, accounts `[scratch (signer, mut), receiver (mut)]`.
 
-Registration (`Initialize`, `CreateAccount` and `Prepare` in one transaction) takes about 1.09M CU, and an advance about 262K CU. Registration and the 2,420-byte signature need a [V1 transaction](#transactions), as every Vector transaction is by default. Registration takes a compute limit of 1,400,000, the default.
+The scratch account signs the transaction, so no one else writes or closes it, and it is gone when the transaction ends. `create_initialize_mldsa44` / `createInitializeMlDsa44` build the six instructions. `mldsa44_identity` / `mldsa44Identity` compute the prepared key off chain, for the address.
+
+Vector does not check that an identity is the expansion of a public key, and does not need to: an account's address commits to its identity, so an account is of a key only if its address is the one that key's expansion gives. Any other identity is a key of its creator's own making.
+
+Registration takes about 1.1M CU, so a compute limit of 1,400,000, the default, and an advance about 262K CU. Both need a [V1 transaction](#transactions), as every Vector transaction is by default.
 
 ### Winternitz and XMSS
 
@@ -375,14 +384,14 @@ The seed is the SHA-256 of the verifier and the identity given to `Initialize`, 
 | Secp256k1   | 145 B              | 33 B compressed public key                      |
 | EIP-191     | 132 B              | 20 B Ethereum address                           |
 | Falcon-512  | 1,136 B            | 1,024 B prepared public key                     |
-| ML-DSA-44   | 176 B              | 64 B hash of the public key; the 20,544 B prepared key is in a key account of the verifier |
+| ML-DSA-44   | 20,656 B           | 20,544 B prepared public key                    |
 | Winternitz  | 153 B              | 41 B current key                                |
 | XMSS        | 157 B              | 41 B current key + 4 B next leaf                |
 
 Two verifiers cannot share an address: the seed takes in the verifier, so the same key derives a different address under each. The header's verifier is what `Advance` checks each `Verify` against.
 
 ## Initialization
-A Vector account is created via the `initialize` instruction, in one call for every verifier. It allocates the `112 + identity_len` byte PDA.
+A Vector account is created via the `initialize` instruction. It allocates the `112 + identity_len` byte PDA.
 
 ```
 accounts: [payer, vector, system_program]
@@ -393,9 +402,20 @@ It refuses the zero address as a verifier, and a `vector` that is not the addres
 An address that already holds lamports can still be initialized: the payer
 funds only the shortfall.
 
+**An identity too long for a transaction** (ML-DSA-44's) is the data of a fourth account, the *source*, which its verifier filled:
+
+```
+accounts: [payer, vector, system_program, source]
+data:     [2, verifier[32]]
+```
+
+The runtime lets an account grow by 10,240 bytes an instruction, so the same instruction is repeated, in one transaction, until the account holds the whole identity. The first creates the account, with the rent for all of it; each one checks that `sha256(verifier || source data)` is the seed of the address, and copies as much as fits. Nothing about the source is trusted or checked beyond that hash: the address commits to what it holds.
+
+Until the whole identity is stored the account names no verifier (the field is zero), so it is not a vector account yet: nothing advances, acts for or closes it.
+
 The identity is stored as given, and nothing checks it at `initialize`, for any verifier. The verifier reads it when it first signs: a key the verifier cannot read only strands the account of whoever registers it. Anyone can create the account of any key; only the key's holder can use it.
 
-The initial nonce is derived entirely onchain using the `sol_get_sysvar` syscall to read the most recent slot hash and height from the `SlotHashes` sysvar: `sha256(seed || latest_slot_entry)`. If an account is closed and the same identity is later re-initialized, the nonce differs, as the slot hash changes in every slot. The header records the slot the account was created in, and `Close` refuses the account in that slot (`FreshVector`), so an account is never closed and created again within one slot, and never starts from a nonce it held before.
+The initial nonce is set by the call that completes the account, entirely onchain, using the `sol_get_sysvar` syscall to read the most recent slot hash and height from the `SlotHashes` sysvar: `sha256(seed || latest_slot_entry)`. If an account is closed and the same identity is later re-initialized, the nonce differs, as the slot hash changes in every slot. The header records the slot that call landed in, and `Close` refuses the account in that slot (`FreshVector`), so an account is never closed and created again within one slot, and never starts from a nonce it held before.
 
 ## Closing and Partial Withdraw
 `Close` empties the PDA's lamports into a `close_to` account; the runtime removes an account with no lamports at the end of the transaction. `Withdraw` moves a fixed amount of lamports out; the runtime refuses to leave the account below rent-exemption unless it leaves it empty. A Winternitz or XMSS account closes too, though created again it starts over at its first key (see [Key rotation](#key-rotation)).
@@ -411,9 +431,8 @@ Because the signed digest commits to the entire transaction, the recipient and s
 The `vector-core` crate provides off-chain helpers for constructing Vector transactions, for any verifier. It depends on the program crate itself, so the program ID, the account header and the discriminators come from the program and cannot drift. It exposes `PROGRAM_ID` and the `Scheme` descriptor: a `verifier` address and `verify`, that verifier program's own check, for verifying offline. The `Scheme` constants (`ED25519`, `SECP256K1`, `EIP191`, `FALCON512`, `MLDSA44`, `WINTERNITZ`, `XMSS`), the verifier addresses (`ED25519_VERIFIER`, ...), identities, `initialize` builders and signers are in `vector-adapter`, one module per verifier:
 
 - `find_vector_pda(&scheme, identity)` — derive the canonical Vector PDA (`["vector", sha256(verifier || identity)]`); `vector_seed` is that hash. `find_system_pda(&vector)` — the account's system PDA.
-- `create_initialize_instruction(payer, &scheme, identity)` — generic init-instruction builder. In `vector-adapter`, `create_initialize_ed25519(payer, pubkey)` / `create_initialize_secp256k1_ecdsa(payer, compressed_pubkey)` / `create_initialize_secp256k1_eip191(payer, eth_addr)` / `create_initialize_falcon512(payer, wire_pubkey)` / `create_initialize_mldsa44(payer, public_key)` / `create_initialize_winternitz(payer, public_key)` / `create_initialize_xmss(payer, public_key)` — convenience wrappers; each returns one instruction.
-- `create_prepare_mldsa44(payer, key_account, lamports, public_key)` (`vector-adapter`) — the System `CreateAccount` and the verifier's `Prepare` of an ML-DSA-44 key account (see [ML-DSA-44](#ml-dsa-44)).
-- `create_advance_instructions(&scheme, identity, &digest, signature)` — the `Verify` and the `Advance` of one signer, from a precomputed digest and signature, never expiring. For Winternitz and XMSS use `create_rotating_advance_instructions(&scheme, identity, next_key, &digest, signature)`. `create_multi_advance_instructions(valid_until, &[(signer, &digest, signature)])` does the same for several signers; the first argument is the one `valid_until` for all of them (`NEVER_EXPIRES` for none). A signer is an `AdvanceSigner { scheme, identity, nonce_account, next_key, verify_accounts }` (`AdvanceSigner::new(&scheme, identity)` leaves the last three empty): `nonce_account` names the nonce account it signs over, and `verify_accounts` what its `Verify` takes after the vector account (ML-DSA-44's key account). `create_verify_instruction(&signer, &digest, signature)` and `create_advance_instruction(valid_until, &signers)` build each instruction alone.
+- `create_initialize_instruction(payer, &scheme, identity)` — generic init-instruction builder. `create_initialize_from_instructions(payer, &scheme, identity, source)` — the instructions for an identity that is the data of a source account. In `vector-adapter`, `create_initialize_ed25519(payer, pubkey)` / `create_initialize_secp256k1_ecdsa(payer, compressed_pubkey)` / `create_initialize_secp256k1_eip191(payer, eth_addr)` / `create_initialize_falcon512(payer, wire_pubkey)` / `create_initialize_mldsa44(payer, public_key)` / `create_initialize_winternitz(payer, public_key)` / `create_initialize_xmss(payer, public_key)` — convenience wrappers; each returns one instruction.
+- `create_advance_instructions(&scheme, identity, &digest, signature)` — the `Verify` and the `Advance` of one signer, from a precomputed digest and signature, never expiring. For Winternitz and XMSS use `create_rotating_advance_instructions(&scheme, identity, next_key, &digest, signature)`. `create_multi_advance_instructions(valid_until, &[(signer, &digest, signature)])` does the same for several signers; the first argument is the one `valid_until` for all of them (`NEVER_EXPIRES` for none). A signer is an `AdvanceSigner { scheme, identity, nonce_account, next_key }` (`AdvanceSigner::new(&scheme, identity)` leaves the last two empty): `nonce_account` names the nonce account it signs over. `create_verify_instruction(&signer, &digest, signature)` and `create_advance_instruction(valid_until, &signers)` build each instruction alone.
 - `create_passthrough_instruction(&scheme, identity, sub_ixs)` — assemble the passthrough instruction that replays `sub_ixs` under the PDA's signer seeds; include it among the pre/post instructions so the digest commits to it. `create_system_passthrough_instruction` signs as the system PDA; `create_multi_passthrough_instruction(&[PassthroughSigner::vector(&scheme, identity), PassthroughSigner::system(..)], sub_ixs)` signs for several.
 - `create_close_subinstruction(&scheme, identity, close_to)` / `create_withdraw_subinstruction(&scheme, identity, receiver, lamports)` — sub-instruction builders for embedding inside a `passthrough` payload.
 - `advance_vector_digest(&scheme, nonce, identity, pre, post, fee_payer)` — recompute the SHA-256 digest the on-chain program will check; the `Verify` and the `Advance` go after `pre`. For Winternitz and XMSS use `rotating_advance_vector_digest`. With several signers, compute `advance_message(valid_until, &signers, pre, post, fee_payer)` once, then `signer_digest(&message, nonce, &vector, next_key)` for each. A key signs `signed(&digest)`, which is `"vector:" || digest` (`SIGNED_PREFIX`).
@@ -422,7 +441,7 @@ The `vector-core` crate provides off-chain helpers for constructing Vector trans
 - `verify_advance(valid_until, &[AdvanceEntry], pre, post, fee_payer, slot)` — verify every signer of an advance fully offline with each verifier program's own check: several signers, nonce accounts (`SignerNonce::Account { account, vector }`), expiry (against `slot`), and `AdvanceEntry::current_key` where the check's key is not the identity (a rotated Winternitz/XMSS key, the ML-DSA-44 public key). Returns each signer's digest (= its next nonce). `verify_advance_signature(AdvanceSigner::new(&scheme, identity), nonce, pre, post, fee_payer, signature)` is the one-signer shorthand. See [Offline verification](#offline-verification).
 - `ed25519_pubkey` / `secp256k1_compressed_pubkey` / `secp256k1_eip191_eth_address` / `eth_address_from_pubkey` / `eip191_envelope_hash(digest)` / `falcon512_identity(wire_pubkey)` / `mldsa44_identity(public_key)` / `xmss_identity(public_key)` / `xmss_next_key(public_key, next_leaf)` (`vector-adapter`) — identity/envelope utilities.
 
-Falcon-512, ML-DSA-44, Winternitz and XMSS signing are intentionally left to the caller (the verifier crates are verify-only) — pair with an external signer such as `pqcrypto-falcon` or `fips204` (empty context), sign `signed(&digest)` (its SHA-256 for Winternitz and XMSS), and feed the signature into `create_advance_instructions` (Falcon-512: zero-padded to `FALCON512_SIGNATURE_LEN`) or, for ML-DSA-44, `create_multi_advance_instructions` with the key account in `verify_accounts`.
+Falcon-512, ML-DSA-44, Winternitz and XMSS signing are intentionally left to the caller (the verifier crates are verify-only) — pair with an external signer such as `pqcrypto-falcon` or `fips204` (empty context), sign `signed(&digest)` (its SHA-256 for Winternitz and XMSS), and feed the signature into `create_advance_instructions` (Falcon-512: zero-padded to `FALCON512_SIGNATURE_LEN`).
 
 ### TypeScript (`@blueshift-gg/vector`)
 
@@ -430,8 +449,7 @@ The TypeScript SDK mirrors the Rust SDK and exposes the same `Scheme` objects (`
 
 - `findVectorPda(scheme, identity)` — derive the canonical Vector PDA; `vectorSeed` is its hash. `findSystemPda(vector)` — the account's system PDA.
 - `fetchVectorAccount(connection, scheme, identity)` — fetch and deserialize the account (`VECTOR_HEADER_LEN` is 112; `created` is the slot it was created in).
-- `createInitializeInstruction(payer, scheme, identity)` — generic init builder. `createInitializeEd25519(payer, pubkey)` / `createInitializeSecp256k1(payer, compressedPubkey)` / `createInitializeEip191(payer, ethAddress)` / `createInitializeFalcon512(payer, wirePubkey)` / `createInitializeMlDsa44(payer, publicKey)` / `createInitializeWinternitz(payer, publicKey)` / `createInitializeXmss(payer, publicKey)` — convenience wrappers; each returns one instruction.
-- `createPrepareMlDsa44(payer, keyAccount, lamports, publicKey)` — the System `CreateAccount` and the verifier's `Prepare` of an ML-DSA-44 key account.
+- `createInitializeInstruction(payer, scheme, identity)` — generic init builder. `createInitializeFromInstructions(payer, scheme, identity, source)` — the instructions for an identity that is the data of a source account. `createInitializeEd25519(payer, pubkey)` / `createInitializeSecp256k1(payer, compressedPubkey)` / `createInitializeEip191(payer, ethAddress)` / `createInitializeFalcon512(payer, wirePubkey)` / `createInitializeMlDsa44(payer, publicKey)` / `createInitializeWinternitz(payer, publicKey)` / `createInitializeXmss(payer, publicKey)` — convenience wrappers; each returns one instruction.
 - `createAdvanceInstructions(scheme, identity, digest, signature)` — the `Verify` and the `Advance` of one signer, from a precomputed digest and signature. For Winternitz and XMSS use `createRotatingAdvanceInstructions(scheme, identity, nextKey, digest, signature)`. `createMultiAdvanceInstructions([{ scheme, identity, nonceAccount?, nextKey?, verifyAccounts?, digest, signature }])` does the same for several signers. `createVerifyInstruction(signer, digest, signature)` and `createAdvanceInstruction(signers)` build each instruction alone.
 - `createPassthroughInstruction(scheme, identity, subIxs)` — assemble the passthrough instruction that replays `subIxs` under the PDA's signer seeds; include it among the pre/post instructions so the digest commits to it. `createSystemPassthroughInstruction` signs as the system PDA; `createMultiPassthroughInstruction([{ scheme, identity, system? }], subIxs)` signs for several.
 - `createCloseSubinstruction(scheme, identity, closeTo)` / `createWithdrawSubinstruction(scheme, identity, receiver, lamports)` — sub-instruction builders.
@@ -440,7 +458,7 @@ The TypeScript SDK mirrors the Rust SDK and exposes the same `Scheme` objects (`
 - `signAdvanceInstructionsEip191(privateKey, nonce, pre, post, feePayer?)` — sign with EIP-191 secp256k1.
 - `signAdvanceInstructionsSecp256k1(privateKey, nonce, pre, post, feePayer?)` — sign with plain secp256k1 ECDSA.
 - `signAdvanceInstructionsFalcon512(keypair, nonce, pre, post, feePayer?)` — sign with Falcon-512 (post-quantum) via [`@noble/post-quantum/falcon.js`](https://github.com/paulmillr/noble-post-quantum); plus `falcon512Keygen`, `falcon512PublicKey`, `falcon512Identity(wirePubkey)`.
-- `signAdvanceInstructionsMlDsa44(keypair, keyAccount, nonce, pre, post, feePayer?)` — sign with ML-DSA-44 (FIPS 204, post-quantum) via `@noble/post-quantum/ml-dsa.js`, empty context; `keyAccount` holds the prepared key. Plus `mldsa44Keygen`, `mldsa44PublicKey`, `mldsa44Identity(publicKey)`.
+- `signAdvanceInstructionsMlDsa44(keypair, nonce, pre, post, feePayer?)` — sign with ML-DSA-44 (FIPS 204, post-quantum) via `@noble/post-quantum/ml-dsa.js`, empty context. Plus `mldsa44Keygen`, `mldsa44PublicKey`, `mldsa44Identity(publicKey)`.
 - `signAdvanceInstructionsWinternitz(signer, identity, nonce, nextKey, pre, post, feePayer?)` / `signAdvanceInstructionsXmss(...)` — sign with a caller's persistent signer (see [Key rotation](#key-rotation)); plus `xmssIdentity(publicKey)`, `xmssNextKey(publicKey, nextLeaf)`.
 - `signDigestEd25519(key, digest)` / `signDigestSecp256k1` / `signDigestEip191` / `signDigestFalcon512` / `signDigestMlDsa44` / `signDigestWinternitz` / `signDigestXmss` — sign one signer's `signerDigest` and return the signature, for an advance with several signers: pass the digests and signatures to `createMultiAdvanceInstructions`.
 - `signedNonce(nonce, vectorNonce)` / `createInitializeNonceInstruction(nonceAccount, vector)` / `createCloseSubinstruction(scheme, identity, closeTo, nonceAccount?)` / `NONCE_ACCOUNT_LEN` / `NonceAccount.fromAccountData(data)` / `fetchNonceAccount(connection, nonceAccount)` — nonce accounts.

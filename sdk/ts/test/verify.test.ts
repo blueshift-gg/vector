@@ -5,7 +5,7 @@
  * with `crates/core/tests/verify.rs`.
  */
 import { describe, test, expect } from "vitest";
-import { PublicKey, TransactionInstruction } from "@solana/web3.js";
+import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { bytesToHex } from "@noble/hashes/utils";
 
@@ -21,15 +21,16 @@ import {
   falcon512Keygen,
   mldsa44Keygen,
   createInitializeMlDsa44,
-  createPrepareMlDsa44,
   mldsa44Identity,
-  MLDSA44_PREPARED_LEN,
-  MLDSA44_VERIFIER,
+  MLDSA44_IDENTITY_LEN,
   MLDSA44,
+  MLDSA44_VERIFIER,
+  PROGRAM_ID,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   findVectorPda,
   revocationDigest,
+  vectorSeed,
   secp256k1CompressedPubkey,
   signDigestEip191,
   signAdvanceInstructionsEd25519,
@@ -45,6 +46,8 @@ import {
   SignatureVerificationError,
   verifyAdvanceSignature,
 } from "../src/index.js";
+
+import { sha256 } from "../src/bytes.js";
 
 const NONCE = new Uint8Array(32).fill(0x01);
 const SYSTEM_PROGRAM = new PublicKey("11111111111111111111111111111111");
@@ -168,18 +171,15 @@ describe("sign → verify round trips", () => {
     ).toThrow(SignatureVerificationError);
   });
 
-  test("mldsa44 (hash of the key as identity, the key to check, empty context)", () => {
+  test("mldsa44 (the prepared key as identity, the public key offline, empty context)", () => {
     const keypair = mldsa44Keygen(new Uint8Array(32).fill(0x44));
     const identity = mldsa44Identity(keypair.publicKey);
     const signer = { scheme: MLDSA44, identity, current: keypair.publicKey };
-    const keyAccount = addr(0x55);
     const { pre, post } = fixedIxLists();
 
-    const instructions = signAdvanceInstructionsMlDsa44(keypair, keyAccount, NONCE, pre, post);
-    // The Verify names the key account after the vector account.
+    const instructions = signAdvanceInstructionsMlDsa44(keypair, NONCE, pre, post);
     expect(instructions[0].keys.map(({ pubkey }) => pubkey.toBase58())).toEqual([
       findVectorPda(MLDSA44, identity)[0].toBase58(),
-      keyAccount.toBase58(),
     ]);
     const signature = sigOf(instructions);
     expect(signature.length).toBe(2420);
@@ -191,27 +191,54 @@ describe("sign → verify round trips", () => {
     expect(() => verifyAdvanceSignature(signer, badNonce, pre, post, signature)).toThrow(
       SignatureVerificationError
     );
-    const tampered = new Uint8Array(signature);
-    tampered[100] ^= 0x01;
-    expect(() => verifyAdvanceSignature(signer, NONCE, pre, post, tampered)).toThrow(
-      SignatureVerificationError
-    );
+    // A flipped bit in the challenge, in the response and in the hint.
+    for (const at of [0, 100, 2419]) {
+      const tampered = new Uint8Array(signature);
+      tampered[at] ^= 0x01;
+      expect(() => verifyAdvanceSignature(signer, NONCE, pre, post, tampered)).toThrow(
+        SignatureVerificationError
+      );
+    }
+    // Another key's public key is not the identity's, and its signature is
+    // not this key's.
+    const other = mldsa44Keygen(new Uint8Array(32).fill(0x45));
+    expect(() =>
+      verifyAdvanceSignature({ ...signer, current: other.publicKey }, NONCE, pre, post, signature)
+    ).toThrow(SignatureVerificationError);
+    expect(MLDSA44.verify(other.publicKey, { digest, signature }, mldsa44Identity(other.publicKey))).toBe(false);
+    // Nor does the identity stand in for the public key.
+    expect(() => verifyAdvanceSignature({ scheme: MLDSA44, identity }, NONCE, pre, post, signature)).toThrow();
 
-    // The account stores the 64-byte hash; the key is prepared into an
-    // account of the verifier, which signs its own creation.
-    expect(createInitializeMlDsa44(addr(0x33), keypair.publicKey).data.length).toBe(1 + 32 + 64);
-    const [create, prepare] = createPrepareMlDsa44(addr(0x33), keyAccount, 1, keypair.publicKey);
-    expect(Number(new DataView(create.data.buffer, create.data.byteOffset).getBigUint64(12, true))).toBe(
-      MLDSA44_PREPARED_LEN
+    // One transaction: the verifier prepares the key into a scratch account,
+    // three `initialize`s copy it from there, and the verifier closes it.
+    const [payer, scratch] = [addr(0x33), addr(0x34)];
+    const initialize = createInitializeMlDsa44(payer, scratch, 7, keypair.publicKey);
+    expect(initialize.map(({ programId }) => programId.toBase58())).toEqual(
+      [SystemProgram.programId, MLDSA44_VERIFIER, PROGRAM_ID, PROGRAM_ID, PROGRAM_ID, MLDSA44_VERIFIER].map(
+        (id) => id.toBase58()
+      )
     );
-    expect(prepare.programId.equals(MLDSA44_VERIFIER)).toBe(true);
-    expect(prepare.keys).toEqual([{ pubkey: keyAccount, isSigner: true, isWritable: true }]);
-    expect(prepare.data).toEqual(keypair.publicKey);
+    expect(new Uint8Array(initialize[1].data)).toEqual(keypair.publicKey);
+    for (const copy of initialize.slice(2, 5)) {
+      expect(new Uint8Array(copy.data)).toEqual(Uint8Array.of(2, ...MLDSA44_VERIFIER.toBytes()));
+      expect(copy.keys.map(({ pubkey }) => pubkey.toBase58())).toEqual(
+        [payer, findVectorPda(MLDSA44, identity)[0], SystemProgram.programId, scratch].map((key) => key.toBase58())
+      );
+    }
+    expect(initialize[5].data.length).toBe(0);
+    expect(initialize[5].keys.map(({ pubkey }) => pubkey.toBase58())).toEqual([scratch, payer].map((key) => key.toBase58()));
 
-    // Shared with tests/mldsa44.rs: identity, PDA and digest.
+    // Shared with the Rust client: the prepared key, its seed and PDA.
     const pinnedIdentity = mldsa44Identity(new Uint8Array(1312).fill(0x44));
+    expect(pinnedIdentity.length).toBe(MLDSA44_IDENTITY_LEN);
+    expect(Buffer.from(sha256(pinnedIdentity)).toString("hex")).toBe(
+      "d854c96cb4ee10c6b57efad2934902fda033eb4c47709c59e815fc090337ab01"
+    );
+    expect(Buffer.from(vectorSeed(MLDSA44, pinnedIdentity)).toString("hex")).toBe(
+      "a50f9bbb90370dcd603debdeb8c08cae2f1421cd2030961e526cdf8076c669b2"
+    );
     const [pda, bump] = findVectorPda(MLDSA44, pinnedIdentity);
-    expect(pda.toString()).toBe("J2XavezdxHuVH3XAvTcNbg3saPEHfrwZDpakfYBG5jUW");
+    expect(pda.toString()).toBe("H5JWFnn11nnKqGojgC6J6XGPC25to45nNYhs3xVJu7uc");
     expect(bump).toBe(253);
     const passthrough = createPassthroughInstruction(MLDSA44, pinnedIdentity, [
       createWithdrawSubinstruction(MLDSA44, pinnedIdentity, addr(9), 1234n),
@@ -220,7 +247,7 @@ describe("sign → verify round trips", () => {
       MLDSA44, new Uint8Array(32).fill(255), pinnedIdentity, [], [passthrough]
     );
     expect(Buffer.from(pinned).toString("hex")).toBe(
-      "ac60290cff3acf72e861010faa3e24dd05722ed4492393ab9ef21ce1ebc8b503"
+      "a543c318c650f2dd3dbc8365fee31619bdb325ac7b98f4887198d1293f882370"
     );
   });
 });

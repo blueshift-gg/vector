@@ -82,7 +82,7 @@ function checkEntryOf(
   }
   let ok = false;
   try {
-    ok = scheme.verify(key, entry);
+    ok = scheme.verify(key, entry, identity);
   } catch (error) {
     if (error instanceof VerifyError) throw error;
   }
@@ -103,7 +103,7 @@ const present = (nextKey?: Uint8Array) => (nextKey?.length ? nextKey : undefined
  * nonces. `validUntil` is the advance's expiry, which every signature
  * covers (default never expires). Pass `feePayer` when it is also an account of one of the instructions: the
  * runtime then marks it a writable signer there, and the digest covers that
- * flag. `signer.current` is what the scheme's check takes as the key, when
+ * flag. `signer.current` is what the scheme's check takes as the key when
  * that is not the identity: for Winternitz and XMSS what the account stores
  * now, for ML-DSA-44 the public key. For an advance with several signers use
  * {@link verifyAdvanceTransaction}.
@@ -143,9 +143,8 @@ export type VectorState = {
   /** Its current nonce: the first 32 bytes of its account data. */
   nonce: Uint8Array;
   /**
-   * What its scheme's check takes as the key, when that is not the identity:
-   * for Winternitz and XMSS what it stores now after its header, for
-   * ML-DSA-44 the public key.
+   * What it stores now after its header, when that is not the identity:
+   * Winternitz and XMSS.
    */
   current?: Uint8Array;
 };

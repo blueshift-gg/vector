@@ -2,35 +2,43 @@
 //! and an empty context. See [`vector_verifier`].
 //!
 //! Verifying against the 1,312-byte public key expands it first, at about a
-//! million compute units. So a key is prepared once, by `Prepare`, into an
-//! account of this program, and `Verify` reads it there.
+//! million compute units. So the identity is the key already expanded, its
+//! prepared form: 20,544 bytes, more than a transaction carries.
 //!
-//! The identity is the public key's 64-byte hash (`tr` in FIPS 204), which
-//! a prepared key ends with. A vector account names the key by it, and any
-//! account that holds that key prepared will do: only `Prepare` writes one,
-//! from the key itself.
+//! `Prepare` expands a public key into a scratch account of this program,
+//! Vector's `Initialize` copies it from there into the vector account, and
+//! `Close` returns the scratch account's lamports: one transaction, signed
+//! by the scratch account, so no one else writes or closes it.
 //!
-//! The two instructions are told apart by the length of their data.
+//! Vector does not check that an identity is the expansion of a public
+//! key. It need not: the address of an account commits to its identity, so
+//! an account is of a key only if its address is the one that key's
+//! expansion gives. Any other identity is a key of its creator's own
+//! making.
+//!
+//! The three instructions are told apart by the length of their data.
 //!
 //! # Prepare
 //!
 //! Accounts:
 //!
-//! 1. key: [signer, mut]  of this program, [`PREPARED_LEN`] bytes: created
-//!    by a System `CreateAccount` in the same transaction, which it signs
-//!    too, so no one writes it in between
+//! 1. scratch: [signer, mut]  of this program, [`IDENTITY_LEN`] bytes
 //!
 //! Parameters: the public key, [`PUBLIC_KEY_LEN`] bytes.
 //!
-//! # Verify
+//! # Close
 //!
 //! Accounts:
 //!
-//! 1. vector
-//! 2. key: the prepared key
+//! 1. scratch:  [signer, mut]
+//! 2. receiver: [mut]
 //!
-//! Parameters: an [`Entry`]. A signature is 2,420 bytes, over `"vector:" ||
-//! digest`.
+//! Parameters: none.
+//!
+//! # Verify
+//!
+//! See [`vector_verifier::verify`]. A signature is 2,420 bytes, over
+//! `"vector:" || digest`.
 #![no_std]
 
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
@@ -50,45 +58,53 @@ pinocchio::nostd_panic_handler!();
 declare_id!("8pDjwAqThtE93dqcF4oa9ijsnQyiZV7qBcTuqJ6Hh59x");
 
 /// A prepared key, with SHAKE128/256 as FIPS 204 specifies.
-pub type PreparedKey = PreparedVerifyingKey<false>;
+type PreparedKey = PreparedVerifyingKey<false>;
 
-/// Length of the public key `Prepare` takes.
+/// Length of a public key.
 pub const PUBLIC_KEY_LEN: usize = VerifyingKey::<false>::BYTE_LEN;
 
-/// Length of a key account: the prepared key.
-pub const PREPARED_LEN: usize = PreparedKey::BYTE_LEN;
+/// Length of the identity: the prepared key.
+pub const IDENTITY_LEN: usize = PreparedKey::BYTE_LEN;
 
-/// Length of the identity: the public key's hash.
-pub const IDENTITY_LEN: usize = 64;
+/// The identity of a public key: what its account stores.
+#[cfg(not(target_os = "solana"))]
+pub fn prepare(public_key: &[u8; PUBLIC_KEY_LEN]) -> [u8; IDENTITY_LEN] {
+    VerifyingKey::<false>::from_bytes(public_key)
+        .prepare()
+        .to_bytes()
+}
 
 pub fn process_instruction(
     program_id: &Address,
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
+    if instruction_data.is_empty() {
+        return close(accounts);
+    }
     match VerifyingKey::ref_from_bytes(instruction_data) {
         // As long as a public key, which no `Entry` of a signature is.
-        Ok(public_key) => prepare(program_id, accounts, public_key),
-        Err(_) => verify(program_id, accounts, instruction_data),
+        Ok(public_key) => prepare_into(program_id, accounts, public_key),
+        Err(_) => vector_verifier::verify(accounts, instruction_data, verify),
     }
 }
 
-/// `Prepare`: expand `public_key` into the key account.
-fn prepare(
+/// `Prepare`: expand `public_key` into the scratch account.
+fn prepare_into(
     program_id: &Address,
     accounts: &mut [AccountView],
     public_key: &VerifyingKey<false>,
 ) -> ProgramResult {
-    let [key, ..] = accounts else {
+    let [scratch] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    if !key.is_signer() {
+    if !scratch.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
     }
-    if !key.owned_by(program_id) {
+    if !scratch.owned_by(program_id) {
         return Err(ProgramError::InvalidAccountOwner);
     }
-    let mut data = key.try_borrow_mut()?;
+    let mut data = scratch.try_borrow_mut()?;
     // Written in place: a prepared key is too big for the stack.
     let prepared =
         PreparedKey::mut_from_bytes(&mut data).map_err(|_| ProgramError::InvalidAccountData)?;
@@ -96,31 +112,34 @@ fn prepare(
     Ok(())
 }
 
-/// `Verify`: see [`vector_verifier::verify`], with the key account second.
-fn verify(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
-    let key = accounts.get(1).ok_or(ProgramError::NotEnoughAccountKeys)?;
-    // Only `Prepare` writes an account of this program.
-    if !key.owned_by(program_id) {
-        return Err(ProgramError::InvalidAccountOwner);
+/// `Close`: send the scratch account's lamports to the receiver. The
+/// runtime refuses to debit an account that is not this program's.
+fn close(accounts: &mut [AccountView]) -> ProgramResult {
+    let [scratch, receiver] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    if !scratch.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
     }
-    let key = key.try_borrow()?;
-    // Read in place, as 32-bit coefficients: account data is aligned.
-    let key = PreparedKey::ref_from_bytes(&key).map_err(|_| ProgramError::InvalidAccountData)?;
-    vector_verifier::verify(accounts, data, |identity, entry| {
-        check(key, identity, entry)
-    })
+    let lamports = receiver
+        .lamports()
+        .checked_add(scratch.lamports())
+        .ok_or(ProgramError::ArithmeticOverflow)?;
+    scratch.set_lamports(0);
+    receiver.set_lamports(lamports);
+    Ok(())
 }
 
-/// Check that `key` is the key `identity` names, and that it signed
-/// `entry`'s digest.
-pub fn check(key: &PreparedKey, identity: &[u8], entry: &Entry) -> ProgramResult {
+/// Check that the key `identity` signed `entry`'s digest.
+pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
     // The key never changes.
     if entry.next_key.is_some() {
         return Err(ProgramError::InvalidInstructionData);
     }
-    if identity != key.public_key_hash() {
-        return Err(ProgramError::InvalidAccountData);
-    }
+    // Read in place, as 32-bit coefficients: the header keeps the identity
+    // aligned.
+    let key =
+        PreparedKey::ref_from_bytes(identity).map_err(|_| ProgramError::InvalidAccountData)?;
     let signature = Signature::ref_from_bytes(entry.signature)
         .map_err(|_| ProgramError::InvalidInstructionData)?;
     key.verify(&signed(entry.digest), signature)

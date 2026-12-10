@@ -37,8 +37,7 @@ pub struct Scheme {
     /// The verifier program. An account's address commits to it.
     pub verifier: Address,
     /// Check that `key` signed `entry`'s digest and may become its next
-    /// key. `key` is what the account stores after its header, except where
-    /// the scheme says otherwise (ML-DSA-44: the public key).
+    /// key. `key` is what the account stores after its header.
     pub verify: fn(key: &[u8], entry: &Entry) -> ProgramResult,
 }
 

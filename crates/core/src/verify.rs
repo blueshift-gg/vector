@@ -87,10 +87,9 @@ pub struct AdvanceEntry<'a> {
     pub nonce: SignerNonce,
     /// Its signature, as it is in its `Verify`.
     pub signature: &'a [u8],
-    /// What its scheme's check takes as the key, when that is not the
-    /// identity: for an account whose key changes (Winternitz, XMSS), what
-    /// it stores now if it has advanced since it was created; for ML-DSA-44,
-    /// the public key.
+    /// What the account stores now, when that is not the identity: for an
+    /// account whose key changes (Winternitz, XMSS), if it has advanced
+    /// since it was created.
     pub current_key: Option<&'a [u8]>,
 }
 

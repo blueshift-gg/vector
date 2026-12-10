@@ -8,6 +8,8 @@ pub use passthrough::Passthrough;
 
 pub mod initialize;
 pub use initialize::Initialize;
+/// The most an account grows in one instruction.
+pub use pinocchio::account::MAX_PERMITTED_DATA_INCREASE;
 
 pub mod withdraw;
 pub use withdraw::Withdraw;

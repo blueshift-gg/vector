@@ -95,7 +95,7 @@ fn advance_empty() {
 fn advance_round_trips_spl_mint_authority() {
     let key = signing_key();
     let identity = secp256k1_eip191_eth_address(&key);
-    run_round_trip_spl(&EIP191, &identity, &[], |nonce, pre, post| {
+    run_round_trip_spl(&EIP191, &identity, |nonce, pre, post| {
         sign_advance_instructions_secp256k1_eip191(&key, nonce, pre, post, None)
     });
 }

@@ -3,12 +3,13 @@
 
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
+use vector::MAX_PERMITTED_DATA_INCREASE;
 
 use crate::scheme::{
-    find_system_pda, find_vector_pda, Scheme, ADVANCE_DISCRIMINATOR, CLOSE_DISCRIMINATOR,
-    INITIALIZE_DISCRIMINATOR, INITIALIZE_NONCE_DISCRIMINATOR, INSTRUCTIONS_SYSVAR_ID,
-    NEVER_EXPIRES, PASSTHROUGH_DISCRIMINATOR, PROGRAM_ID, SYSTEM_PROGRAM_ID,
-    WITHDRAW_DISCRIMINATOR,
+    find_system_pda, find_vector_pda, Scheme, VectorAccount, ADVANCE_DISCRIMINATOR,
+    CLOSE_DISCRIMINATOR, INITIALIZE_DISCRIMINATOR, INITIALIZE_NONCE_DISCRIMINATOR,
+    INSTRUCTIONS_SYSVAR_ID, NEVER_EXPIRES, PASSTHROUGH_DISCRIMINATOR, PROGRAM_ID,
+    SYSTEM_PROGRAM_ID, WITHDRAW_DISCRIMINATOR,
 };
 
 /// Build an `initialize` instruction for `identity`: the key the account is
@@ -24,11 +25,6 @@ pub fn create_initialize_instruction(
     identity: &[u8],
 ) -> Instruction {
     let (vector, _bump) = find_vector_pda(scheme, identity);
-
-    let mut data = vec![INITIALIZE_DISCRIMINATOR];
-    data.extend_from_slice(scheme.verifier.as_ref());
-    data.extend_from_slice(identity);
-
     Instruction {
         program_id: PROGRAM_ID,
         accounts: vec![
@@ -36,8 +32,36 @@ pub fn create_initialize_instruction(
             AccountMeta::new(vector, false),
             AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
         ],
-        data,
+        data: [
+            &[INITIALIZE_DISCRIMINATOR],
+            scheme.verifier.as_ref(),
+            identity,
+        ]
+        .concat(),
     }
+}
+
+/// Build the `initialize` instructions for an `identity` too long for a
+/// transaction, which is the data of `source`, an account its verifier
+/// filled. An account grows by 10,240 bytes an instruction, so this is the
+/// same instruction as many times as that takes, for one transaction.
+///
+/// Accounts: `[payer, vector_pda, system_program, source]`.
+///
+/// Data: `[INITIALIZE_DISCRIMINATOR, ...verifier]`.
+pub fn create_initialize_from_instructions(
+    payer: &Address,
+    scheme: &Scheme,
+    identity: &[u8],
+    source: &Address,
+) -> Vec<Instruction> {
+    let mut initialize = create_initialize_instruction(payer, scheme, &[]);
+    initialize.accounts[1].pubkey = find_vector_pda(scheme, identity).0;
+    initialize
+        .accounts
+        .push(AccountMeta::new_readonly(*source, false));
+    let len = VectorAccount::HEADER_LEN + identity.len();
+    vec![initialize; len.div_ceil(MAX_PERMITTED_DATA_INCREASE)]
 }
 
 /// One signer of an `advance`: its account, the nonce account it signs
@@ -53,9 +77,6 @@ pub struct AdvanceSigner<'a> {
     pub nonce_account: Option<Address>,
     /// What the account stores next; empty for a key that never changes.
     pub next_key: &'a [u8],
-    /// The accounts its `Verify` takes after the vector account (ML-DSA-44:
-    /// the account that holds the prepared key).
-    pub verify_accounts: &'a [Address],
 }
 
 impl<'a> AdvanceSigner<'a> {
@@ -66,7 +87,6 @@ impl<'a> AdvanceSigner<'a> {
             identity,
             nonce_account: None,
             next_key: &[],
-            verify_accounts: &[],
         }
     }
 }
@@ -129,7 +149,7 @@ pub fn create_multi_advance_instructions(valid_until: u64, signed: &[Signed]) ->
 /// Build one signer's `Verify`: its verifier checks `signature` over
 /// `digest` there.
 ///
-/// Accounts: `[vector_pda, ...verify_accounts]`, all read-only. Data:
+/// Accounts: `[vector_pda]`, read-only. Data:
 /// `[...digest, 0]`, or `[...digest, 1, ...next_key]`, then the signature.
 pub fn create_verify_instruction(
     signer: &AdvanceSigner,
@@ -143,10 +163,7 @@ pub fn create_verify_instruction(
     data.extend_from_slice(signature);
     Instruction {
         program_id: signer.scheme.verifier,
-        accounts: std::iter::once(&vector)
-            .chain(signer.verify_accounts)
-            .map(|account| AccountMeta::new_readonly(*account, false))
-            .collect(),
+        accounts: vec![AccountMeta::new_readonly(vector, false)],
         data,
     }
 }

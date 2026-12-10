@@ -23,6 +23,9 @@ mod falcon512;
 mod mldsa44;
 
 #[cfg(test)]
+mod initialize;
+
+#[cfg(test)]
 mod schemes;
 
 #[cfg(test)]

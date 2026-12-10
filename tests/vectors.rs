@@ -73,12 +73,9 @@ struct Signer {
     identity: Vec<u8>,
     nonce: [u8; 32],
     next_key: Vec<u8>,
-    /// What its scheme's offline check takes in place of the identity
-    /// (ML-DSA-44: the public key).
-    current_key: Option<Vec<u8>>,
-    /// What its `Verify` takes after the vector account (ML-DSA-44: the key
-    /// account).
-    verify_accounts: Vec<Address>,
+    /// What the fixture holds in place of the identity, where that is too
+    /// long to (ML-DSA-44): the public key it is prepared from.
+    public_key: Option<Vec<u8>>,
 }
 
 impl Signer {
@@ -94,8 +91,6 @@ struct Setup {
     fee_payer: Address,
     nonce_account: Address,
     nonce_account_nonce: [u8; 32],
-    /// The account that holds the ML-DSA-44 key prepared.
-    mldsa_key_account: Address,
 }
 
 impl Setup {
@@ -104,7 +99,6 @@ impl Setup {
             fee_payer: Address::new_from_array([0x0f; 32]),
             nonce_account: Address::new_from_array([0x0e; 32]),
             nonce_account_nonce: [0xee; 32],
-            mldsa_key_account: Address::new_from_array([0x0d; 32]),
         }
     }
 
@@ -127,7 +121,6 @@ impl Setup {
             .map(|signer| AdvanceSigner {
                 nonce_account: signer.is_ed25519().then_some(self.nonce_account),
                 next_key: &signer.next_key,
-                verify_accounts: &signer.verify_accounts,
                 ..AdvanceSigner::new(&signer.scheme, &signer.identity)
             })
             .collect()
@@ -214,9 +207,8 @@ impl Setup {
                 let (vector, bump) = find_vector_pda(&signer.scheme, &signer.identity);
                 json!({
                     "verifier": signer.scheme.verifier.to_string(),
-                    "identity": hex(&signer.identity),
-                    "currentKey": signer.current_key.as_deref().map(hex),
-                    "verifyAccounts": signer.verify_accounts.iter().map(Address::to_string).collect::<Vec<_>>(),
+                    "identity": signer.public_key.is_none().then(|| hex(&signer.identity)),
+                    "publicKey": signer.public_key.as_deref().map(hex),
                     "vector": vector.to_string(),
                     "bump": bump,
                     "seed": hex(&vector_seed(&signer.scheme, &signer.identity)),
@@ -254,7 +246,7 @@ fn regenerate_vectors() {
         falcon512_identity(falcon_pk.as_bytes().try_into().unwrap())
             .unwrap()
             .to_vec(),
-        mldsa44_identity(&mldsa_pk).to_vec(),
+        mldsa44_identity(&mldsa_pk),
         winternitz.verifying_key().to_bytes().to_vec(),
         xmss_identity(&xmss.verifying_key().to_bytes()).to_vec(),
     ];
@@ -281,11 +273,7 @@ fn regenerate_vectors() {
                 identity,
                 nonce: [0x10 + i as u8; 32],
                 next_key,
-                current_key: mldsa.then(|| mldsa_pk.to_vec()),
-                verify_accounts: mldsa
-                    .then_some(setup.mldsa_key_account)
-                    .into_iter()
-                    .collect(),
+                public_key: mldsa.then(|| mldsa_pk.to_vec()),
             }
         })
         .collect();
@@ -361,20 +349,18 @@ fn vectors_are_what_the_program_and_sdk_compute() {
         .zip(SCHEMES)
         .map(|(signer, scheme)| {
             assert_eq!(address(&signer["verifier"]), scheme.verifier);
+            let public_key = signer["publicKey"]
+                .as_str()
+                .map(|_| unhex(&signer["publicKey"]));
             Signer {
                 scheme,
-                identity: unhex(&signer["identity"]),
+                identity: match &public_key {
+                    Some(public_key) => mldsa44_identity(public_key[..].try_into().unwrap()),
+                    None => unhex(&signer["identity"]),
+                },
                 nonce: unhex(&signer["nonce"]).try_into().unwrap(),
                 next_key: unhex(&signer["nextKey"]),
-                current_key: signer["currentKey"]
-                    .as_str()
-                    .map(|_| unhex(&signer["currentKey"])),
-                verify_accounts: signer["verifyAccounts"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(address)
-                    .collect(),
+                public_key,
             }
         })
         .collect();
@@ -392,9 +378,8 @@ fn vectors_are_what_the_program_and_sdk_compute() {
         .iter()
         .zip(&signers)
         .zip(&signatures)
-        .map(|((&signer, of), signature)| AdvanceEntry {
-            current_key: of.current_key.as_deref(),
-            ..AdvanceEntry::new(
+        .map(|((&signer, of), signature)| {
+            AdvanceEntry::new(
                 signer,
                 SignerNonce::Signed(setup.signed_over(of)),
                 signature,

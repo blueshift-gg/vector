@@ -199,7 +199,7 @@ fn advance_empty() {
 #[test]
 fn advance_round_trips_spl_mint_authority() {
     let (sk, identity) = keypair();
-    run_round_trip_spl(&FALCON512, &identity, &[], |nonce, pre, post| {
+    run_round_trip_spl(&FALCON512, &identity, |nonce, pre, post| {
         let digest = advance_vector_digest(&FALCON512, nonce, &identity, pre, post, None);
         create_advance_instructions(&FALCON512, &identity, &digest, &sign(&digest, &sk))
     });

@@ -14,6 +14,7 @@ import {
   Scheme,
   findSystemPda,
   findVectorPda,
+  VECTOR_HEADER_LEN,
   PROGRAM_ID,
   INITIALIZE_DISCRIMINATOR,
   ADVANCE_DISCRIMINATOR,
@@ -24,6 +25,9 @@ import {
 } from "./scheme.js";
 
 // ── Initialize ───────────────────────────────────────────────────────
+
+/** The most an account grows in one instruction. */
+const MAX_PERMITTED_DATA_INCREASE = 10240;
 
 /**
  * Build an `initialize` instruction for `identity`: the key the account is
@@ -49,14 +53,42 @@ export function createInitializeInstruction(
   });
 }
 
+/**
+ * Build the `initialize` instructions for an `identity` too long for a
+ * transaction, which is the data of `source`, an account its verifier
+ * filled. An account grows by 10,240 bytes an instruction, so this is the
+ * same instruction as many times as that takes, for one transaction.
+ *
+ * Accounts: `[payer, vector_pda, system_program, source]`.
+ * Data: `[INITIALIZE_DISCRIMINATOR, ...verifier]`.
+ */
+export function createInitializeFromInstructions(
+  payer: PublicKey,
+  scheme: Scheme,
+  identity: Uint8Array,
+  source: PublicKey
+): TransactionInstruction[] {
+  const [vectorPda] = findVectorPda(scheme, identity);
+  const initialize = new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: payer, isSigner: true, isWritable: true },
+      { pubkey: vectorPda, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: source, isSigner: false, isWritable: false },
+    ],
+    data: concatBytes(Uint8Array.of(INITIALIZE_DISCRIMINATOR), scheme.verifier.toBytes()),
+  });
+  const calls = Math.ceil((VECTOR_HEADER_LEN + identity.length) / MAX_PERMITTED_DATA_INCREASE);
+  return Array.from({ length: calls }, () => initialize);
+}
+
 // ── Advance ──────────────────────────────────────────────────────────
 
 /**
  * One signer of an `advance`: its account, the nonce account it signs over if
- * not its own nonce, for a scheme whose key rotates (Winternitz, XMSS) what
- * the account stores next, and the accounts its `Verify` takes after the
- * vector account (ML-DSA-44: the account that holds the prepared key). The
- * expiry is the advance's, not a signer's.
+ * not its own nonce, and for a scheme whose key rotates (Winternitz, XMSS)
+ * what the account stores next. The expiry is the advance's, not a signer's.
  */
 export type AdvanceSigner = {
   scheme: Scheme;
@@ -64,7 +96,6 @@ export type AdvanceSigner = {
   identity: Uint8Array;
   nonceAccount?: PublicKey;
   nextKey?: Uint8Array;
-  verifyAccounts?: PublicKey[];
 };
 
 /**
@@ -132,7 +163,7 @@ export function createMultiAdvanceInstructions(
  * Build one signer's `Verify`: its verifier checks `signature` over `digest`
  * there.
  *
- * Accounts: `[vector_pda, ...verifyAccounts]`, all read-only. Data:
+ * Accounts: `[vector_pda]`, read-only. Data:
  * `[...digest, 0]`, or `[...digest, 1, ...nextKey]`, then the signature.
  */
 export function createVerifyInstruction(
@@ -140,14 +171,10 @@ export function createVerifyInstruction(
   digest: Uint8Array,
   signature: Uint8Array
 ): TransactionInstruction {
-  const { scheme, identity, nextKey = new Uint8Array(), verifyAccounts = [] } = signer;
+  const { scheme, identity, nextKey = new Uint8Array() } = signer;
   return new TransactionInstruction({
     programId: scheme.verifier,
-    keys: [findVectorPda(scheme, identity)[0], ...verifyAccounts].map((pubkey) => ({
-      pubkey,
-      isSigner: false,
-      isWritable: false,
-    })),
+    keys: [{ pubkey: findVectorPda(scheme, identity)[0], isSigner: false, isWritable: false }],
     data: concatBytes(digest, Uint8Array.of(Number(nextKey.length !== 0)), nextKey, signature),
   });
 }

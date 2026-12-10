@@ -22,6 +22,7 @@ pub const VECTOR_SEED: &[u8] = b"vector";
 /// nonce:    [u8; 32]  // offset   0 — what the next signature must be made over
 /// seed:     [u8; 32]  // offset  32 — sha256 of the verifier and the first identity
 /// verifier: [u8; 32]  // offset  64 — the program that checks its signatures
+///                                   (zero until the identity is whole)
 /// created:  u64       // offset  96 — the slot it was created in
 /// bump:     u8        // offset 104 — PDA bump seed
 /// system_bump: u8     // offset 105 — bump of the account's system PDA
@@ -80,9 +81,10 @@ impl VectorAccount {
 
     /// The header at the start of a vector account's data.
     ///
-    /// Anyone can assign an account of zeros to the program. Its verifier is
-    /// then the zero address, which `Initialize` never stores, so it is not
-    /// a vector account.
+    /// The zero address is no verifier: `Initialize` refuses it. So an
+    /// account whose verifier is zero is not a vector account: one of zeros
+    /// that anyone assigned to the program, or one whose identity
+    /// `Initialize` has not finished writing.
     pub fn header(data: &[u8]) -> Result<&Self, ProgramError> {
         let header = data
             .get(..Self::HEADER_LEN)
@@ -106,21 +108,12 @@ impl VectorAccount {
     /// Split a vector account's data into its header and its identity.
     pub fn split(data: &mut [u8]) -> Result<(&mut Self, &mut [u8]), ProgramError> {
         Self::header(data)?;
-        Self::parts(data)
+        Self::unfinished(data)
     }
 
-    /// Make the zeroed `data` of a new account a vector account of
-    /// `verifier`, and [`split`](Self::split) it.
-    pub fn create<'a>(
-        data: &'a mut [u8],
-        verifier: &[u8; 32],
-    ) -> Result<(&'a mut Self, &'a mut [u8]), ProgramError> {
-        let (header, identity) = Self::parts(data)?;
-        header.verifier = *verifier;
-        Ok((header, identity))
-    }
-
-    fn parts(data: &mut [u8]) -> Result<(&mut Self, &mut [u8]), ProgramError> {
+    /// [`split`](Self::split) data that may not be a vector account yet,
+    /// for `Initialize` to make it one.
+    pub fn unfinished(data: &mut [u8]) -> Result<(&mut Self, &mut [u8]), ProgramError> {
         let (header, identity) = data
             .split_at_mut_checked(Self::HEADER_LEN)
             .ok_or(ProgramError::InvalidAccountData)?;

@@ -103,7 +103,7 @@ fn advance_empty() {
 fn advance_round_trips_spl_mint_authority() {
     let key = signing_key();
     let pubkey = ed25519_pubkey(&key);
-    run_round_trip_spl(&ED25519, &pubkey, &[], |nonce, pre, post| {
+    run_round_trip_spl(&ED25519, &pubkey, |nonce, pre, post| {
         sign_advance_instructions_ed25519(&key, nonce, pre, post, None)
     });
 }

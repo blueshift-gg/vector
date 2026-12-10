@@ -13,6 +13,7 @@ import {
   EIP191,
   FALCON512,
   MLDSA44,
+  mldsa44Identity,
   SECP256K1,
   WINTERNITZ,
   XMSS,
@@ -55,11 +56,13 @@ const nonceAccount = new PublicKey(fixture.nonceAccount);
 const nonceAccountNonce = bytes(fixture.nonceAccountNonce);
 const listed = fixture.signers.map((signer: any, i: number) => ({
   scheme: SCHEMES[i],
-  identity: bytes(signer.identity),
+  // ML-DSA-44's is 20,544 bytes: the fixture gives the public key, and the
+  // seed and address below check that it is prepared here as in Rust.
+  identity: signer.identity ? bytes(signer.identity) : mldsa44Identity(bytes(signer.publicKey)),
+  // Offline, its check takes the public key.
+  current: signer.publicKey ? bytes(signer.publicKey) : undefined,
   nonce: bytes(signer.nonce),
   nextKey: bytes(signer.nextKey),
-  // What the scheme's check takes as the key, when not the identity.
-  current: signer.currentKey ? bytes(signer.currentKey) : undefined,
   digest: bytes(signer.digest),
   signature: bytes(signer.signature),
   json: signer,
@@ -68,7 +71,6 @@ const signers: AdvanceSigner[] = listed.map((s: any) => ({
   scheme: s.scheme,
   identity: s.identity,
   nextKey: s.nextKey,
-  verifyAccounts: s.json.verifyAccounts.map((address: string) => new PublicKey(address)),
   ...(s.scheme === ED25519 ? { nonceAccount } : {}),
 }));
 const signedOver = (s: any) =>
@@ -83,12 +85,7 @@ const instructions = createMultiAdvanceInstructions(
 );
 const verifies = instructions.slice(0, -1);
 const advance = instructions[instructions.length - 1];
-const vectors = listed.map(({ scheme, identity, nonce, current }: any) => ({
-  scheme,
-  identity,
-  nonce,
-  current,
-}));
+const vectors = listed.map(({ scheme, identity, nonce, current }: any) => ({ scheme, identity, nonce, current }));
 
 test("every scheme's account, digest and instruction bytes match Rust", () => {
   expect(listed.map((s: any) => s.json.verifier)).toEqual(SCHEMES.map((s) => s.verifier.toBase58()));
@@ -146,7 +143,7 @@ test("the SDK accepts every signature the programs accept", () => {
   for (const s of listed) {
     expect(() =>
       verifyAdvanceSignature(
-        { scheme: s.scheme, identity: s.identity, nextKey: s.nextKey, current: s.current },
+        { scheme: s.scheme, identity: s.identity, nextKey: s.nextKey },
         s.nonce,
         [],
         [passthrough],

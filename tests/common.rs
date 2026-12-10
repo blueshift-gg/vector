@@ -149,14 +149,9 @@ pub fn expected_advanced_data(
 /// `sign_advance(nonce, pre, post)` returns the signed advance: its
 /// `Verify`, then the `advance`. The helper builds the `passthrough` that
 /// hands the mint authority over and passes it in `post`, so the closure
-/// only signs. `extra_accounts` are what the `Verify` reads besides the
-/// vector account (ML-DSA-44: the key account).
-pub fn run_round_trip_spl<F>(
-    scheme: &Scheme,
-    identity: &[u8],
-    extra_accounts: &[(Address, Account)],
-    sign_advance: F,
-) where
+/// only signs.
+pub fn run_round_trip_spl<F>(scheme: &Scheme, identity: &[u8], sign_advance: F)
+where
     F: Fn(&[u8; 32], &[Instruction], &[Instruction]) -> Vec<Instruction>,
 {
     let stored_identity = identity;
@@ -241,14 +236,13 @@ pub fn run_round_trip_spl<F>(
     let expected_vector_data =
         expected_advanced_data(next_nonce, scheme, identity, stored_identity);
 
-    let mut accounts = extra_accounts.to_vec();
-    accounts.extend([
+    let accounts = [
         (vector, vector_account),
         (token_program, token_program_account),
         (mint, mint_account),
         (destination, destination_account),
         (eoa, eoa_account),
-    ]);
+    ];
 
     let mut expected_mint_data = vec![0u8; Mint::LEN];
     Mint::pack(

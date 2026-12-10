@@ -5,7 +5,7 @@
 import { Connection, PublicKey } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 
-import { readU64LE, sha256 } from "./bytes.js";
+import { concatBytes, readU64LE, sha256 } from "./bytes.js";
 
 // ── Constants ────────────────────────────────────────────────────────
 
@@ -43,12 +43,14 @@ export enum VectorError {
 
 /**
  * The account header: `nonce[32] || seed[32] || verifier[32] || created[8] ||
- * bump[1] || system_bump[1] || pad[6]`. The seed is the SHA-256 of the
- * verifier and the identity the account was created with; `created` is the
- * slot it was created in. The identity follows: the key, as its verifier
- * reads it.
+ * bump[1] || system_bump[1] || pad[6]`. The seed is {@link vectorSeed} of
+ * the verifier and the identity the account was created with; `created` is
+ * the slot it was created in. The identity follows: the key, as its verifier
+ * reads it. Until `initialize` has written the whole of a long identity, the
+ * verifier is zero and the account is not yet a vector account.
  */
 export const VECTOR_HEADER_LEN = 112;
+
 export const VECTOR_PDA_SEED = new TextEncoder().encode("vector");
 
 // ── Schemes ──────────────────────────────────────────────────────────
@@ -72,9 +74,9 @@ export interface Scheme {
    * Check that `key` signed `entry`'s digest and may become its next key:
    * false or a throw if not. `key` is what the account stores after its
    * header, except where the scheme says otherwise (ML-DSA-44: the public
-   * key).
+   * key, which it checks against `identity`).
    */
-  verify(key: Uint8Array, entry: Entry): boolean;
+  verify(key: Uint8Array, entry: Entry, identity: Uint8Array): boolean;
 }
 
 /** Base class for every offline-verification failure. */
@@ -169,11 +171,11 @@ export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
 // ── PDA ──────────────────────────────────────────────────────────────
 
 /**
- * The PDA seed of the account of `scheme` and `identity`: the SHA-256 of the
- * verifier and the identity.
+ * The PDA seed of the account of `scheme` and `identity`: the SHA-256 of
+ * the verifier and the identity.
  */
 export function vectorSeed(scheme: Scheme, identity: Uint8Array): Uint8Array {
-  return sha256(scheme.verifier.toBytes(), identity);
+  return sha256(concatBytes(scheme.verifier.toBytes(), identity));
 }
 
 /**
