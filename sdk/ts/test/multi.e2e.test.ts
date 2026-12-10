@@ -28,7 +28,9 @@ import {
   createInitializeSecp256k1,
   createInitializeEip191,
   createInitializeFalcon512,
+  falcon512Identity,
   falcon512Keygen,
+  createVerifyInstructions,
   signDigestFalcon512,
   createInitializeNonceInstruction,
   createMultiAdvanceInstruction,
@@ -55,7 +57,7 @@ const ALICE = ed25519Identity(ALICE_KEY);
 const BOB = secp256k1Identity(BOB_KEY);
 const CAROL = eip191Identity(CAROL_KEY);
 const DAVE_KP = falcon512Keygen(new Uint8Array(48).fill(0x64));
-const DAVE = DAVE_KP.publicKey;
+const DAVE = falcon512Identity(DAVE_KP.publicKey);
 
 describe("vector-multi", () => {
   let connection: Connection;
@@ -201,9 +203,9 @@ describe("vector-multi", () => {
 
   // A V1 transaction's compute limit is in its message, not an instruction:
   // no signer signs it, so the same signatures land under any limit that
-  // covers them. Ed25519, secp256k1 and Falcon-512 take about 257K.
+  // covers them. Ed25519, secp256k1 and Falcon-512 take about 300K.
   test("Falcon-512 with other signers: the compute limit is not signed", async () => {
-    await sendTx(connection, [createInitializeFalcon512(feePayer.publicKey, DAVE)], [feePayer]);
+    await sendTx(connection, [createInitializeFalcon512(feePayer.publicKey, DAVE_KP.publicKey)], [feePayer]);
     const [davePda] = findVectorPda(FALCON512, DAVE);
     const [alice, bob, dave] = await Promise.all([
       fetchVectorAccount(connection, ED25519, ALICE),
@@ -215,7 +217,9 @@ describe("vector-multi", () => {
       { scheme: SECP256K1, identity: BOB },
       { scheme: FALCON512, identity: DAVE },
     ];
-    const message = advanceMessage(signers, [], [], feePayer.publicKey);
+    // Dave's `Verify`, where the Falcon-512 verifier checks his signature.
+    const verifies = createVerifyInstructions(signers, 0);
+    const message = advanceMessage(signers, verifies, [], feePayer.publicKey);
     const digests = [
       signerDigest(message, alice.nonce, alicePda),
       signerDigest(message, bob.nonce, bobPda),
@@ -229,12 +233,12 @@ describe("vector-multi", () => {
 
     // Too little: it fails, and nothing moves.
     await expect(
-      sendTx(connection, [advance], [feePayer], { computeUnitLimit: 200_000 })
+      sendTx(connection, [...verifies, advance], [feePayer], { computeUnitLimit: 200_000 })
     ).rejects.toThrow();
     expect((await fetchVectorAccount(connection, FALCON512, DAVE)).nonce).toEqual(dave.nonce);
 
     // The same advance, with room: it lands.
-    const signature = await sendTx(connection, [advance], [feePayer], {
+    const signature = await sendTx(connection, [...verifies, advance], [feePayer], {
       computeUnitLimit: 400_000,
     });
     expect((await fetchVectorAccount(connection, FALCON512, DAVE)).nonce).toEqual(digests[2]);

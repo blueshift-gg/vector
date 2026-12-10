@@ -47,7 +47,7 @@ fn initialize_derives_the_address_from_the_scheme_it_is_given() {
     );
 
     // A scheme that does not exist has an address too, and nothing behind it.
-    for scheme in [0, 8] {
+    for scheme in [0, 9] {
         let (address, _) = Address::find_program_address(
             &[b"vector", &[scheme], &vector_core::vector_seed(&KEY)],
             &vector_core::PROGRAM_ID,
@@ -119,7 +119,7 @@ fn an_instruction_runs_as_the_scheme_in_the_account_header() {
 /// program says they are, and the TypeScript tests check the SDK against it.
 #[test]
 fn the_program_fixture_is_the_programs() {
-    let schemes = [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS]
+    let schemes = [ED25519, EIP191, SECP256K1, MLDSA44, WINTERNITZ, XMSS, FALCON512]
         .map(|scheme| {
             format!(
                 r#"    {{ "id": {}, "signatureLen": {}, "identityLen": {}, "storedIdentityLen": {}, "nextKeyLen": {} }}"#,

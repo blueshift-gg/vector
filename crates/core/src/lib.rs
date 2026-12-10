@@ -20,6 +20,9 @@
 //! - [`digest`] — [`advance_vector_digest`], the value clients sign.
 //! - [`verify`] — [`verify_advance_signature`], the offline check of an
 //!   `advance` signature. It returns the digest, the account's next nonce.
+//! - Falcon-512 is an adapter account: a verifier program checks its
+//!   signature, in a `Verify` instruction
+//!   ([`create_verify_instructions`]) right before the advance.
 //! - [`schemes`] — one module per scheme (`ed25519`, `eip191`, `falcon512`,
 //!   `mldsa44`, `secp256k1`, `winternitz`, `xmss`): its `Scheme` const, an
 //!   `initialize` builder, and a signer where one exists.

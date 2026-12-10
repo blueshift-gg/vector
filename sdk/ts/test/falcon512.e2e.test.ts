@@ -11,7 +11,9 @@ import {
 } from "@solana/web3.js";
 import {
   FALCON512,
+  falcon512Identity,
   falcon512Keygen,
+  createVerifyInstructions,
   findVectorPda,
   fetchVectorAccount,
   createInitializeFalcon512,
@@ -34,7 +36,9 @@ import {
 const FALCON_SEED = new Uint8Array(48);
 FALCON_SEED[47] = 0x01;
 const FALCON_KP = falcon512Keygen(FALCON_SEED);
-const FALCON_IDENTITY = FALCON_KP.publicKey;
+const FALCON_IDENTITY = falcon512Identity(FALCON_KP.publicKey);
+// The account's `Verify`, which goes right before every advance.
+const VERIFY = createVerifyInstructions([{ scheme: FALCON512, identity: FALCON_IDENTITY }], 0);
 
 describe("vector-falcon512", () => {
   let connection: Connection;
@@ -57,9 +61,8 @@ describe("vector-falcon512", () => {
     (connection as any)._rpcWebSocket?.close();
   });
 
-  // Falcon-512 is single-step: its 1092-byte account fits one CPI
-  // CreateAccount, so `initialize` registers it in a single call (the
-  // wire pubkey is hashed + prepared on-chain at init).
+  // The account stores its verifier, its lengths and the wire pubkey as
+  // given: one `initialize`.
   test("initialize falcon512 vector account", async () => {
     const ix = createInitializeFalcon512(feePayer.publicKey, FALCON_KP.publicKey);
     const tx = [ix];
@@ -75,25 +78,25 @@ describe("vector-falcon512", () => {
     currentNonce = new Uint8Array(account.nonce);
   });
 
-  // Falcon advance verifies via the prepared pubkey (~184k CU, within the
-  // 200k default per-instruction budget).
+  // The verifier program checks the signature in `Verify`; the advance
+  // checks that it did.
   test("advance with empty payload", async () => {
     const advanceIx = signAdvanceInstructionFalcon512(
       FALCON_KP,
       currentNonce,
-      [],
+      VERIFY,
       [],
       feePayer.publicKey
     );
 
-    const tx = [advanceIx];
+    const tx = [...VERIFY, advanceIx];
     await sendTx(connection, tx, [feePayer]);
 
     currentNonce = advanceVectorDigest(
       FALCON512,
       currentNonce,
       FALCON_IDENTITY,
-      [],
+      VERIFY,
       [],
       feePayer.publicKey
     );
@@ -121,7 +124,8 @@ describe("vector-falcon512", () => {
           pre,
           post,
           feePayer.publicKey
-        )
+        ),
+      VERIFY
     );
   });
 
@@ -157,18 +161,18 @@ describe("vector-falcon512", () => {
     const advanceIx = signAdvanceInstructionFalcon512(
       FALCON_KP,
       currentNonce,
-      [],
+      VERIFY,
       [passthroughIx],
       feePayer.publicKey
     );
-    const tx = [advanceIx, passthroughIx];
+    const tx = [...VERIFY, advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
     currentNonce = advanceVectorDigest(
       FALCON512,
       currentNonce,
       FALCON_IDENTITY,
-      [],
+      VERIFY,
       [passthroughIx],
       feePayer.publicKey
     );
@@ -194,11 +198,11 @@ describe("vector-falcon512", () => {
     const advanceIx = signAdvanceInstructionFalcon512(
       FALCON_KP,
       currentNonce,
-      [],
+      VERIFY,
       [passthroughIx],
       feePayer.publicKey
     );
-    const tx = [advanceIx, passthroughIx];
+    const tx = [...VERIFY, advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
     const info = await connection.getAccountInfo(vectorPda);

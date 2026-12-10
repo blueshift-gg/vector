@@ -9,13 +9,15 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 
-import { concatBytes, validUntilBytes, writeU16LE, writeU64LE } from "./bytes.js";
+import { VALID_UNTIL_LEN, concatBytes, validUntilBytes, writeU16LE, writeU64LE } from "./bytes.js";
 import {
   Scheme,
   findSystemPda,
   findVectorPda,
   vectorAccountLen,
   PROGRAM_ID,
+  ADAPTER,
+  ADAPTER_STATE,
   MAX_PERMITTED_DATA_INCREASE,
   INITIALIZE_DISCRIMINATOR,
   ADVANCE_DISCRIMINATOR,
@@ -161,6 +163,54 @@ export function createMultiAdvanceInstruction(
     ],
     data: concatBytes(Uint8Array.of(ADVANCE_DISCRIMINATOR), validUntilBytes(validUntil), ...entries),
   });
+}
+
+// ── Verify ───────────────────────────────────────────────────────────
+
+/**
+ * What an adapter signer gives an advance as its signature: the digest it
+ * signed, then its verifier's signature over it.
+ */
+export function adapterSignature(digest: Uint8Array, signature: Uint8Array): Uint8Array {
+  return concatBytes(digest, signature);
+}
+
+/**
+ * The `Verify` instructions an advance by `signers` needs, one for each
+ * adapter signer: its verifier checks its signature there. They go right
+ * before the advance, in this order, after the `first` instructions of the
+ * transaction, so the digest covers them: pass them as the last of its
+ * `preInstructions`.
+ *
+ * Accounts: `[vector_pda, instructions_sysvar]`. Data: `[state(u16 LE),
+ * instruction(u16 LE), entry(u16 LE)]`, where the account's lengths and key
+ * are in its data, and where its part of the advance's data is.
+ */
+export function createVerifyInstructions(
+  signers: { scheme: Scheme; identity: Uint8Array }[],
+  first: number
+): TransactionInstruction[] {
+  const advance = first + signers.filter(({ scheme }) => scheme.id === ADAPTER).length;
+  // Where each signer's part of the advance's data starts.
+  let entry = 1 + VALID_UNTIL_LEN;
+  const verifies = signers.flatMap(({ scheme, identity }) => {
+    const data = new Uint8Array(6);
+    writeU16LE(data, ADAPTER_STATE, 0);
+    writeU16LE(data, advance, 2);
+    writeU16LE(data, entry, 4);
+    entry += scheme.nextKeyLen + scheme.signatureLen;
+    if (scheme.id !== ADAPTER) return [];
+    return new TransactionInstruction({
+      programId: new PublicKey(identity.subarray(0, 32)),
+      keys: [
+        { pubkey: findVectorPda(scheme, identity)[0], isSigner: false, isWritable: false },
+        { pubkey: SYSVAR_INSTRUCTIONS_PUBKEY, isSigner: false, isWritable: false },
+      ],
+      data,
+    });
+  });
+  // The program looks for the first adapter signer's nearest the advance.
+  return verifies.reverse();
 }
 
 // ── Passthrough ──────────────────────────────────────────────────────

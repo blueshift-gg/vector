@@ -41,8 +41,8 @@ pub const VECTOR_SEED: &[u8] = b"vector";
 /// program: `Passthrough` can sign as it, for what only a system account can
 /// do.
 ///
-/// The pad keeps the identity at a multiple of 4 in the account: Falcon-512
-/// and ML-DSA-44 read their prepared key in place.
+/// The pad keeps the identity at a multiple of 4 in the account: ML-DSA-44
+/// reads its prepared key in place.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VectorAccount {
@@ -80,15 +80,17 @@ impl VectorAccount {
     /// The scheme of an account that may still be growing, from its header.
     /// The program takes the scheme from here and never from the caller, so
     /// the identity is always read as the scheme that wrote it.
-    pub fn growing_scheme(data: &[u8]) -> Result<&'static Scheme, ProgramError> {
-        schemes::scheme(Self::header(data)?.scheme).map_err(|_| ProgramError::InvalidAccountData)
+    pub fn growing_scheme(data: &[u8]) -> Result<Scheme, ProgramError> {
+        let stored = data.get(Self::HEADER_LEN..).unwrap_or_default();
+        schemes::scheme(Self::header(data)?.scheme, stored)
+            .map_err(|_| ProgramError::InvalidAccountData)
     }
 
     /// The scheme of a complete vector account: the header names a scheme
     /// and the data is exactly as long as the scheme says. Nothing else is a
     /// vector account, a nonce account or any other account of the program
     /// included.
-    pub fn scheme(data: &[u8]) -> Result<&'static Scheme, ProgramError> {
+    pub fn scheme(data: &[u8]) -> Result<Scheme, ProgramError> {
         let scheme = Self::growing_scheme(data)?;
         if data.len() != scheme.account_len {
             return Err(ProgramError::InvalidAccountData);
@@ -99,7 +101,7 @@ impl VectorAccount {
     /// Check that `account` is a complete vector account the program owns,
     /// and return its scheme and a copy of its header. Every instruction
     /// that acts for a vector account loads it this way.
-    pub fn load(account: &AccountView) -> Result<(&'static Scheme, Self), ProgramError> {
+    pub fn load(account: &AccountView) -> Result<(Scheme, Self), ProgramError> {
         if !account.owned_by(&crate::ID) {
             return Err(ProgramError::InvalidAccountOwner);
         }

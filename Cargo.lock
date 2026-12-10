@@ -3665,7 +3665,6 @@ dependencies = [
  "pinocchio",
  "pinocchio-system",
  "solana-address 2.9.0",
- "solana-falcon512",
  "solana-ml-dsa",
  "solana-nostd-keccak",
  "solana-nostd-sha256",
@@ -3673,7 +3672,12 @@ dependencies = [
  "solana-secp256k1-ecdsa",
  "solana-winternitz",
  "solana-xmss",
+ "vector-adapter",
 ]
+
+[[package]]
+name = "vector-adapter"
+version = "2.0.0"
 
 [[package]]
 name = "vector-core"
@@ -3690,6 +3694,18 @@ dependencies = [
  "solana-instruction 3.5.1",
  "solana-instructions-sysvar 3.0.0",
  "vector",
+ "vector-adapter",
+ "vector-falcon512",
+]
+
+[[package]]
+name = "vector-falcon512"
+version = "2.0.0"
+dependencies = [
+ "pinocchio",
+ "solana-address 2.9.0",
+ "solana-falcon512",
+ "vector-adapter",
 ]
 
 [[package]]
@@ -3708,7 +3724,6 @@ dependencies = [
  "sha2 0.10.9",
  "solana-account",
  "solana-address 2.9.0",
- "solana-falcon512",
  "solana-hash",
  "solana-instruction 3.5.1",
  "solana-keypair",
@@ -3725,6 +3740,7 @@ dependencies = [
  "spl-token-interface",
  "tempfile",
  "vector-core",
+ "vector-falcon512",
 ]
 
 [[package]]

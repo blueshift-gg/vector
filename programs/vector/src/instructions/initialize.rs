@@ -63,7 +63,7 @@ pub enum Initialize<'a> {
 pub struct Create<'a> {
     payer: &'a AccountView,
     vector: &'a mut AccountView,
-    scheme: &'static Scheme,
+    scheme: Scheme,
     key: &'a [u8],
     seed: [u8; 32],
     bump: u8,
@@ -87,7 +87,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Initialize<'a> {
         let [scheme, key @ ..] = data else {
             return Err(ProgramError::InvalidInstructionData);
         };
-        let scheme = schemes::scheme(*scheme)?;
+        let scheme = schemes::scheme(*scheme, key)?;
 
         // Account Checks
         let seed = hash(key);
@@ -121,7 +121,7 @@ impl<'a> Initialize<'a> {
 
 impl Create<'_> {
     fn process(&mut self) -> ProgramResult {
-        let (payer, vector, scheme) = (self.payer, &mut *self.vector, self.scheme);
+        let (payer, vector, scheme) = (self.payer, &mut *self.vector, &self.scheme);
 
         // Create the account. Anyone can send lamports to the address before
         // it exists, and a plain `CreateAccount` refuses an address that

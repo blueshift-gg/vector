@@ -9,6 +9,7 @@ use crate::{
     error::VectorError,
     instructions::top_level_only,
     scheme::VALID_UNTIL_LEN,
+    schemes::adapter,
     state::{NonceAccount, VectorAccount},
 };
 
@@ -16,6 +17,10 @@ use crate::{
 ///
 /// Verify that every listed account signed this transaction, and move each
 /// account to its next nonce. It runs no CPI: pair it with `Passthrough`.
+///
+/// An adapter account's signature is its verifier's to check: `Advance`
+/// requires that program's `Verify` right before it (see
+/// [`adapter`](crate::schemes::adapter)).
 ///
 /// Every signer signs the same message, the whole transaction with this
 /// instruction's next keys and signatures left out: its `valid_until` stays
@@ -54,13 +59,16 @@ use crate::{
 ///
 /// - next_key: as long as its scheme says (none for a scheme whose key never
 ///   changes)
-/// - signature: as long as its scheme says
+/// - signature: as long as its scheme says; for an adapter account, the
+///   digest and then the verifier's signature
 ///
 /// Account Checks:
 /// - Vector: at least one, each owned by the program, complete, of a known
 ///   scheme
 /// - Nonce: one of the vector before it, past the slot it was created in
 /// - InstructionsSysvar: the instructions sysvar
+/// - Adapter: the instructions before this one are the `Verify`s of its
+///   adapter signers, the first signer's nearest
 pub struct Advance<'a> {
     vectors: &'a mut [AccountView],
     instructions_sysvar: &'a AccountView,
@@ -106,6 +114,7 @@ impl<'a> Advance<'a> {
         }
         let message = message(self.instructions_sysvar, data.len())?;
         let mut accounts = &mut *self.vectors;
+        let mut verified = 0;
 
         while let [vector, rest @ ..] = core::mem::take(&mut accounts) {
             // A nonce account right after the vector holds the nonce it signs.
@@ -121,6 +130,9 @@ impl<'a> Advance<'a> {
             let mut account = VectorAccount::borrow(vector)?;
             let scheme = VectorAccount::scheme(&account)?;
             let (header, identity) = VectorAccount::split(&mut account)?;
+            // Where this signer's part of the instruction's data starts,
+            // after the discriminator.
+            let entry = 1 + self.data.len() - data.len();
             match &mut external {
                 Some(external) => {
                     let mut nonce = external.signed(&header.nonce);
@@ -130,6 +142,19 @@ impl<'a> Advance<'a> {
                 None => {
                     (scheme.advance)(identity, &mut header.nonce, &message, &address, &mut data)?
                 }
+            }
+            // The adapter checked the digest: its verifier checks the
+            // signature, in the instruction before this one, or before the
+            // `Verify` of the adapter signer listed before it.
+            if scheme.id == adapter::ID {
+                adapter::verified(
+                    self.instructions_sysvar,
+                    identity,
+                    &address,
+                    entry,
+                    verified,
+                )?;
+                verified += 1;
             }
         }
 

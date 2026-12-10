@@ -18,6 +18,8 @@ import {
   advanceVectorDigest,
   ed25519Identity,
   eip191Identity,
+  createVerifyInstructions,
+  falcon512Identity,
   falcon512Keygen,
   mldsa44Keygen,
   createInitializeMlDsa44,
@@ -140,19 +142,26 @@ describe("sign → verify round trips", () => {
 
   test("falcon512 (zero-padded wire signature, wire pubkey input)", () => {
     const keypair = falcon512Keygen(new Uint8Array(48).fill(0x54));
-    const { pre, post } = fixedIxLists();
+    const signer = { scheme: FALCON512, identity: falcon512Identity(keypair.publicKey) };
+    const { pre: before, post } = fixedIxLists();
+    // The account's `Verify` goes right before the advance.
+    const pre = [...before, ...createVerifyInstructions([signer], before.length)];
 
     const advance = signAdvanceInstructionFalcon512(keypair, NONCE, pre, post);
     const signature = sigOf(advance);
-    const digest = verifyAdvanceSignature({ scheme: FALCON512, identity: keypair.publicKey }, NONCE, pre, post, signature
-    );
+    const digest = verifyAdvanceSignature(signer, NONCE, pre, post, signature);
     expect(digest.length).toBe(32);
+
+    // Without its `Verify`, the program refuses the advance.
+    expect(() => verifyAdvanceSignature(signer, NONCE, before, post, signature)).toThrow(
+      MalformedSignatureError
+    );
 
     // Same signature against a tampered nonce must fail.
     const badNonce = new Uint8Array(NONCE);
     badNonce[0] ^= 0x01;
     expect(() =>
-      verifyAdvanceSignature({ scheme: FALCON512, identity: keypair.publicKey }, badNonce, pre, post, signature)
+      verifyAdvanceSignature(signer, badNonce, pre, post, signature)
     ).toThrow(SignatureVerificationError);
   });
 

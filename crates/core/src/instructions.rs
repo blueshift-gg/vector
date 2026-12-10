@@ -6,9 +6,10 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 
 use crate::scheme::{
-    find_system_pda, find_vector_pda, Scheme, ADVANCE_DISCRIMINATOR, CLOSE_DISCRIMINATOR,
-    INITIALIZE_DISCRIMINATOR, INITIALIZE_NONCE_DISCRIMINATOR, INSTRUCTIONS_SYSVAR_ID,
-    NEVER_EXPIRES, PASSTHROUGH_DISCRIMINATOR, PROGRAM_ID, SYSTEM_PROGRAM_ID,
+    find_system_pda, find_vector_pda, Pointer, Scheme, ADAPTER, ADAPTER_STATE,
+    ADVANCE_DISCRIMINATOR, CLOSE_DISCRIMINATOR, INITIALIZE_DISCRIMINATOR,
+    INITIALIZE_NONCE_DISCRIMINATOR, INSTRUCTIONS_SYSVAR_ID, NEVER_EXPIRES,
+    PASSTHROUGH_DISCRIMINATOR, PROGRAM_ID, SYSTEM_PROGRAM_ID, VALID_UNTIL_LEN,
     WITHDRAW_DISCRIMINATOR,
 };
 
@@ -169,6 +170,53 @@ pub fn create_multi_advance_instruction(
         accounts,
         data,
     }
+}
+
+/// What an adapter signer gives an advance as its signature: the digest it
+/// signed, then its verifier's signature over it.
+pub fn adapter_signature(digest: &[u8; 32], signature: &[u8]) -> Vec<u8> {
+    [digest, signature].concat()
+}
+
+/// The `Verify` instructions an advance by `signers` needs, one for each
+/// adapter signer: its verifier checks its signature there. They go right
+/// before the advance, in this order, after the `first` instructions of the
+/// transaction, so the digest covers them: pass them as the last of its
+/// `pre_instructions`.
+///
+/// Accounts: `[vector_pda, instructions_sysvar]`. Data: a [`Pointer`] to the
+/// account's identity and to its part of the advance's data.
+pub fn create_verify_instructions(signers: &[AdvanceSigner], first: usize) -> Vec<Instruction> {
+    let adapters = signers.iter().filter(|signer| signer.scheme.id == ADAPTER);
+    let advance = u16::try_from(first + adapters.count()).expect("the advance's index fits a u16");
+    // Where each signer's part of the advance's data starts.
+    let mut entry = 1 + VALID_UNTIL_LEN;
+    let mut verifies: Vec<Instruction> = signers
+        .iter()
+        .filter_map(|signer| {
+            let pointer = Pointer {
+                state: ADAPTER_STATE as u16,
+                instruction: advance,
+                entry: u16::try_from(entry).expect("the advance's data fits a u16"),
+            };
+            entry += signer.scheme.next_key_len + signer.scheme.signature_len;
+            let verifier = signer.identity.first_chunk::<32>()?;
+            (signer.scheme.id == ADAPTER).then(|| Instruction {
+                program_id: Address::from(*verifier),
+                accounts: vec![
+                    AccountMeta::new_readonly(
+                        find_vector_pda(signer.scheme, signer.identity).0,
+                        false,
+                    ),
+                    AccountMeta::new_readonly(INSTRUCTIONS_SYSVAR_ID, false),
+                ],
+                data: pointer.to_bytes().to_vec(),
+            })
+        })
+        .collect();
+    // The program looks for the first adapter signer's nearest the advance.
+    verifies.reverse();
+    verifies
 }
 
 /// Who a passthrough signs as: a vector account, or its system PDA

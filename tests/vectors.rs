@@ -1,6 +1,6 @@
 //! `fixtures/vectors.json`: one `Advance` signed by every scheme, Ed25519 over
-//! a nonce account, with a `Passthrough` and an expiry, as reference
-//! signers made it. The TypeScript tests rebuild the same bytes from the same
+//! a nonce account, with a `Passthrough`, an expiry and the `Verify` of its
+//! adapter signer (Falcon-512), as reference signers made it. The TypeScript tests rebuild the same bytes from the same
 //! file, so the two SDKs cannot drift apart or from the program.
 //!
 //! Signing is randomized for some schemes, so the file is written once by
@@ -20,12 +20,12 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_winternitz::hazmat;
 use vector_core::{
-    advance_message, advance_vector_digest, create_multi_advance_instruction,
-    create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
-    eip191_envelope_hash, find_system_pda, find_vector_pda, rotating_advance_vector_digest,
-    secp256k1_compressed_pubkey, secp256k1_eip191_eth_address, signed, signed_nonce, signer_digest,
-    vector_seed, verify_advance, AdvanceEntry, AdvanceSigner, Scheme, SignerNonce, ED25519, EIP191,
-    FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS,
+    adapter_signature, advance_message, advance_vector_digest, create_multi_advance_instruction,
+    create_passthrough_instruction, create_verify_instructions, create_withdraw_subinstruction,
+    ed25519_pubkey, eip191_envelope_hash, falcon512_identity, find_system_pda, find_vector_pda,
+    rotating_advance_vector_digest, secp256k1_compressed_pubkey, secp256k1_eip191_eth_address,
+    signed, signed_nonce, signer_digest, vector_seed, verify_advance, AdvanceEntry, AdvanceSigner,
+    Scheme, SignerNonce, ED25519, EIP191, FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS,
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
@@ -121,13 +121,18 @@ impl Setup {
         }
     }
 
+    /// The `Verify` of each adapter signer, before the advance.
+    fn verifies(&self, signers: &[Signer]) -> Vec<Instruction> {
+        create_verify_instructions(&self.advance_signers(signers), 0)
+    }
+
     /// The message, and each signer's digest in this advance and alone.
     fn digests(&self, signers: &[Signer]) -> ([u8; 32], Vec<[u8; 32]>, Vec<[u8; 32]>) {
         let post = [self.passthrough(&signers[0].identity)];
         let message = advance_message(
             VALID_UNTIL,
             &self.advance_signers(signers),
-            &[],
+            &self.verifies(signers),
             &post,
             Some(&self.fee_payer),
         );
@@ -150,7 +155,10 @@ impl Setup {
                     &signer.scheme,
                     &signer.nonce,
                     &signer.identity,
-                    &[],
+                    &create_verify_instructions(
+                        &[AdvanceSigner::new(&signer.scheme, &signer.identity)],
+                        0,
+                    ),
                     &post,
                     Some(&self.fee_payer),
                 ),
@@ -182,6 +190,7 @@ impl Setup {
             "feePayer": self.fee_payer.to_string(),
             "nonceAccount": self.nonce_account.to_string(),
             "nonceAccountNonce": hex(&self.nonce_account_nonce),
+            "verifies": self.verifies(signers).iter().map(instruction_json).collect::<Vec<_>>(),
             "passthrough": instruction_json(&self.passthrough(&signers[0].identity)),
             "advance": instruction_json(&advance),
             "message": hex(&message),
@@ -230,7 +239,7 @@ fn regenerate_vectors() {
         ed25519_pubkey(&ed25519).to_vec(),
         secp256k1_eip191_eth_address(&eip191).to_vec(),
         secp256k1_compressed_pubkey(&secp256k1).to_vec(),
-        falcon_pk.as_bytes().to_vec(),
+        falcon512_identity(falcon_pk.as_bytes().try_into().unwrap()),
         mldsa_pk.into_bytes().to_vec(),
         winternitz.verifying_key().to_bytes().to_vec(),
         xmss.verifying_key().to_bytes().to_vec(),
@@ -281,8 +290,8 @@ fn regenerate_vectors() {
             let mut wire = falcon512::detached_sign(&signed(&digests[3]), &falcon_sk)
                 .as_bytes()
                 .to_vec();
-            wire.resize(FALCON512.signature_len, 0);
-            wire
+            wire.resize(vector_falcon512::LENGTHS.signature, 0);
+            adapter_signature(&digests[3], &wire)
         },
         mldsa_sk
             .try_sign(&signed(&digests[4]), &[])
@@ -363,7 +372,7 @@ fn vectors_are_what_the_program_and_sdk_compute() {
     let digests = verify_advance(
         VALID_UNTIL,
         &entries,
-        &[],
+        &setup.verifies(&signers),
         &[setup.passthrough(&signers[0].identity)],
         Some(&setup.fee_payer),
         Some(VALID_UNTIL),
@@ -377,7 +386,7 @@ fn vectors_are_what_the_program_and_sdk_compute() {
     assert!(verify_advance(
         VALID_UNTIL,
         &swapped,
-        &[],
+        &setup.verifies(&signers),
         &[setup.passthrough(&signers[0].identity)],
         Some(&setup.fee_payer),
         None,

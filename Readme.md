@@ -3,7 +3,7 @@ Vector is a Solana primitive for offchain transaction signing: it lets an accoun
 
 It works by computing a SHA-256 digest of a transaction offchain, signing `vector:` followed by that digest with one of several supported schemes, and then reproducing the same digest onchain from the instructions sysvar at execution time. The on-chain program verifies the signature before allowing execution to proceed.
 
-This means a Vector account can be controlled by a standard Solana Ed25519 keypair, a plain secp256k1 ECDSA key, an Ethereum (EIP-191) secp256k1 address, or a post-quantum ML-DSA-44, Falcon-512, Winternitz or XMSS key. One program serves every scheme; all of them share the account header and authorization flow. Winternitz and XMSS additionally support key rotation and require persistent signing state.
+This means a Vector account can be controlled by a standard Solana Ed25519 keypair, a plain secp256k1 ECDSA key, an Ethereum (EIP-191) secp256k1 address, or a post-quantum ML-DSA-44, Falcon-512, Winternitz or XMSS key. One program holds every account and all of them share the account header and authorization flow; a scheme the program does not verify itself (Falcon-512) is checked by its own small verifier program, through the [adapter](#the-adapter). Winternitz and XMSS additionally support key rotation and require persistent signing state.
 
 ## Execution Model
 A Vector authorization flow proceeds as follows:
@@ -28,17 +28,17 @@ A V1 transaction carries its limits in the message: compute units, loaded accoun
 
 ## Multi-Scheme Support
 
-Vector is one program, `vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV`, serving every signing scheme. It lives in [`programs/vector`](programs/vector/): one file per instruction in [`src/instructions`](programs/vector/src/instructions/), and one file per scheme in [`src/schemes`](programs/vector/src/schemes/). A scheme is one `SigningScheme` impl: its scheme byte, what it stores as the signer's identity, the types of its key, signature and next key, and how it verifies. Every length is the size of one of those types. The instructions are the same for every scheme and reach a scheme only through the `Scheme` table built from that trait. Adding a scheme is a new file and one line in `schemes::scheme`.
+Vector is one program, `vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV`, serving every signing scheme. It lives in [`programs/vector`](programs/vector/): one file per instruction in [`src/instructions`](programs/vector/src/instructions/), and one file per scheme in [`src/schemes`](programs/vector/src/schemes/). A scheme is one `SigningScheme` impl: its scheme byte, what it stores as the signer's identity, the types of its key, signature and next key, and how it verifies. Every length is the size of one of those types. The instructions are the same for every scheme and reach a scheme only through the `Scheme` table built from that trait. Adding a scheme is a new file and one line in `schemes::scheme`. A scheme outside the program needs neither: see [the adapter](#the-adapter).
 
 | Scheme | Scheme byte | Identity | Signature | On-Chain Identity Storage | Pre-Sign Wrapper |
 |--------|------------|----------|-----------|---------------------------|------------------|
 | Ed25519    | `1` | 32-byte public key                | 64 bytes `(r, s)`    | 32 B pubkey                          | `vector:` prefix |
 | Secp256k1  | `3` | 33-byte compressed pubkey         | 64 bytes `(r, s)`    | 33 B compressed pubkey               | `vector:` prefix, SHA-256 |
 | EIP-191    | `2` | 20-byte ETH address               | 65 bytes `(r, s, v)` | 20 B ETH address                     | `vector:` prefix, EIP-191 |
-| Falcon-512 | `4` | 897-byte wire pubkey              | 666 bytes (zero-padded compressed) | 1024 B prepared pubkey | `vector:` prefix |
 | ML-DSA-44 | `5` | 1,312-byte public key | 2,420 bytes | 1,312 B pubkey + 20,544 B prepared key | `vector:` prefix |
 | Winternitz | `6` | 41-byte first public key | 849 bytes | 41 B current key | `vector:` prefix, SHA-256 |
 | XMSS | `7` | 41-byte first public key | 1,037 bytes | 41 B current key + 4 B next leaf | `vector:` prefix, SHA-256 |
+| Adapter (Falcon-512) | `8` | `verifier[32] \|\| lengths[4] \|\| key` (Falcon-512: 897-byte wire pubkey) | `digest[32]` + the verifier's (Falcon-512: 666 bytes, zero-padded compressed) | as given | `vector:` prefix |
 
 The scheme byte is a field of the account header and a PDA seed. The program reads it from the account and routes to that scheme, so an account is always handled by the scheme that created it. Only `Initialize`, which has no account yet, takes the byte in its instruction data. Zero is not a scheme, so a zeroed account that someone assigns to the program belongs to none.
 
@@ -63,14 +63,27 @@ signed_hash = keccak256("\x19Ethereum Signed Message:\n39" || "vector:" || diges
 
 This means any standard Ethereum wallet that supports `personal_sign` can produce valid Vector signatures. On-chain, the program applies the same EIP-191 wrapping before calling `secp256k1_recover`, then derives the Ethereum address via `keccak256(recovered_pubkey)[12..32]` and compares it against the stored address.
 
+### The adapter
+The program verifies Ed25519, the secp256k1 schemes, ML-DSA-44, Winternitz and XMSS itself. Every other scheme is a **verifier program** of its own, and one scheme byte, `8`, serves all of them: an adapter account stores `verifier[32] || next_key_len (u16 LE) || signature_len (u16 LE) || key`, exactly as `Initialize` was given it. That whole string is the identity, so the address commits to the verifier and the lengths, and the account is still a PDA of Vector with the same header, nonce, `Passthrough`, `Withdraw` and `Close` as any other. Adding a scheme is deploying a verifier; the Vector program does not change.
+
+Everything stays top level, with no CPI. The signer's part of the `Advance` is `next_key || digest[32] || signature`, and the verifier's one instruction, `Verify`, goes right before the `Advance`:
+
+```
+Verify   accounts: [vector, instructions_sysvar]
+         data:     state (u16 LE) || instruction (u16 LE) || entry (u16 LE)
+Advance  ...
+```
+
+`Verify` reads the lengths and key at `state` in the account, and the entry at `entry` in the data of the transaction's instruction `instruction`, and fails unless the signature there is the key's over `"vector:" || digest`. It writes nothing and needs no signer. `Advance` checks the rest: that the instruction before it is the `Verify` of the program the account names, on this account and the instructions sysvar, pointed at this signer's entry, and that the digest in the entry is the one this transaction makes. With several adapter signers the `Verify`s sit together before the `Advance`, the first signer's nearest. The digest covers the `Verify`s as it covers every other instruction, and the transaction lands only if both programs accept. `create_verify_instructions` / `createVerifyInstructions` builds them; pass them as the last of the pre-instructions.
+
+[`crates/adapter`](crates/adapter/) is the contract the two programs share (the layouts above), and all a new verifier needs.
+
 ### Falcon-512
-Vector supports the post-quantum [Falcon-512](https://falcon-sign.info/) lattice signature scheme via [`solana-falcon512`](https://github.com/blueshift-gg/solana-falcon512), giving forward-secure account control even against an adversary with a cryptographically relevant quantum computer.
+Vector supports the post-quantum [Falcon-512](https://falcon-sign.info/) lattice signature scheme through the verifier program in [`programs/falcon512`](programs/falcon512/), built on [`solana-falcon512`](https://github.com/blueshift-gg/solana-falcon512). Falcon is not a NIST standard yet (FN-DSA is a draft), which is why it is outside the Vector program.
 
 **Reference.** The specification is [Falcon / FN-DSA](https://falcon-sign.info) (round 3, Falcon-512). `solana-falcon512` is a verify-only port; the reference implementation it is checked against is [PQClean](https://github.com/PQClean/PQClean)'s `falcon-512` (through `pqcrypto-falcon`, which signs in this repository's tests). Keys and signatures are made by a reference signer, never by Vector. The crate does not check that a public key came from real key generation, only that it parses, so a key nobody holds the secret to can be registered; that only strands the account of whoever registers it.
 
-Wire pubkeys are 897 bytes, and the wire pubkey is the client identity. Like every scheme, the PDA seed is its SHA-256.
-
-To keep on-chain verification cheap, Vector stores Falcon's *prepared pubkey* (a 1024-byte form with the forward NTT and modular inverse pre-baked) in the account's identity region. The account stores only that prepared form; after the 76-byte header it sits at an even account offset, so the verifier can borrow it zero-copy (a 1024-byte stack copy would overflow the BPF frame). The prepared form is computed once at `initialize` (about 55K CU); subsequent `advance` calls only pay the signature-verify cost (about 170K CU, varying a little with the key and signature). An `Advance` with Falcon-512 and other signers can take more than 200K (Ed25519, secp256k1 and Falcon-512 together take about 257K CU): set the transaction's compute limit to cover it.
+The key is the 897-byte wire pubkey, which the account stores as given. `Verify` takes about 215K CU (it varies a little with the key and signature) and the `Advance` after it about 1.5K: set the transaction's compute limit to cover them and any other signers.
 
 Falcon signatures are variable-length (compressed Huffman); the wire format zero-pads to 666 bytes so the signature length is constant.
 
@@ -128,7 +141,7 @@ What the program cannot see is signing off chain. Never sign different authoriza
 
 Rotation and actions are atomic. If any instruction fails, the nonce and key changes roll back. Retain the signed authorization and rebroadcast it unchanged when the cause is resolved. A permanently failing action cannot be repaired by changing the transaction and reusing a Winternitz key; this integration has no separate recovery authorization. The Vector nonce prevents replay of successful transactions, but cannot prevent off-chain leaf reuse.
 
-Build the program with `cargo build-sbf --arch v0 --manifest-path programs/vector/Cargo.toml`. The `--arch v0` matters from `cargo-build-sbf` 4.4 on, which builds SBPF v3 by default: dependencies call `sol_sha256`, `sol_keccak256`, `sol_curve_multiscalar_mul` and `sol_secp256k1_recover` as dynamic syscalls, which a v3 build does not link. It is undeployed.
+Build the program with `cargo build-sbf --arch v0 --manifest-path programs/vector/Cargo.toml`. The Falcon-512 verifier builds the same way, from `programs/falcon512/Cargo.toml`. The `--arch v0` matters from `cargo-build-sbf` 4.4 on, which builds SBPF v3 by default: dependencies call `sol_sha256`, `sol_keccak256`, `sol_curve_multiscalar_mul` and `sol_secp256k1_recover` as dynamic syscalls, which a v3 build does not link. It is undeployed.
 
 ### Digest Construction
 Every signer of an `Advance` approves the same message: the instructions sysvar buffer with the `Advance`'s next keys and signatures cut out. The `Advance`'s discriminator and its one `valid_until` (a u64 LE slot, `u64::MAX` for none) stay in, so every signature covers the same expiry. Each signer's digest then adds its own nonce, address and next key, so the signatures are the only bytes nobody signs:
@@ -141,7 +154,7 @@ signed  = "vector:" || digest
 
 Each signer signs its own `signed`: the shared message, then its account's current nonce, address and next key (empty for a key that never changes), behind the prefix `vector:`.
 
-**Why the prefix.** A key never signs a bare 32-byte hash. Without the prefix, anything that gets a wallet to sign 32 bytes (a login challenge, a hex nonce, another protocol's hash) would be a valid authorization over a digest the attacker chose, and a hardware wallet's "sign message" would show opaque hex. With it, a signature made for another purpose is not an `Advance` authorization, and a wallet shows `vector:` first. Ed25519 signs the 39 bytes directly; plain secp256k1 signs their SHA-256; EIP-191 is `personal_sign` of the 39 bytes; Falcon-512 and ML-DSA-44 sign the 39 bytes as their message; Winternitz and XMSS, which sign a fixed 32 bytes, sign their SHA-256.
+**Why the prefix.** A key never signs a bare 32-byte hash. Without the prefix, anything that gets a wallet to sign 32 bytes (a login challenge, a hex nonce, another protocol's hash) would be a valid authorization over a digest the attacker chose, and a hardware wallet's "sign message" would show opaque hex. With it, a signature made for another purpose is not an `Advance` authorization, and a wallet shows `vector:` first. Ed25519 signs the 39 bytes directly; plain secp256k1 signs their SHA-256; EIP-191 is `personal_sign` of the 39 bytes; ML-DSA-44 and Falcon-512 sign the 39 bytes as their message; Winternitz and XMSS, which sign a fixed 32 bytes, sign their SHA-256.
 
 **Expiry.** One `valid_until` leads the `Advance`'s data, for every signer. `Advance` fails with `Expired` once the slot is past it. The message covers it, so every signature does: a relayer cannot extend it, and no signer can extend it for the others by signing again alone. Changing it needs every signer to sign again. A signed transaction that fails on chain does not move the nonce (the whole transaction rolls back), so without an expiry its signed bytes stay a valid authorization: whoever sees them can submit them again later, with their own fee payer. Set `valid_until` on anything signed in advance (Winternitz and XMSS are the exception: see [Key rotation](#key-rotation)), and move the nonce (see [Unilateral revocation](#unilateral-revocation)) to cancel one that has none.
 
@@ -281,7 +294,7 @@ pad:      u8        // offset 75 — zero
 identity: [u8; N]   // offset 76 — N = stored identity length
 ```
 
-The system PDA is `[vector address, system_bump]` under the program and belongs to the System program. The pad keeps the identity at a multiple of 4, where Falcon-512 and ML-DSA-44 read their prepared key in place.
+The system PDA is `[vector address, system_bump]` under the program and belongs to the System program. The pad keeps the identity at a multiple of 4, where ML-DSA-44 reads its prepared key in place.
 
 A nonce account is a keypair account, as a System nonce account is: 72 bytes, owned by the program:
 
@@ -300,7 +313,7 @@ The seed is the SHA-256 of the key given to `Initialize`, for every scheme. It i
 | Ed25519     | 108 B              | 32 B public key                                 |
 | EIP-191     | 96 B               | 20 B ETH address                                |
 | Secp256k1   | 109 B              | 33 B compressed pubkey                          |
-| Falcon-512  | 1100 B             | 1024 B prepared public key                      |
+| Adapter     | 112 B + key (Falcon-512: 1009 B) | verifier, lengths, key, as given      |
 | ML-DSA-44   | 21,932 B           | 1,312 B public key + 20,544 B prepared key |
 | Winternitz | 117 B | 41 B current public key |
 | XMSS | 121 B | 41 B current public key + 4 B next leaf (u32 LE) |
@@ -314,7 +327,7 @@ A Vector account is created via the `initialize` instruction, which allocates th
 |-------------|---------------------------|----------------------------------------------|
 | Ed25519     | 32-byte pubkey            | the pubkey verbatim                          |
 | EIP-191     | 20-byte ETH address       | the address verbatim                        |
-| Falcon-512  | 897-byte wire pubkey      | `prepared[1024]` |
+| Adapter     | `verifier[32] \|\| lengths[4] \|\| key` | as given |
 | ML-DSA-44   | 1,312-byte public key     | `pk[1312] \|\| prepared[20544]`, over 3 × `initialize` |
 | Secp256k1   | 33-byte compressed pubkey | the compressed pubkey verbatim              |
 | Winternitz | 41-byte public key | the current 41-byte key |
@@ -328,7 +341,7 @@ transaction.
 An address that already holds lamports can still be initialized: the payer
 funds only the shortfall.
 
-For Ed25519, the pubkey must be a valid curve point. For EIP-191, the 20-byte address must be non-zero. For Secp256k1, the compressed pubkey must start with `0x02` or `0x03` and its x coordinate must lift to a point on the curve (a key that does not could never sign, and would hold the account for good). For Falcon-512, the wire pubkey is validated and expanded into the 1024-byte prepared form at init time. For ML-DSA-44, the public key is stored verbatim and expanded across the three `initialize` calls.
+For Ed25519, the pubkey must be a valid curve point. For EIP-191, the 20-byte address must be non-zero. For Secp256k1, the compressed pubkey must start with `0x02` or `0x03` and its x coordinate must lift to a point on the curve (a key that does not could never sign, and would hold the account for good). An adapter account's key is stored as given, and its verifier reads it when it first signs: a key the verifier cannot read only strands the account of whoever registers it. For ML-DSA-44, the public key is stored verbatim and expanded across the three `initialize` calls.
 
 The initial nonce is derived entirely onchain using the `sol_get_sysvar` syscall to read the most recent slot hash and height from the `SlotHashes` sysvar: `sha256(seed || latest_slot_entry)`. If an account is closed and the same identity is later re-initialized, the nonce differs, as the slot hash changes in every slot. The header records the slot the account was created in, and `Close` refuses the account in that slot (`FreshVector`), so an account is never closed and created again within one slot, and never starts from a nonce it held before.
 
@@ -352,6 +365,7 @@ The `vector-core` crate provides off-chain helpers for constructing Vector trans
 - `create_close_subinstruction(&scheme, identity, close_to)` / `create_withdraw_subinstruction(&scheme, identity, receiver, lamports)` — sub-instruction builders for embedding inside a `passthrough` payload.
 - `create_advance_instruction(&scheme, identity, signature)` — assemble an advance instruction (signature only, no embedded payload) from a precomputed signature. `create_multi_advance_instruction(valid_until, &[(AdvanceSigner::new(&scheme, identity), signature)])` does the same for several signers; the first argument is the one `valid_until` for all of them (`NEVER_EXPIRES` for none) and `nonce_account` names the nonce account it signs over. The builders check the signature and next-key lengths. For Winternitz and XMSS use `create_rotating_advance_instruction(&scheme, identity, next_key, signature)`.
 - `create_passthrough_instruction(&scheme, identity, sub_ixs)` — assemble the passthrough instruction that replays `sub_ixs` under the PDA's signer seeds; include it among the pre/post instructions so the digest commits to it. `create_system_passthrough_instruction` signs as the system PDA; `create_multi_passthrough_instruction(&[PassthroughSigner::vector(&scheme, identity), PassthroughSigner::system(..)], sub_ixs)` signs for several.
+- `create_verify_instructions(&[AdvanceSigner], first)` — the `Verify` of each adapter signer, to go right before the advance as the last of `pre`; `falcon512_identity(wire_pubkey)` is a Falcon-512 account's identity, and `adapter_signature(&digest, &signature)` what it gives the advance as its signature. `adapter_identity` and `adapter_scheme` do the same for any verifier.
 - `advance_vector_digest(&scheme, nonce, identity, pre, post, fee_payer)` — recompute the SHA-256 digest the on-chain program will verify. For Winternitz and XMSS use `rotating_advance_vector_digest`. With several signers, compute `advance_message(valid_until, &[AdvanceSigner::new(&scheme, identity)], pre, post, fee_payer)` once, then `signer_digest(&message, nonce, &vector, next_key)` for each. A key signs `signed(&digest)`, which is `"vector:" || digest`; the `sign_advance_instruction_*` helpers do that and sign a signature that never expires.
 - `sign_advance_instruction_ed25519(signing_key, nonce, pre, post, fee_payer)` — sign with Ed25519.
 - `sign_advance_instruction_secp256k1_eip191(signing_key, nonce, pre, post, fee_payer)` — sign with EIP-191 (envelope, 65-byte sig).
@@ -360,7 +374,7 @@ The `vector-core` crate provides off-chain helpers for constructing Vector trans
 - `verify_advance(valid_until, &[AdvanceEntry], pre, post, fee_payer, slot)` — verify every signer of an advance fully offline with the program's own code, for every scheme: several signers, nonce accounts (`SignerNonce::Account { account, vector }`), expiry (against `slot`) and a rotated Winternitz/XMSS key (`AdvanceEntry::current_key`). Returns each signer's digest (= its next nonce). `verify_advance_signature(AdvanceSigner::new(&scheme, identity), nonce, pre, post, fee_payer, signature)` is the one-signer shorthand. See [Offline verification](#offline-verification).
 - `ed25519_pubkey` / `secp256k1_eip191_eth_address` / `secp256k1_compressed_pubkey` / `eth_address_from_pubkey` / `eip191_envelope_hash(digest)` — identity/envelope utilities. `signed(digest)` / `SIGNED_PREFIX` — what a key signs.
 
-Falcon-512 and ML-DSA-44 signing are intentionally left to the caller (`solana-falcon512` and `solana-ml-dsa` are verify-only) — pair with an external signer such as `pqcrypto-falcon` or `fips204` (empty context) and feed the wire-format signature into `create_advance_instruction`.
+Falcon-512 and ML-DSA-44 signing are intentionally left to the caller (`solana-falcon512` and `solana-ml-dsa` are verify-only) — pair with an external signer such as `pqcrypto-falcon` or `fips204` (empty context) and feed the wire-format signature into `create_advance_instruction` (for Falcon-512, `adapter_signature` of the digest and it).
 
 ### TypeScript (`@blueshift-gg/vector`)
 
@@ -374,6 +388,7 @@ The TypeScript SDK mirrors the Rust SDK and exposes the same `Scheme` objects (`
 - `createCloseSubinstruction(scheme, identity, closeTo)` / `createWithdrawSubinstruction(scheme, identity, receiver, lamports)` — sub-instruction builders.
 - `createAdvanceInstruction(scheme, identity, signature)` — assemble from precomputed signature (signature only, no embedded payload). `createMultiAdvanceInstruction([{ scheme, identity, nonceAccount?, nextKey?, signature }])` does the same for several signers. For Winternitz and XMSS use `createRotatingAdvanceInstruction(scheme, identity, nextKey, signature)`.
 - `createPassthroughInstruction(scheme, identity, subIxs)` — assemble the passthrough instruction that replays `subIxs` under the PDA's signer seeds; include it among the pre/post instructions so the digest commits to it. `createSystemPassthroughInstruction` signs as the system PDA; `createMultiPassthroughInstruction([{ scheme, identity, system? }], subIxs)` signs for several.
+- `createVerifyInstructions([{ scheme, identity }], first)` — the `Verify` of each adapter signer, to go right before the advance as the last of `pre`; `falcon512Identity(wirePubkey)` is a Falcon-512 account's identity. `adapterIdentity`, `adapterScheme` and `adapterSignature` do the same for any verifier.
 - `advanceVectorDigest(scheme, nonce, identity, pre, post, feePayer?)` — recompute the digest. For Winternitz and XMSS use `rotatingAdvanceVectorDigest`. With several signers, `advanceMessage([{ scheme, identity, nextKey? }], pre, post, feePayer?)` once, then `signerDigest(message, nonce, vector, nextKey?)` for each.
 - `signAdvanceInstructionEd25519(signingKey, nonce, pre, post, feePayer?)` — sign with Ed25519.
 - `signAdvanceInstructionEip191(privateKey, nonce, pre, post, feePayer?)` — sign with EIP-191 secp256k1.

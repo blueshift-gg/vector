@@ -9,6 +9,10 @@ description = "Client-side helpers for building Vector program instructions"
 # The program itself, as a library: its ID, header, discriminators and each
 # scheme's stored identity.
 vector = { path = "../../programs/vector", features = ["no-entrypoint"] }
+# What the program and a verifier agree on, and each verifier, as a library:
+# its ID, its lengths and its check.
+vector-adapter = { workspace = true }
+vector-falcon512 = { path = "../../programs/falcon512", features = ["no-entrypoint"] }
 pinocchio = { workspace = true }
 solana-address = { workspace = true, features = ["curve25519", "decode"] }
 solana-instruction = { workspace = true }

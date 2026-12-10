@@ -10,7 +10,8 @@ use pqcrypto_traits::sign::{DetachedSignature as _, PublicKey as _};
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use vector_core::{
-    advance_vector_digest, ed25519_pubkey, revocation_digest, secp256k1_compressed_pubkey,
+    adapter_signature, advance_vector_digest, create_verify_instructions, ed25519_pubkey,
+    falcon512_identity, revocation_digest, secp256k1_compressed_pubkey,
     secp256k1_eip191_eth_address, sign_advance_instruction_ed25519,
     sign_advance_instruction_secp256k1_ecdsa, sign_advance_instruction_secp256k1_eip191,
     sign_revocation_instruction_ed25519, signed, verify_advance_signature, AdvanceSigner,
@@ -164,15 +165,33 @@ fn eip191_round_trip_high_s_twin_and_legacy_v() {
 #[test]
 fn falcon512_round_trip() {
     let (pk, sk) = pq_falcon::keypair();
-    let mut wire = [0u8; FALCON512.identity_len];
-    wire.copy_from_slice(pk.as_bytes());
-    let (pre, post) = fixed_ix_lists();
+    let wire = falcon512_identity(pk.as_bytes().try_into().unwrap());
+    let (mut pre, post) = fixed_ix_lists();
+    // An adapter account: its verifier's `Verify` goes right before the
+    // advance.
+    let signer = AdvanceSigner::new(&FALCON512, &wire);
+    pre.extend(create_verify_instructions(&[signer], pre.len()));
 
     let digest = advance_vector_digest(&FALCON512, &NONCE, &wire, &pre, &post, None);
     // Zero-pad the variable-length detached signature to the 666-byte wire.
-    let detached = pq_falcon::detached_sign(&signed(&digest), &sk);
-    let mut signature = [0u8; FALCON512.signature_len];
-    signature[..detached.as_bytes().len()].copy_from_slice(detached.as_bytes());
+    let mut detached = pq_falcon::detached_sign(&signed(&digest), &sk)
+        .as_bytes()
+        .to_vec();
+    detached.resize(FALCON512.signature_len - 32, 0);
+    let signature = adapter_signature(&digest, &detached);
+
+    // The digest alone is not a signature: the verifier's own check runs.
+    assert_eq!(
+        verify_advance_signature(
+            AdvanceSigner::new(&FALCON512, &wire),
+            &NONCE,
+            &pre,
+            &post,
+            None,
+            &adapter_signature(&digest, &vec![0; detached.len()]),
+        ),
+        Err(VerifyError::SignatureInvalid),
+    );
 
     let verified = verify_advance_signature(
         AdvanceSigner::new(&FALCON512, &wire),

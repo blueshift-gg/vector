@@ -21,6 +21,7 @@ import * as xmss from "@blueshift-gg/solana-xmss";
 
 import { bytesEqual, readU64LE, sha256, VALID_UNTIL_LEN } from "./bytes.js";
 import {
+  ADAPTER,
   ADVANCE_DISCRIMINATOR,
   PROGRAM_ID,
   Scheme,
@@ -37,10 +38,11 @@ import {
   signerDigest,
   transactionMessage,
 } from "./digest.js";
+import { createVerifyInstructions } from "./instructions.js";
 import { ED25519 } from "./schemes/ed25519.js";
 import { EIP191, eip191EnvelopeHash } from "./schemes/eip191.js";
 import { SECP256K1 } from "./schemes/secp256k1.js";
-import { FALCON512 } from "./schemes/falcon512.js";
+import { falcon512Identity } from "./schemes/falcon512.js";
 import { MLDSA44 } from "./schemes/mldsa44.js";
 import { WINTERNITZ } from "./schemes/winternitz.js";
 import { XMSS } from "./schemes/xmss.js";
@@ -211,6 +213,28 @@ function checkSignature(
 }
 
 /**
+ * Check that each adapter signer's `Verify` is right before the advance, as
+ * the program does: `before` is every instruction before it.
+ */
+function checkVerifies(signers: AdvanceSigner[], before: TransactionInstruction[]): void {
+  const adapters = signers.filter(({ scheme }) => scheme.id === ADAPTER).length;
+  const last = before.slice(Math.max(before.length - adapters, 0));
+  const verified =
+    last.length === adapters &&
+    createVerifyInstructions(signers, before.length - adapters).every(
+      (verify, i) =>
+        verify.programId.equals(last[i].programId) &&
+        bytesEqual(verify.data, last[i].data) &&
+        verify.keys.every((key, k) => last[i].keys[k]?.pubkey.equals(key.pubkey))
+    );
+  if (!verified) {
+    throw new MalformedSignatureError(
+      "the instructions right before the advance are not its signers' Verify"
+    );
+  }
+}
+
+/**
  * Verify an advance signature of a one-signer advance: recompute the digest
  * and check `signature` over it with the scheme's verifier. Returns the
  * digest, which is the next nonce of the signer's nonce account, or of its
@@ -237,6 +261,7 @@ export function verifyAdvanceSignature(
 ): Uint8Array {
   const { scheme, identity } = signer;
   const signedOver = resolveNonce(nonce);
+  checkVerifies([signer], preInstructions);
   const message = advanceMessage([signer], preInstructions, postInstructions, feePayer, validUntil);
   const digest = signerDigest(message, signedOver, findVectorPda(scheme, identity)[0], {
     nextKey: signer.nextKey,
@@ -409,6 +434,11 @@ export function verifyAdvanceTransaction(params: {
     last.nonce = nonce;
   }
 
+  checkVerifies(
+    entries.map(({ vector }) => vector),
+    instructions.slice(0, advanceIndex)
+  );
+
   const message = transactionMessage(instructions, advanceIndex, feePayer);
   let data = advance.data.subarray(1);
   const take = (length: number): Uint8Array => {
@@ -486,8 +516,18 @@ const VERIFIERS: Record<
   [SECP256K1.id]: (identity, digest, signature) =>
     secp256k1.verify(signature, sha256(signedMessage(digest)), identity, { lowS: false }),
   [EIP191.id]: verifyEip191,
-  [FALCON512.id]: (identity, digest, signature) =>
-    nobleFalcon.verify(trimFalconSignature(signature), signedMessage(digest), identity),
+  // What the account's verifier checks on chain. Falcon-512 is the one known here.
+  [ADAPTER]: (identity, digest, signature) => {
+    // Past the verifier and the lengths.
+    const key = identity.subarray(36);
+    if (!bytesEqual(identity, falcon512Identity(key))) {
+      throw new IdentityMismatchError("the account's verifier is not a program this SDK knows");
+    }
+    return (
+      bytesEqual(signature.subarray(0, 32), digest) &&
+      nobleFalcon.verify(trimFalconSignature(signature.subarray(32)), signedMessage(digest), key)
+    );
+  },
   // The empty context, as on chain.
   [MLDSA44.id]: (identity, digest, signature) =>
     ml_dsa44.verify(signature, signedMessage(digest), identity),

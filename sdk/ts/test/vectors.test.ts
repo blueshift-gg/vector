@@ -1,8 +1,8 @@
 /**
  * `fixtures/vectors.json`, written by reference signers in Rust and checked
  * there by `vectors_are_what_the_program_and_sdk_compute`: one advance
- * signed by every scheme, Ed25519 over a nonce account, with a passthrough
- * and an expiry. The SDK must rebuild every byte of it and accept every
+ * signed by every scheme, Ed25519 over a nonce account, with a passthrough,
+ * an expiry and the `Verify` of its adapter signer (Falcon-512). The SDK must rebuild every byte of it and accept every
  * signature the program accepts.
  */
 import { expect, test } from "vitest";
@@ -21,6 +21,7 @@ import {
   advanceVectorDigest,
   createMultiAdvanceInstruction,
   createPassthroughInstruction,
+  createVerifyInstructions,
   createWithdrawSubinstruction,
   findSystemPda,
   findVectorPda,
@@ -73,11 +74,14 @@ const passthrough = createPassthroughInstruction(ED25519, listed[0].identity, [
   createWithdrawSubinstruction(ED25519, listed[0].identity, feePayer, 1_000n),
 ]);
 
+const verifies = createVerifyInstructions(signers, 0);
+
 test("every scheme's account, digest and instruction bytes match Rust", () => {
   expect(listed.map((s: any) => s.json.scheme)).toEqual(SCHEMES.map((s) => s.id));
   expect(json(passthrough)).toEqual(fixture.passthrough);
+  expect(verifies.map(json)).toEqual(fixture.verifies);
 
-  const message = advanceMessage(signers, [], [passthrough], feePayer, validUntil);
+  const message = advanceMessage(signers, verifies, [passthrough], feePayer, validUntil);
   expect(hex(message)).toBe(fixture.message);
 
   for (const s of listed) {
@@ -92,7 +96,14 @@ test("every scheme's account, digest and instruction bytes match Rust", () => {
     );
     const alone =
       s.scheme.nextKeyLen === 0
-        ? advanceVectorDigest(s.scheme, s.nonce, s.identity, [], [passthrough], feePayer)
+        ? advanceVectorDigest(
+            s.scheme,
+            s.nonce,
+            s.identity,
+            createVerifyInstructions([s], 0),
+            [passthrough],
+            feePayer
+          )
         : rotatingAdvanceVectorDigest(
             s.scheme,
             s.nonce,
@@ -118,7 +129,7 @@ test("the SDK accepts every signature the program accepts", () => {
     validUntil
   );
   const verified = verifyAdvanceTransaction({
-    transaction: [advance, passthrough],
+    transaction: [...verifies, advance, passthrough],
     vectors: listed.map((s: any) => ({ scheme: s.scheme, identity: s.identity, nonce: s.nonce })),
     nonceAccounts: [
       { address: nonceAccount, nonce: nonceAccountNonce, vector: findVectorPda(ED25519, listed[0].identity)[0] },
@@ -150,7 +161,7 @@ test("the SDK accepts every signature the program accepts", () => {
 
   // Past its expiry, nothing verifies.
   const expired = verifyAdvanceTransaction({
-    transaction: [advance, passthrough],
+    transaction: [...verifies, advance, passthrough],
     vectors: listed.map((s: any) => ({ scheme: s.scheme, identity: s.identity, nonce: s.nonce })),
     nonceAccounts: [
       { address: nonceAccount, nonce: nonceAccountNonce, vector: findVectorPda(ED25519, listed[0].identity)[0] },

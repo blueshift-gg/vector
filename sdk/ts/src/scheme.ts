@@ -5,7 +5,7 @@
 import { Connection, PublicKey } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 
-import { readU64LE, sha256 } from "./bytes.js";
+import { concatBytes, readU64LE, sha256, writeU16LE } from "./bytes.js";
 
 // ── Constants ────────────────────────────────────────────────────────
 
@@ -81,7 +81,7 @@ export interface Scheme {
   /**
    * Bytes the on-chain account stores after its header: the key in the
    * form the scheme verifies against. Equals `identityLen` for schemes that
-   * store the key as given; Falcon-512 and ML-DSA-44 prepare it.
+   * store the key as given; ML-DSA-44 prepares it.
    */
   storedIdentityLen: number;
   /**
@@ -94,6 +94,45 @@ export interface Scheme {
 /** Total on-chain account size for a scheme. */
 export function vectorAccountLen(scheme: Scheme): number {
   return VECTOR_HEADER_LEN + scheme.storedIdentityLen;
+}
+
+// ── Adapter ──────────────────────────────────────────────────────────
+
+/**
+ * The scheme byte of an adapter account: a verifier program, one for each
+ * signature scheme outside the Vector program, checks its signature in a
+ * `Verify` right before the `advance` (see `createVerifyInstructions`).
+ */
+export const ADAPTER = 8;
+/** Where a `Verify` is pointed in an adapter account: past the header and the verifier. */
+export const ADAPTER_STATE = VECTOR_HEADER_LEN + 32;
+
+/** The lengths of a verifier's next key and signature, which its accounts store. */
+export type Lengths = { nextKey: number; signature: number };
+
+/** The {@link Scheme} of a verifier's accounts, from the length of its key and its lengths. */
+export function adapterScheme(keyLen: number, lengths: Lengths): Scheme {
+  const identityLen = 32 + 4 + keyLen;
+  return {
+    id: ADAPTER,
+    // The digest the signer signed, then its verifier's signature over it.
+    signatureLen: 32 + lengths.signature,
+    identityLen,
+    storedIdentityLen: identityLen,
+    nextKeyLen: lengths.nextKey,
+  };
+}
+
+/**
+ * The identity of an adapter account: `verifier || nextKeyLen(u16 LE) ||
+ * signatureLen(u16 LE) || key`, what the account stores. The address commits
+ * to all of it.
+ */
+export function adapterIdentity(verifier: PublicKey, lengths: Lengths, key: Uint8Array): Uint8Array {
+  const stored = new Uint8Array(4);
+  writeU16LE(stored, lengths.nextKey, 0);
+  writeU16LE(stored, lengths.signature, 2);
+  return concatBytes(verifier.toBytes(), stored, key);
 }
 
 // ── VectorAccount ────────────────────────────────────────────────────

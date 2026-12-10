@@ -8,22 +8,8 @@ use solana_nostd_sha256::hashv;
 
 use crate::state::VectorAccount;
 
-/// What every signature starts with. A key signs `vector:` and then the
-/// digest, never the digest alone, so a signature made for some other
-/// purpose over 32 bytes (a login challenge, say) is not an authorization.
-pub const SIGNED_PREFIX: &[u8; 7] = b"vector:";
-
-/// Length of [`signed`]: the prefix, then the digest.
-pub const SIGNED_LEN: usize = SIGNED_PREFIX.len() + 32;
-
-/// What a key signs for `digest`: `"vector:" || digest`. A scheme that signs a
-/// fixed 32 bytes signs its SHA-256.
-pub fn signed(digest: &[u8; 32]) -> [u8; SIGNED_LEN] {
-    let mut signed = [0; SIGNED_LEN];
-    signed[..SIGNED_PREFIX.len()].copy_from_slice(SIGNED_PREFIX);
-    signed[SIGNED_PREFIX.len()..].copy_from_slice(digest);
-    signed
-}
+/// What a key signs: `"vector:" || digest`. A verifier program signs the same.
+pub use vector_adapter::{signed, SIGNED_LEN, SIGNED_PREFIX};
 
 /// Length of the expiry that starts `Advance` data: a slot (u64 LE).
 pub const VALID_UNTIL_LEN: usize = 8;

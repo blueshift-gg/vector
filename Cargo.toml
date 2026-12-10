@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "programs/vector",
+    "programs/falcon512",
+    "crates/adapter",
     "crates/core",
     "tests",
 ]
@@ -9,10 +11,12 @@ members = [
 # package or `--workspace` flag is given. Excludes `tests` so a plain
 # `cargo build-sbf` doesn't try to compile mollusk/pqcrypto for the SBF
 # target. Run the test suite explicitly with `cargo test -p vector-tests`.
-# Build the program with `cargo build-sbf --manifest-path
-# programs/vector/Cargo.toml`.
+# Build each program with `cargo build-sbf --manifest-path
+# programs/<name>/Cargo.toml`.
 default-members = [
     "programs/vector",
+    "programs/falcon512",
+    "crates/adapter",
     "crates/core",
 ]
 
@@ -35,6 +39,7 @@ solana-ml-dsa = "0.1.0"
 solana-winternitz = { version = "0.3.0", default-features = false }
 solana-xmss = { version = "0.1.0", default-features = false }
 solana-secp256k1 = "0.2.1"
+vector-adapter = { path = "crates/adapter" }
 solana-secp256k1-ecdsa = { version = "0.2.0", default-features = false, features = ["sha256"] }
 [profile.release]
 overflow-checks = true

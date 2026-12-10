@@ -33,6 +33,22 @@ pub use vector::state::{NONCE_TAG, VECTOR_SEED as VECTOR_PDA_SEED};
 /// [`crate::schemes`].
 pub use vector::scheme::Scheme;
 
+/// The [`Scheme`] of a verifier's accounts, from the length of its identity
+/// and its lengths.
+pub use vector::schemes::adapter::of as adapter_scheme;
+/// The scheme byte of an adapter account, whose signature a verifier program
+/// checks; where a `Verify` is pointed in it; and what the two programs
+/// agree on.
+pub use vector::schemes::adapter::{ID as ADAPTER, STATE as ADAPTER_STATE};
+pub use vector_adapter::{Entry, Lengths, Pointer};
+
+/// The identity of an adapter account: `verifier || lengths || key`, what
+/// the account stores. The address commits to all of it.
+pub fn adapter_identity(verifier: &Address, lengths: Lengths, key: &[u8]) -> Vec<u8> {
+    let lengths = lengths.to_bytes().expect("lengths fit a u16");
+    [verifier.as_ref(), &lengths, key].concat()
+}
+
 /// The PDA seed for an identity: its SHA-256, for every scheme.
 pub fn vector_seed(identity: &[u8]) -> [u8; 32] {
     Sha256::digest(identity).into()
