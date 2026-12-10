@@ -56,11 +56,10 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    vector_verifier::verify(accounts, instruction_data, verify)
+    vector_verifier::verify(accounts, instruction_data, LENGTHS, verify)
 }
 
-/// Check that the key `identity` signed `entry`'s digest. The key never
-/// changes, so an entry with a next key is refused.
+/// Check that the key `identity` signed `entry`'s digest.
 pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
     // Read in place, as 16-bit coefficients: the adapter keeps the identity
     // aligned. Every coefficient in range, or it is not a key.
@@ -68,7 +67,7 @@ pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
         .map_err(|_| ProgramError::InvalidAccountData)?;
     let signature = Falcon512Signature::try_from_slice(entry.signature)
         .map_err(|_| ProgramError::InvalidInstructionData)?;
-    if entry.next_key.is_empty() && signature.verify_with_prepared(&signed(entry.digest), key) {
+    if signature.verify_with_prepared(&signed(entry.digest), key) {
         Ok(())
     } else {
         Err(ProgramError::MissingRequiredSignature)

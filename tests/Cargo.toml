@@ -19,7 +19,6 @@ vector-falcon512 = { path = "../programs/falcon512", features = ["no-entrypoint"
 vector-winternitz = { path = "../programs/winternitz", features = ["no-entrypoint"] }
 vector-xmss = { path = "../programs/xmss", features = ["no-entrypoint"] }
 solana-hash = "4"
-solana-keypair = "3.1"
 solana-signer = "3"
 solana-signature = "3"
 mollusk-svm = "0.16.0"
@@ -44,3 +43,6 @@ tempfile = "3"
 serde_json = "1"
 pqcrypto-falcon = "0.4"
 pqcrypto-traits = "0.3"
+
+[lints]
+workspace = true

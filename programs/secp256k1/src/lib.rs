@@ -39,11 +39,10 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    vector_verifier::verify(accounts, instruction_data, verify)
+    vector_verifier::verify(accounts, instruction_data, LENGTHS, verify)
 }
 
-/// Check that the key `identity` signed `entry`'s digest. The key never
-/// changes, so an entry with a next key is refused.
+/// Check that the key `identity` signed `entry`'s digest.
 pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
     // The prefix is checked here: without it, `0x00 || x` would pass as the
     // even point at `x`.
@@ -56,9 +55,6 @@ pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
         .signature
         .try_into()
         .map_err(|_| ProgramError::InvalidInstructionData)?;
-    if !entry.next_key.is_empty() {
-        return Err(ProgramError::MissingRequiredSignature);
-    }
     Secp256k1EcdsaSignature(signature)
         .verify::<Sha256, CompressedPoint>(&signed(entry.digest), key)
         .map_err(|_| ProgramError::MissingRequiredSignature)

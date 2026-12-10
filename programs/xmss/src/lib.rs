@@ -56,7 +56,7 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    vector_verifier::verify(accounts, instruction_data, verify)
+    vector_verifier::verify(accounts, instruction_data, LENGTHS, verify)
 }
 
 /// Check that the key of `identity` signed `entry`'s digest with a leaf not

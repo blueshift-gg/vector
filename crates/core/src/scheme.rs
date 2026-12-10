@@ -55,6 +55,7 @@ pub const fn adapter_scheme(identity_len: usize, lengths: Lengths, advance: Adva
 /// the verifier's `verify` of the identity and the entry, then the Vector
 /// program's own part.
 pub fn verified_advance(
+    lengths: Lengths,
     verify: fn(&[u8], &Entry) -> ProgramResult,
     stored: &mut [u8],
     nonce: &mut [u8; 32],
@@ -62,9 +63,11 @@ pub fn verified_advance(
     address: &[u8; 32],
     data: &mut &[u8],
 ) -> ProgramResult {
-    let (lengths, identity) = stored
+    // The verifier refuses an account that stores other lengths than its own.
+    let identity = stored
         .get(ADAPTER_STATE - VectorAccount::HEADER_LEN..)
         .and_then(Lengths::split)
+        .and_then(|(stored, identity)| (stored == lengths).then_some(identity))
         .ok_or(ProgramError::InvalidAccountData)?;
     let entry = Entry::take(&mut &**data, lengths).ok_or(ProgramError::InvalidInstructionData)?;
     verify(identity, &entry)?;

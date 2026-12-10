@@ -28,7 +28,7 @@ fn advance(
     address: &[u8; 32],
     data: &mut &[u8],
 ) -> ProgramResult {
-    verified_advance(verify, stored, nonce, message, address, data)
+    verified_advance(LENGTHS, verify, stored, nonce, message, address, data)
 }
 
 /// What an XMSS account stores: `public_key`, and `next_leaf`, the lowest

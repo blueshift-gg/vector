@@ -33,7 +33,7 @@ fn advance(
     address: &[u8; 32],
     data: &mut &[u8],
 ) -> ProgramResult {
-    verified_advance(verify, stored, nonce, message, address, data)
+    verified_advance(LENGTHS, verify, stored, nonce, message, address, data)
 }
 
 /// The identity of the account of a Falcon-512 key: its verifier, its

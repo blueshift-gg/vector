@@ -40,11 +40,10 @@ pub fn process_instruction(
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    vector_verifier::verify(accounts, instruction_data, verify)
+    vector_verifier::verify(accounts, instruction_data, LENGTHS, verify)
 }
 
 /// Check that the key of the address `identity` signed `entry`'s digest.
-/// The key never changes, so an entry with a next key is refused.
 pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
     let [rs @ .., v]: &[u8; 65] = entry
         .signature
@@ -54,7 +53,7 @@ pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
     // Wallets return `v` as 27 or 28; the recovery id is 0 or 1.
     let public_key =
         secp256k1_recover(&envelope, *v % 27, rs).ok_or(ProgramError::MissingRequiredSignature)?;
-    if entry.next_key.is_empty() && hash(&public_key)[12..] == *identity {
+    if hash(&public_key)[12..] == *identity {
         Ok(())
     } else {
         Err(ProgramError::MissingRequiredSignature)

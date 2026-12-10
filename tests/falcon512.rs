@@ -298,8 +298,7 @@ fn verify_refuses_an_all_zero_signature() {
     world.assert_refused(&[&verify, &advance], 0);
 }
 
-/// The lengths are the account's, and the verifier reads the entry by them:
-/// an account that stores another signature length never verifies.
+/// An account that stores other lengths than the verifier's is refused.
 #[test]
 fn verify_refuses_an_account_that_stores_other_lengths() {
     let mut world = World::new();
@@ -323,7 +322,7 @@ fn verify_refuses_an_account_that_stores_other_lengths() {
     let result = process_transaction(&world.mollusk, &[&verify, &advance], &accounts, &[]);
     assert_eq!(
         result.program_result,
-        TransactionProgramResult::Failure(0, ProgramError::InvalidInstructionData)
+        TransactionProgramResult::Failure(0, ProgramError::InvalidAccountData)
     );
 }
 

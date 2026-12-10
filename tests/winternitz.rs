@@ -8,10 +8,13 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
 use solana_winternitz::{self as winternitz, hazmat};
-use vector_adapter::{create_initialize_winternitz, winternitz_identity, WINTERNITZ};
+use vector_adapter::{
+    create_initialize_winternitz, winternitz_identity, WINTERNITZ, WINTERNITZ_VERIFIER,
+};
 use vector_core::{
-    create_close_subinstruction, create_passthrough_instruction, create_withdraw_subinstruction,
-    find_vector_pda, rotating_advance_vector_digest, PROGRAM_ID,
+    adapter_identity, adapter_scheme, advance_vector_digest, create_close_subinstruction,
+    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda,
+    rotating_advance_vector_digest, Lengths, PROGRAM_ID,
 };
 
 use crate::common::{
@@ -358,4 +361,43 @@ fn wrong_length_next_key_or_signature_is_refused() {
             ],
         );
     }
+}
+
+/// An account that names the verifier but stores no next-key length would
+/// keep its one-time key for good: the verifier refuses it.
+#[test]
+fn an_account_that_stores_no_next_key_length_never_signs() {
+    let mut state = 8;
+    let key = hazmat::SecretKey::generate(crate::rotation::fill(&mut state)).unwrap();
+    let lengths = Lengths {
+        next_key: 0,
+        signature: winternitz::SIGNATURE_LEN,
+    };
+    let identity = adapter_identity(
+        &WINTERNITZ_VERIFIER,
+        lengths,
+        &key.verifying_key().to_bytes(),
+    );
+    let scheme = adapter_scheme(winternitz::PUBLIC_KEY_LEN, lengths, WINTERNITZ.advance);
+    let (vector, _) = find_vector_pda(&scheme, &identity);
+    let account = build_vector_account(NONCE, &scheme, &identity, 10_000_000, &identity);
+    let digest = advance_vector_digest(&scheme, &NONCE, &identity, &[], &[], None);
+    let signature = key
+        .sign_at(
+            0,
+            &crate::common::signed_hash(&digest),
+            crate::rotation::fill(&mut state),
+        )
+        .unwrap();
+    let [verify, advance] =
+        rotating_advance_ixs(&scheme, &identity, &[], &digest, signature.as_bytes());
+    process_transaction(
+        &mollusk(),
+        &[&verify, &advance],
+        &[(vector, account.clone())],
+        &[
+            Check::err(ProgramError::InvalidAccountData),
+            Check::account(&vector).data(&account.data).build(),
+        ],
+    );
 }

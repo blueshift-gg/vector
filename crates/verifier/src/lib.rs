@@ -132,19 +132,21 @@ impl Pointer {
 
 /// A verifier's `Verify`: read what `data`, a [`Pointer`], points at, and
 /// `check` the account's identity against its entry of the `Advance`.
+/// `lengths` are the verifier's.
 ///
 /// Accounts:
 ///
 /// 1. vector
 /// 2. instructions_sysvar
 ///
-/// The entry is sliced by the lengths the account stores, so an account that
-/// stores others than the verifier's never verifies. An account whose
+/// An account that stores other lengths than the verifier's is refused: a
+/// one-time key stored with no next key would sign again. An account whose
 /// identity changes is listed once in its `Advance`: listed twice, the
 /// second entry would be checked against the identity the first replaces.
 pub fn verify(
     accounts: &[AccountView],
     data: &[u8],
+    lengths: Lengths,
     check: fn(identity: &[u8], entry: &Entry) -> ProgramResult,
 ) -> ProgramResult {
     let [vector, instructions_sysvar, ..] = accounts else {
@@ -153,9 +155,10 @@ pub fn verify(
     let pointer = Pointer::from_bytes(data).ok_or(ProgramError::InvalidInstructionData)?;
 
     let account = vector.try_borrow()?;
-    let (lengths, identity) = account
+    let identity = account
         .get(pointer.state.into()..)
         .and_then(Lengths::split)
+        .and_then(|(stored, identity)| (stored == lengths).then_some(identity))
         .ok_or(ProgramError::InvalidAccountData)?;
 
     // `Instructions` checks the sysvar's address.
