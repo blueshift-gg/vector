@@ -15,7 +15,7 @@ no-entrypoint = []
 pinocchio = { workspace = true }
 solana-address = { workspace = true, features = ["decode"] }
 solana-falcon512 = { workspace = true }
-vector-adapter = { workspace = true }
+vector-verifier = { workspace = true }
 
 [lints]
 workspace = true

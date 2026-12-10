@@ -9,7 +9,7 @@ use solana_nostd_sha256::hashv;
 use crate::state::VectorAccount;
 
 /// What a key signs: `"vector:" || digest`. A verifier program signs the same.
-pub use vector_adapter::{signed, SIGNED_LEN, SIGNED_PREFIX};
+pub use vector_verifier::{signed, SIGNED_LEN, SIGNED_PREFIX};
 
 /// Length of the expiry that starts `Advance` data: a slot (u64 LE).
 pub const VALID_UNTIL_LEN: usize = 8;

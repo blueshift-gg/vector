@@ -3,8 +3,10 @@
 //! canonical PDA derivation. Per-scheme details (identity derivation,
 //! signing, init builders) live in [`crate::schemes`].
 
+use pinocchio::{error::ProgramError, ProgramResult};
 use sha2::{Digest as Sha2Digest, Sha256};
 use solana_address::{address, Address};
+use vector::schemes::adapter;
 
 /// The program's own errors, as `ProgramError::Custom`.
 pub use vector::error::VectorError;
@@ -31,16 +33,44 @@ pub use vector::state::{NONCE_TAG, VECTOR_SEED as VECTOR_PDA_SEED};
 /// Everything a client needs to use one signing scheme: its scheme byte and
 /// lengths, as the program defines them. The concrete instances live in
 /// [`crate::schemes`].
-pub use vector::scheme::Scheme;
+pub use vector::scheme::{Advance, Scheme};
 
-/// The [`Scheme`] of a verifier's accounts, from the length of its identity
-/// and its lengths.
-pub use vector::schemes::adapter::of as adapter_scheme;
 /// The scheme byte of an adapter account, whose signature a verifier program
 /// checks; where a `Verify` is pointed in it; and what the two programs
 /// agree on.
 pub use vector::schemes::adapter::{ID as ADAPTER, STATE as ADAPTER_STATE};
-pub use vector_adapter::{Entry, Lengths, Pointer};
+pub use vector_verifier::{Entry, Lengths, Pointer};
+
+/// The [`Scheme`] of a verifier's accounts, from the length of its identity
+/// and its lengths. `advance` is [`verified_advance`] with the verifier's
+/// own check, so that verifying offline checks the signature too.
+pub const fn adapter_scheme(identity_len: usize, lengths: Lengths, advance: Advance) -> Scheme {
+    Scheme {
+        advance,
+        ..adapter::of(identity_len, lengths)
+    }
+}
+
+/// One adapter account's part of an advance, as its two programs run it:
+/// the verifier's `verify` of the identity and the entry, then the Vector
+/// program's own part.
+pub fn verified_advance(
+    verify: fn(&[u8], &Entry) -> ProgramResult,
+    stored: &mut [u8],
+    nonce: &mut [u8; 32],
+    message: &[u8; 32],
+    address: &[u8; 32],
+    data: &mut &[u8],
+) -> ProgramResult {
+    let (lengths, identity) = stored
+        .get(ADAPTER_STATE - VectorAccount::HEADER_LEN..)
+        .and_then(Lengths::split)
+        .ok_or(ProgramError::InvalidAccountData)?;
+    let entry = Entry::take(&mut &**data, lengths).ok_or(ProgramError::InvalidInstructionData)?;
+    verify(identity, &entry)?;
+    let scheme = adapter::of(identity.len(), lengths);
+    (scheme.advance)(stored, nonce, message, address, data)
+}
 
 /// The identity of an adapter account: `verifier || lengths || key`, what
 /// the account stores. The address commits to all of it.

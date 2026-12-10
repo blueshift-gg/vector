@@ -4,7 +4,7 @@
 //! digest in its entry of an `Advance`. It writes nothing and needs no
 //! signer: what it says is only worth something to the `Advance` after it,
 //! which checks it was asked about the right account, entry and digest. See
-//! [`vector_adapter`].
+//! [`vector_verifier`].
 //!
 //! The identity is the prepared public key: [`prepare`] of the 897-byte
 //! wire key, so that verifying does not redo its NTT. The account stores it
@@ -21,7 +21,7 @@ use solana_falcon512::{
     Falcon512PreparedPubkey, Falcon512Pubkey, Falcon512Signature, FALCON_512_PREPARED_PUBKEY_LEN,
     FALCON_512_PUBKEY_LEN, FALCON_512_SIGNATURE_LEN,
 };
-use vector_adapter::{signed, Entry, Lengths, Pointer};
+use vector_verifier::{signed, Entry, Lengths, Pointer};
 
 #[cfg(not(feature = "no-entrypoint"))]
 pinocchio::program_entrypoint!(process_instruction);

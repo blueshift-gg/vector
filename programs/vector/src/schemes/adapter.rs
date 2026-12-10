@@ -7,7 +7,7 @@
 //! the digest there is the one this transaction makes. The verifier checks
 //! the signature over that digest. The transaction lands only if both do.
 //!
-//! [`vector_adapter`] is what the two programs agree on.
+//! [`vector_verifier`] is what the two programs agree on.
 
 use pinocchio::{
     error::ProgramError,
@@ -15,7 +15,7 @@ use pinocchio::{
     AccountView, ProgramResult,
 };
 use solana_nostd_sha256::hashv;
-use vector_adapter::{Entry, Lengths, Pointer};
+use vector_verifier::{Entry, Lengths, Pointer};
 
 use crate::{scheme::Scheme, state::VectorAccount};
 

@@ -7,10 +7,7 @@ use solana_instruction::Instruction;
 
 use crate::digest::advance_message;
 use crate::instructions::{create_verify_instructions, AdvanceSigner};
-use crate::scheme::{
-    find_vector_pda, signed_nonce, Entry, Lengths, VectorAccount, ADAPTER, NEVER_EXPIRES,
-};
-use crate::schemes::falcon512::FALCON512_VERIFIER;
+use crate::scheme::{find_vector_pda, signed_nonce, VectorAccount, ADAPTER, NEVER_EXPIRES};
 
 /// Why an offline check failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,9 +26,6 @@ pub enum VerifyError {
     /// The program refused the signature for its scheme's own reason, as
     /// this `VectorError` code (a Winternitz key reused, an XMSS leaf used).
     Rejected(u32),
-    /// The account's verifier is not a program this crate knows, so its
-    /// signature cannot be checked here.
-    UnknownVerifier,
     /// The instructions right before the advance are not the
     /// [`create_verify_instructions`] of its signers.
     NotVerified,
@@ -53,9 +47,6 @@ impl core::fmt::Display for VerifyError {
                 "the signer lists a nonce account but is given none, or the other way around",
             ),
             VerifyError::Rejected(code) => write!(f, "the program refuses it: custom error {code}"),
-            VerifyError::UnknownVerifier => {
-                f.write_str("the account's verifier is not a program this crate knows")
-            }
             VerifyError::NotVerified => {
                 f.write_str("the instructions right before the advance are not its signers' Verify")
             }
@@ -232,11 +223,6 @@ fn verify_entry(entry: &AdvanceEntry, message: &[u8; 32]) -> Result<[u8; 32], Ve
     data.extend_from_slice(signer.next_key);
     data.extend_from_slice(signature);
 
-    // An adapter account's verifier reads it before the advance changes it.
-    if scheme.id == ADAPTER {
-        verify_adapter(stored, &data)?;
-    }
-
     let (vector, _) = find_vector_pda(scheme, signer.identity);
     let mut digest = nonce.signed();
     (scheme.advance)(
@@ -248,23 +234,6 @@ fn verify_entry(entry: &AdvanceEntry, message: &[u8; 32]) -> Result<[u8; 32], Ve
     )
     .map_err(refused)?;
     Ok(digest)
-}
-
-/// What an adapter account's verifier checks on chain, run here with the
-/// verifier's own code: `stored` is what the account holds, and `data` its
-/// part of the advance.
-fn verify_adapter(stored: &[u8], mut data: &[u8]) -> Result<(), VerifyError> {
-    let (verifier, state) = stored
-        .split_first_chunk::<32>()
-        .ok_or(VerifyError::InvalidIdentity)?;
-    let (lengths, identity) = Lengths::split(state).ok_or(VerifyError::InvalidIdentity)?;
-    let entry = Entry::take(&mut data, lengths).ok_or(VerifyError::MalformedSignature)?;
-    let verify = if verifier == FALCON512_VERIFIER.as_array() {
-        vector_falcon512::verify
-    } else {
-        return Err(VerifyError::UnknownVerifier);
-    };
-    verify(identity, &entry).map_err(refused)
 }
 
 /// Why the program, or a verifier, refused a signature.

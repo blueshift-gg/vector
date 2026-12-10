@@ -6,10 +6,11 @@ use mollusk_svm::{program::keyed_account_for_system_program, result::ProgramResu
 use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
+use vector_adapter::FALCON512;
 use vector_core::{
     create_initialize_instruction, create_initialize_mldsa44, create_passthrough_instruction,
     create_rotating_advance_instruction, find_vector_pda, VectorAccount, VectorError, ED25519,
-    EIP191, FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS,
+    EIP191, MLDSA44, SECP256K1, WINTERNITZ, XMSS,
 };
 
 use crate::common::{build_vector_account, mollusk, NONCE};

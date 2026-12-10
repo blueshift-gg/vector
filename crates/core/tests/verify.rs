@@ -5,17 +5,14 @@
 
 use ed25519_dalek::SigningKey as Ed25519SigningKey;
 use k256::ecdsa::SigningKey as Secp256k1SigningKey;
-use pqcrypto_falcon::falcon512 as pq_falcon;
-use pqcrypto_traits::sign::{DetachedSignature as _, PublicKey as _};
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use vector_core::{
-    adapter_signature, advance_vector_digest, create_verify_instructions, ed25519_pubkey,
-    falcon512_identity, revocation_digest, secp256k1_compressed_pubkey,
+    advance_vector_digest, ed25519_pubkey, revocation_digest, secp256k1_compressed_pubkey,
     secp256k1_eip191_eth_address, sign_advance_instruction_ed25519,
     sign_advance_instruction_secp256k1_ecdsa, sign_advance_instruction_secp256k1_eip191,
     sign_revocation_instruction_ed25519, signed, verify_advance_signature, AdvanceSigner,
-    VerifyError, ED25519, EIP191, FALCON512, SECP256K1, SYSTEM_PROGRAM_ID,
+    VerifyError, ED25519, EIP191, SECP256K1, SYSTEM_PROGRAM_ID,
 };
 
 const NONCE: [u8; 32] = [0x01; 32];
@@ -161,68 +158,6 @@ fn eip191_round_trip_high_s_twin_and_legacy_v() {
     )
     .expect("a wallet's v must verify");
 }
-
-#[test]
-fn falcon512_round_trip() {
-    let (pk, sk) = pq_falcon::keypair();
-    let wire = falcon512_identity(pk.as_bytes().try_into().unwrap()).unwrap();
-    let (mut pre, post) = fixed_ix_lists();
-    // An adapter account: its verifier's `Verify` goes right before the
-    // advance.
-    let signer = AdvanceSigner::new(&FALCON512, &wire);
-    pre.extend(create_verify_instructions(&[signer], pre.len()));
-
-    let digest = advance_vector_digest(&FALCON512, &NONCE, &wire, &pre, &post, None);
-    // Zero-pad the variable-length detached signature to the 666-byte wire.
-    let mut detached = pq_falcon::detached_sign(&signed(&digest), &sk)
-        .as_bytes()
-        .to_vec();
-    detached.resize(FALCON512.signature_len - 32, 0);
-    let signature = adapter_signature(&digest, &detached);
-
-    // The digest alone is not a signature: the verifier's own check runs.
-    assert_eq!(
-        verify_advance_signature(
-            AdvanceSigner::new(&FALCON512, &wire),
-            &NONCE,
-            &pre,
-            &post,
-            None,
-            &adapter_signature(&digest, &vec![0; detached.len()]),
-        ),
-        Err(VerifyError::SignatureInvalid),
-    );
-
-    let verified = verify_advance_signature(
-        AdvanceSigner::new(&FALCON512, &wire),
-        &NONCE,
-        &pre,
-        &post,
-        None,
-        &signature,
-    )
-    .expect("round trip must verify");
-    assert_eq!(verified, digest);
-
-    // Same signature against a tampered nonce must fail.
-    let mut bad_nonce = NONCE;
-    bad_nonce[0] ^= 0x01;
-    assert_eq!(
-        verify_advance_signature(
-            AdvanceSigner::new(&FALCON512, &wire),
-            &bad_nonce,
-            &pre,
-            &post,
-            None,
-            &signature
-        ),
-        Err(VerifyError::SignatureInvalid),
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Tamper detection
-// ---------------------------------------------------------------------------
 
 #[test]
 fn tampering_any_committed_byte_fails_verification() {

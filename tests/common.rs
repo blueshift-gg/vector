@@ -14,10 +14,10 @@ use spl_token_interface::{
     instruction::{mint_to, set_authority, AuthorityType},
     state::{Account as TokenAccount, AccountState, Mint},
 };
+use vector_adapter::FALCON512_VERIFIER;
 use vector_core::{
     advance_vector_digest, create_passthrough_instruction, create_verify_instructions,
-    find_system_pda, find_vector_pda, vector_seed, AdvanceSigner, Scheme, FALCON512_VERIFIER,
-    PROGRAM_ID,
+    find_system_pda, find_vector_pda, vector_seed, AdvanceSigner, Scheme, PROGRAM_ID,
 };
 
 /// What a hash-based key (Winternitz, XMSS) signs for `digest`: the SHA-256

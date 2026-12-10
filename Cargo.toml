@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "programs/vector",
     "programs/falcon512",
+    "crates/verifier",
     "crates/adapter",
     "crates/core",
     "tests",
@@ -16,6 +17,7 @@ members = [
 default-members = [
     "programs/vector",
     "programs/falcon512",
+    "crates/verifier",
     "crates/adapter",
     "crates/core",
 ]
@@ -39,7 +41,7 @@ solana-ml-dsa = "0.1.0"
 solana-winternitz = { version = "0.3.0", default-features = false }
 solana-xmss = { version = "0.1.0", default-features = false }
 solana-secp256k1 = "0.2.1"
-vector-adapter = { path = "crates/adapter" }
+vector-verifier = { path = "crates/verifier" }
 solana-secp256k1-ecdsa = { version = "0.2.0", default-features = false, features = ["sha256"] }
 [profile.release]
 overflow-checks = true

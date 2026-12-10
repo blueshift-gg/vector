@@ -3,7 +3,15 @@ name = "vector-adapter"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The contract between the Vector program and a verifier program"
+description = "Client-side helpers for the Vector verifier programs"
+
+[dependencies]
+vector-core = { path = "../core" }
+# Each verifier, as a library: its ID, its lengths and its check.
+vector-falcon512 = { path = "../../programs/falcon512", features = ["no-entrypoint"] }
+pinocchio = { workspace = true }
+solana-address = { workspace = true }
+solana-instruction = { workspace = true }
 
 [lints]
 workspace = true

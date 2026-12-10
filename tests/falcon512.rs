@@ -17,13 +17,15 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
+use vector_adapter::{
+    create_initialize_falcon512, falcon512_identity, FALCON512, FALCON512_VERIFIER,
+};
 use vector_core::{
     adapter_identity, adapter_scheme, adapter_signature, advance_message, advance_vector_digest,
-    create_advance_instruction, create_close_subinstruction, create_initialize_falcon512,
-    create_multi_advance_instruction, create_passthrough_instruction, create_verify_instructions,
-    create_withdraw_subinstruction, ed25519_pubkey, falcon512_identity, find_vector_pda,
-    signer_digest, AdvanceSigner, Lengths, Pointer, ED25519, FALCON512, FALCON512_VERIFIER,
-    NEVER_EXPIRES, PROGRAM_ID,
+    create_advance_instruction, create_close_subinstruction, create_multi_advance_instruction,
+    create_passthrough_instruction, create_verify_instructions, create_withdraw_subinstruction,
+    ed25519_pubkey, find_vector_pda, signer_digest, verify_advance_signature, AdvanceSigner,
+    Lengths, Pointer, VerifyError, ED25519, NEVER_EXPIRES, PROGRAM_ID,
 };
 
 use crate::common::{
@@ -314,7 +316,7 @@ fn verify_refuses_an_account_that_stores_other_lengths() {
     };
     let key = &world.identity[world.identity.len() - vector_falcon512::IDENTITY_LEN..];
     let identity = adapter_identity(&FALCON512_VERIFIER, lengths, key);
-    let scheme = adapter_scheme(vector_falcon512::IDENTITY_LEN, lengths);
+    let scheme = adapter_scheme(vector_falcon512::IDENTITY_LEN, lengths, FALCON512.advance);
     world.vector = find_vector_pda(&scheme, &identity).0;
     world.account = build_vector_account(NONCE, &scheme, &identity, 10_000_000, &identity);
 
@@ -588,5 +590,40 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
     assert_eq!(
         result.program_result,
         TransactionProgramResult::Failure(2, ProgramError::MissingRequiredSignature)
+    );
+}
+
+/// The client's offline check runs the verifier's own code: the digest
+/// alone is not a signature, and nothing verifies without its `Verify`.
+#[test]
+fn the_offline_check_is_the_verifiers() {
+    let world = World::new();
+    let signer = AdvanceSigner::new(&FALCON512, &world.identity);
+    let pre = [verify(&world.identity)];
+    let digest = advance_vector_digest(&FALCON512, &NONCE, &world.identity, &pre, &[], None);
+    let signature = sign(&digest, &world.sk);
+    let check = |nonce: &[u8; 32], pre: &[Instruction], signature: &[u8]| {
+        verify_advance_signature(
+            signer,
+            nonce,
+            pre,
+            &[],
+            None,
+            &adapter_signature(&digest, signature),
+        )
+    };
+
+    assert_eq!(check(&NONCE, &pre, &signature), Ok(digest));
+    assert_eq!(
+        check(&NONCE, &pre, &vec![0; signature.len()]),
+        Err(VerifyError::SignatureInvalid)
+    );
+    assert_eq!(
+        check(&[0x02; 32], &pre, &signature),
+        Err(VerifyError::SignatureInvalid)
+    );
+    assert_eq!(
+        check(&NONCE, &[], &signature),
+        Err(VerifyError::NotVerified)
     );
 }
