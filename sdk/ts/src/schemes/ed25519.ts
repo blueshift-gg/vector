@@ -79,7 +79,8 @@ export function signAdvanceInstructionsEd25519(
  */
 export function signRevocationInstructionsEd25519(
   signingKey: Uint8Array,
-  nonce: Uint8Array
+  nonce: Uint8Array,
+  validUntil?: bigint | number
 ): TransactionInstruction[] {
-  return signAdvanceInstructionsEd25519(signingKey, nonce, [], []);
+  return signAdvanceInstructionsEd25519(signingKey, nonce, [], [], undefined, validUntil);
 }

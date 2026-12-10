@@ -284,6 +284,7 @@ fn advance_errors() {
         &[],
         std::slice::from_ref(&outer),
         None,
+        None,
     );
     by_cpi.push(outer);
     assert_eq!(
@@ -318,6 +319,7 @@ fn passthrough_without_its_account_in_an_advance_is_rejected() {
         &NONCE,
         &[],
         std::slice::from_ref(&take_from_bob),
+        None,
         None,
     );
     transaction.push(take_from_bob);

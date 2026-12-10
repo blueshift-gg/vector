@@ -457,6 +457,7 @@ fn an_unfinished_account_acts_for_no_one() {
         &[],
         std::slice::from_ref(&passthrough),
         None,
+        None,
     );
 
     // `Advance`: its `Verify` passes, and it is the one that refuses.

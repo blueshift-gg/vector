@@ -4,6 +4,7 @@
 use pinocchio::ProgramResult;
 use sha2::{Digest as Sha2Digest, Sha256};
 use solana_address::{address, Address};
+use vector::state::VECTOR_SEED;
 
 /// The program's own errors, as `ProgramError::Custom`.
 pub use vector::error::VectorError;
@@ -13,10 +14,18 @@ pub use vector::state::NonceAccount;
 pub use vector::state::VectorAccount;
 /// The Vector program: one program for every signing scheme.
 pub use vector::ID as PROGRAM_ID;
+/// Most signers one `Passthrough` takes.
+pub use vector::MAX_SIGNERS as MAX_PASSTHROUGH_SIGNERS;
 /// How an `Advance` expires.
-pub use vector::{NEVER_EXPIRES, VALID_UNTIL_LEN};
+pub use vector::NEVER_EXPIRES;
 /// What a key signs, `"vector:" || digest`, and what a `Verify` carries.
 pub use vector_verifier::{signed, Entry, SIGNED_LEN, SIGNED_PREFIX};
+/// An advance's `valid_until` for an optional last slot: [`NEVER_EXPIRES`]
+/// for `None`.
+pub fn expiry(valid_until: Option<u64>) -> u64 {
+    valid_until.unwrap_or(NEVER_EXPIRES)
+}
+
 pub const SYSTEM_PROGRAM_ID: Address = address!("11111111111111111111111111111111");
 pub const INSTRUCTIONS_SYSVAR_ID: Address = address!("Sysvar1nstructions1111111111111111111111111");
 
@@ -26,8 +35,6 @@ pub const CLOSE_DISCRIMINATOR: u8 = *vector::Close::DISCRIMINATOR;
 pub const WITHDRAW_DISCRIMINATOR: u8 = *vector::Withdraw::DISCRIMINATOR;
 pub const PASSTHROUGH_DISCRIMINATOR: u8 = *vector::Passthrough::DISCRIMINATOR;
 pub const INITIALIZE_NONCE_DISCRIMINATOR: u8 = *vector::InitializeNonce::DISCRIMINATOR;
-
-pub use vector::state::{NONCE_TAG, VECTOR_SEED as VECTOR_PDA_SEED};
 
 /// A signing scheme: the verifier program that checks its signatures, and
 /// that program's own check, so that verifying offline cannot disagree with
@@ -55,10 +62,7 @@ pub fn vector_seed(scheme: &Scheme, identity: &[u8]) -> [u8; 32] {
 /// its account is created with: what the account first stores after its
 /// header. Seeds: `["vector", sha256(verifier || identity)]`.
 pub fn find_vector_pda(scheme: &Scheme, identity: &[u8]) -> (Address, u8) {
-    Address::find_program_address(
-        &[VECTOR_PDA_SEED, &vector_seed(scheme, identity)],
-        &PROGRAM_ID,
-    )
+    Address::find_program_address(&[VECTOR_SEED, &vector_seed(scheme, identity)], &PROGRAM_ID)
 }
 
 /// What a signature over a nonce account is over, in place of a nonce:

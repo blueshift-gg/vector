@@ -20,11 +20,11 @@ export const EIP191: Scheme = {
   verifier: EIP191_VERIFIER,
   /**
    * Recover the signer of the envelope and compare it to the address. `v` is
-   * 0 or 1, or as wallets return it 27 or 28: the program takes it modulo 27.
+   * the recovery id, 0 to 3, or as wallets return it, 27 more.
    */
   verify(ethAddress, entry) {
     checkEntry({ key: 20, signature: 65 }, ethAddress, entry);
-    const v = entry.signature[64] % 27;
+    const v = entry.signature[64] >= 27 ? entry.signature[64] - 27 : entry.signature[64];
     if (v > 3) {
       throw new MalformedSignatureError(
         `eip191: recovery byte ${entry.signature[64]} is not a valid v (expected 0..=3, or 27..=30)`
@@ -80,7 +80,7 @@ export function eip191EnvelopeHash(digest: Uint8Array): Uint8Array {
  */
 export function signDigestEip191(privateKey: Uint8Array, digest: Uint8Array): Uint8Array {
   const sig = secp256k1.sign(eip191EnvelopeHash(digest), privateKey);
-  // `v` is 0 or 1; the program takes 27 or 28 too.
+  // `v` is the recovery id, 0..=3; the program takes 27..=30 as the same.
   return concatBytes(sig.toCompactRawBytes(), Uint8Array.of(sig.recovery));
 }
 
@@ -123,7 +123,8 @@ export function signAdvanceInstructionsEip191(
  */
 export function signRevocationInstructionsEip191(
   privateKey: Uint8Array,
-  nonce: Uint8Array
+  nonce: Uint8Array,
+  validUntil?: bigint | number
 ): TransactionInstruction[] {
-  return signAdvanceInstructionsEip191(privateKey, nonce, [], []);
+  return signAdvanceInstructionsEip191(privateKey, nonce, [], [], undefined, validUntil);
 }

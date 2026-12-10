@@ -12,7 +12,6 @@ use k256::ecdsa::SigningKey as Secp256k1SigningKey;
 use mollusk_svm::{
     program::keyed_account_for_system_program,
     result::{types::TransactionProgramResult, Check},
-    Mollusk,
 };
 use solana_account::Account;
 use solana_address::Address;
@@ -20,8 +19,9 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
 use vector_adapter::{
-    ed25519_pubkey, secp256k1_eip191_eth_address, sign_advance_instructions_secp256k1_eip191,
-    ED25519, ED25519_VERIFIER, EIP191, SECP256K1_VERIFIER,
+    ed25519_pubkey, secp256k1_eip191_eth_address, sign_advance_instructions_ed25519,
+    sign_advance_instructions_secp256k1_eip191, ED25519, ED25519_VERIFIER, EIP191,
+    SECP256K1_VERIFIER,
 };
 use vector_core::{
     advance_message, advance_vector_digest, create_advance_instruction,
@@ -31,15 +31,7 @@ use vector_core::{
     NonceAccount, Scheme, VectorAccount, VectorError, NEVER_EXPIRES, PROGRAM_ID,
 };
 
-use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
-
-const RENT: u64 = 1_500_000;
-
-fn at(slot: u64) -> Mollusk {
-    let mut mollusk = mollusk();
-    mollusk.warp_to_slot(slot);
-    mollusk
-}
+use crate::common::{at, build_vector_account, mollusk, process_transaction, NONCE, RENT};
 
 fn nonce_account(vector: &Address, created: u64) -> Account {
     Account {
@@ -245,6 +237,15 @@ fn a_signature_is_good_through_its_valid_until_slot() {
     let world = World::new();
     let post = [world.close()];
     let transaction = world.advance(5, &post, |d| world.signs(d));
+    // The one-signer helper with `Some(5)` signs the same transaction.
+    assert_eq!(
+        [
+            sign_advance_instructions_ed25519(&world.key, &NONCE, &[], &post, None, Some(5)),
+            post.to_vec()
+        ]
+        .concat(),
+        transaction
+    );
     let transaction: Vec<_> = transaction.iter().collect();
 
     process_transaction(&at(5), &transaction, &world.accounts, &[Check::success()]);
@@ -286,6 +287,7 @@ fn eip191_takes_a_wallets_v() {
         &NONCE,
         &[],
         std::slice::from_ref(&post),
+        None,
         None,
     );
     let accounts = vec![
@@ -367,7 +369,7 @@ fn ed25519_verify_refuses_small_order_non_canonical_and_off_curve_keys() {
             vector,
             build_vector_account(NONCE, &ED25519, &key, 10_000_000_000, &key),
         )];
-        let digest = advance_vector_digest(&ED25519, &NONCE, &key, &[], &[], None);
+        let digest = advance_vector_digest(&ED25519, &NONCE, &key, &[], &[], None, None);
         // No one holds a secret for these keys, and no one needs one: with
         // `s = 0` and `R` a small-order point, the equation a verifier
         // checks holds for about one `R` in eight. Dalek's `verify` is such
@@ -382,7 +384,7 @@ fn ed25519_verify_refuses_small_order_non_canonical_and_off_curve_keys() {
             });
         forged += signature.is_some() as usize;
         let signature = signature.unwrap_or(vec![0; 64]);
-        let transaction = create_advance_instructions(&ED25519, &key, &digest, &signature);
+        let transaction = create_advance_instructions(&ED25519, &key, &digest, &signature, None);
         let result = process_transaction(
             &mollusk,
             &transaction.iter().collect::<Vec<_>>(),
@@ -526,9 +528,14 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
             &world.identity,
         ),
     )];
-    let digest = advance_vector_digest(&other, &NONCE, &world.identity, &[], &[], None);
-    let mut transaction =
-        create_advance_instructions(&other, &world.identity, &digest, &world.signs(&digest));
+    let digest = advance_vector_digest(&other, &NONCE, &world.identity, &[], &[], None, None);
+    let mut transaction = create_advance_instructions(
+        &other,
+        &world.identity,
+        &digest,
+        &world.signs(&digest),
+        None,
+    );
 
     // By its own verifier, which cannot read the key.
     assert!(matches!(

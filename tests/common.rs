@@ -23,17 +23,11 @@ use vector_core::{
     vector_seed, Scheme, VectorAccount, PROGRAM_ID,
 };
 
-/// What a hash-based key (Winternitz, XMSS) signs for `digest`: the SHA-256
-/// of `"vector:" || digest`.
+/// What a key that signs 32 bytes (Winternitz, XMSS, plain secp256k1) signs
+/// for `digest`: the SHA-256 of `"vector:" || digest`.
 pub fn signed_hash(digest: &[u8; 32]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(vector_core::signed(digest)).into()
-}
-
-/// What a plain secp256k1 key signs for `digest`: the SHA-256 of
-/// `"vector:" || digest`. It is the same bytes as [`signed_hash`].
-pub fn signed_hash_ecdsa(digest: &[u8; 32]) -> [u8; 32] {
-    signed_hash(digest)
 }
 
 /// Initial nonce used for advance/close digests across the suite.
@@ -231,7 +225,7 @@ where
     ];
     let advance_ixs = sign_advance(&NONCE, &[], &post_ixs);
 
-    let next_nonce = advance_vector_digest(scheme, &NONCE, identity, &[], &post_ixs, None);
+    let next_nonce = advance_vector_digest(scheme, &NONCE, identity, &[], &post_ixs, None, None);
 
     let expected_vector_data =
         expected_advanced_data(next_nonce, scheme, identity, stored_identity);
@@ -275,4 +269,24 @@ where
         "verifier {} spl-round-trip: {} CUs",
         scheme.verifier, result.compute_units_consumed
     );
+}
+
+/// Rent of a small account, for the tests that only need some.
+pub const RENT: u64 = 1_500_000;
+
+/// [`mollusk`] at `slot`.
+pub fn at(slot: u64) -> Mollusk {
+    let mut mollusk = mollusk();
+    mollusk.warp_to_slot(slot);
+    mollusk
+}
+
+/// `instructions` as the references [`process_transaction`] takes.
+pub fn refs(instructions: &[Instruction]) -> Vec<&Instruction> {
+    instructions.iter().collect()
+}
+
+/// The secp256k1 key of [`SECP256K1_PRIVKEY`].
+pub fn signing_key() -> k256::ecdsa::SigningKey {
+    k256::ecdsa::SigningKey::from_bytes(&SECP256K1_PRIVKEY.into()).unwrap()
 }

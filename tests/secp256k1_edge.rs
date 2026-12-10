@@ -91,7 +91,7 @@ fn world_of(key: &[u8; 33]) -> Account1 {
         vector,
         build_vector_account(NONCE, &SECP256K1, &identity, lamports, &identity),
     )];
-    let digest = advance_vector_digest(&SECP256K1, &NONCE, &identity, &[], &[], None);
+    let digest = advance_vector_digest(&SECP256K1, &NONCE, &identity, &[], &[], None, None);
     Account1 {
         identity,
         vector,
@@ -114,7 +114,8 @@ fn sign(key: &Secp256k1SigningKey, prehash: &[u8; 32]) -> [u8; 64] {
 /// Run an advance with `signature` in its `Verify`, on `world`'s account;
 /// `None` is success.
 fn advance(world: &Account1, signature: &[u8], expected: Option<ProgramError>) {
-    let ixs = create_advance_instructions(&SECP256K1, &world.identity, &world.digest, signature);
+    let ixs =
+        create_advance_instructions(&SECP256K1, &world.identity, &world.digest, signature, None);
     let check = match expected {
         None => Check::success(),
         Some(error) => Check::err(error),
@@ -364,14 +365,14 @@ fn eip191_advance(key: &Secp256k1SigningKey) -> Eip191Advance {
         vector,
         build_vector_account(NONCE, &EIP191, &identity, lamports, &identity),
     )];
-    let digest = advance_vector_digest(&EIP191, &NONCE, &identity, &[], &[], None);
+    let digest = advance_vector_digest(&EIP191, &NONCE, &identity, &[], &[], None, None);
     let (signature, recovery): (Signature, _) =
         key.sign_prehash(&eip191_envelope_hash(&digest)).unwrap();
     let mut bytes = [0u8; 65];
     bytes[..64].copy_from_slice(&signature.to_bytes());
     bytes[64] = recovery.to_byte();
     (
-        create_advance_instructions(&EIP191, &identity, &digest, &bytes),
+        create_advance_instructions(&EIP191, &identity, &digest, &bytes, None),
         accounts,
         digest,
     )
@@ -405,24 +406,23 @@ fn eip191_takes_only_the_recovery_ids_v() {
         assert!(recovery <= 1);
         let wrong = 1 - recovery;
 
-        // The right id as 0 or 1, as 27 or 28, and (see below) as 54 or 55.
+        // The right id as 0 or 1, and as 27 or 28.
         for v in [recovery, recovery + 27] {
             run_with_v(&ix, &accounts, v, None);
         }
-        // The other id recovers another key.
-        for v in [wrong, wrong + 27] {
+        // The other id recovers another key, and 2 and 3 no key or another.
+        for v in [wrong, wrong + 27, 2, 3, 29, 30] {
             run_with_v(&ix, &accounts, v, REJECTED);
         }
-        // Not recovery ids.
-        for v in [2, 3, 29, 30, 255] {
-            run_with_v(&ix, &accounts, v, REJECTED);
+        // Not recovery ids: no other byte is taken for one.
+        for v in [4, 26, 31, recovery + 54, 255] {
+            run_with_v(
+                &ix,
+                &accounts,
+                v,
+                Some(ProgramError::InvalidInstructionData),
+            );
         }
-        // Known malleability only: the program reads `v % 27`, so 54 and 55
-        // are accepted as 0 and 1. The signed digest does not cover `v`, and
-        // the same signature is already good as 0/1 and 27/28, so this
-        // gives a replay nothing: the nonce is what stops one.
-        run_with_v(&ix, &accounts, recovery + 54, None);
-        run_with_v(&ix, &accounts, wrong + 54, REJECTED);
     }
 }
 
@@ -481,6 +481,7 @@ fn a_next_key_for_a_key_that_never_changes_is_refused() {
         &[],
         &[],
         None,
+        None,
     );
     let ixs = create_rotating_advance_instructions(
         &SECP256K1,
@@ -488,6 +489,7 @@ fn a_next_key_for_a_key_that_never_changes_is_refused() {
         &next_key,
         &digest,
         &sign(&key, &prehash(&digest)),
+        None,
     );
     process_transaction(
         &mollusk(),
@@ -500,13 +502,14 @@ fn a_next_key_for_a_key_that_never_changes_is_refused() {
     let next_key = secp256k1_eip191_eth_address(&small(4));
     let (_, accounts, _) = eip191_advance(&key);
     let digest =
-        rotating_advance_vector_digest(&EIP191, &NONCE, &identity, &next_key, &[], &[], None);
+        rotating_advance_vector_digest(&EIP191, &NONCE, &identity, &next_key, &[], &[], None, None);
     let (signature, recovery): (Signature, _) =
         key.sign_prehash(&eip191_envelope_hash(&digest)).unwrap();
     let mut bytes = [0u8; 65];
     bytes[..64].copy_from_slice(&signature.to_bytes());
     bytes[64] = recovery.to_byte();
-    let ixs = create_rotating_advance_instructions(&EIP191, &identity, &next_key, &digest, &bytes);
+    let ixs =
+        create_rotating_advance_instructions(&EIP191, &identity, &next_key, &digest, &bytes, None);
     process_transaction(
         &mollusk(),
         &ixs.iter().collect::<Vec<_>>(),

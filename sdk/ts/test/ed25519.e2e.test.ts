@@ -189,7 +189,7 @@ describe("vector-ed25519", () => {
     expect(Number(await connection.getBalance(receiver))).toBe(2_000_000);
   });
 
-  test("a signature past its validUntil slot is refused", async () => {
+  test("a signature lands through its validUntil slot, and is refused past it", async () => {
     const slot = BigInt(await connection.getSlot());
     const passthroughIx = createPassthroughInstruction(ED25519, ED25519_IDENTITY, [
       createWithdrawSubinstruction(ED25519, ED25519_IDENTITY, feePayer.publicKey, 1n),
@@ -205,6 +205,17 @@ describe("vector-ed25519", () => {
     await expect(
       sendTx(connection, [...advanceIx, passthroughIx], [feePayer])
     ).rejects.toThrow(new RegExp(`custom program error: 0x${VectorError.Expired.toString(16)}`));
+
+    const live = signAdvanceInstructionsEd25519(
+      SIGNER_KEY,
+      currentNonce,
+      [],
+      [passthroughIx],
+      feePayer.publicKey,
+      slot + 1000n
+    );
+    await sendTx(connection, [...live, passthroughIx], [feePayer]);
+    currentNonce = new Uint8Array((await fetchVectorAccount(connection, ED25519, ED25519_IDENTITY)).nonce);
   });
 
   test("close vector account via advance", async () => {

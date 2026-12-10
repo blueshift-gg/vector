@@ -3,7 +3,7 @@
 //! the vector's own nonce cancels them all.
 
 use ed25519_dalek::{Signer, SigningKey};
-use mollusk_svm::{result::types::TransactionProgramResult, Mollusk};
+use mollusk_svm::result::types::TransactionProgramResult;
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
@@ -16,20 +16,12 @@ use vector_core::{
     NonceAccount, VectorError, NEVER_EXPIRES, PROGRAM_ID,
 };
 
-use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
+use crate::common::{at, build_vector_account, process_transaction, NONCE, RENT};
 
 const FUNDS: u64 = 10_000_000_000;
-const RENT: u64 = 1_500_000;
 
 /// The nonce accounts' first nonce, any value but the vector's.
 const FIRST: [u8; 32] = [0x11; 32];
-
-/// `mollusk()` at `slot`.
-fn at(slot: u64) -> Mollusk {
-    let mut mollusk = mollusk();
-    mollusk.warp_to_slot(slot);
-    mollusk
-}
 
 /// A nonce account of `vector` holding `nonce`, created in slot 0.
 fn nonce_account(vector: &Address, nonce: [u8; 32]) -> Account {

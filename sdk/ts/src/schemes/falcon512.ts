@@ -14,24 +14,21 @@ import { createInitializeInstruction, createMultiAdvanceInstructions } from "../
 import { advanceVectorDigest, signedMessage } from "../digest.js";
 import { readU16LE, writeU16LE } from "../bytes.js";
 
-/** Falcon-512 secret key length (`@noble/post-quantum` encoding). */
-export const FALCON_SECRET_KEY_LEN = 1281;
-
 /** The Falcon-512 verifier program. */
 export const FALCON512_VERIFIER = new PublicKey("EziKVYLrMyDsHi8TLtKD6LQEkwAEa8eyCrywGJAL2CfJ");
 
 /** Length of the wire public key: a header byte, then 512 coefficients of 14 bits. */
-export const FALCON_PUBLIC_KEY_LEN = 897;
-/** Length of the prepared public key: 512 coefficients, u16 LE. */
-export const FALCON_PREPARED_KEY_LEN = 1024;
+export const FALCON512_PUBLIC_KEY_LEN = 897;
+/** Length of the identity: the prepared public key, 512 coefficients, u16 LE. */
+export const FALCON512_IDENTITY_LEN = 1024;
 /** Length of a signature: the compressed form, zero-padded. */
-export const FALCON_SIGNATURE_LEN = 666;
+export const FALCON512_SIGNATURE_LEN = 666;
 
 /** Falcon-512. The identity is {@link falcon512Identity} of the wire public key. */
 export const FALCON512: Scheme = {
   verifier: FALCON512_VERIFIER,
   verify(prepared, entry) {
-    checkEntry({ key: FALCON_PREPARED_KEY_LEN, signature: FALCON_SIGNATURE_LEN }, prepared, entry);
+    checkEntry({ key: FALCON512_IDENTITY_LEN, signature: FALCON512_SIGNATURE_LEN }, prepared, entry);
     // The compressed stream never ends in a zero byte, so trailing zeros are
     // padding.
     let end = entry.signature.length;
@@ -81,7 +78,7 @@ function evaluate(coefficients: number[], x: number): number {
  * form, which the account stores. Throws for a key that is not one.
  */
 export function falcon512Identity(wirePubkey: Uint8Array): Uint8Array {
-  if (wirePubkey.length !== FALCON_PUBLIC_KEY_LEN || wirePubkey[0] !== PUBLIC_KEY_HEADER) {
+  if (wirePubkey.length !== FALCON512_PUBLIC_KEY_LEN || wirePubkey[0] !== PUBLIC_KEY_HEADER) {
     throw new Error("Not a Falcon-512 public key");
   }
   // 14 bits a coefficient, big-endian.
@@ -90,14 +87,14 @@ export function falcon512Identity(wirePubkey: Uint8Array): Uint8Array {
   if (h.some((coefficient) => coefficient >= Q)) {
     throw new Error("Not a Falcon-512 public key");
   }
-  const prepared = new Uint8Array(FALCON_PREPARED_KEY_LEN);
+  const prepared = new Uint8Array(FALCON512_IDENTITY_LEN);
   ROOTS.forEach((root, i) => writeU16LE(prepared, (evaluate(h, root) * N_INV) % Q, 2 * i));
   return prepared;
 }
 
 /** The wire public key of a prepared one: {@link falcon512Identity}, undone. */
 export function falcon512WirePubkey(prepared: Uint8Array): Uint8Array {
-  if (prepared.length !== FALCON_PREPARED_KEY_LEN) {
+  if (prepared.length !== FALCON512_IDENTITY_LEN) {
     throw new Error("Not a prepared Falcon-512 public key");
   }
   const values = indices.map((i) => readU16LE(prepared, 2 * i));
@@ -114,7 +111,7 @@ export function falcon512WirePubkey(prepared: Uint8Array): Uint8Array {
       return coefficient.toString(2).padStart(14, "0");
     })
     .join("");
-  const wire = new Uint8Array(FALCON_PUBLIC_KEY_LEN);
+  const wire = new Uint8Array(FALCON512_PUBLIC_KEY_LEN);
   wire[0] = PUBLIC_KEY_HEADER;
   for (let i = 1; i < wire.length; i++) wire[i] = parseInt(bits.slice(8 * (i - 1), 8 * i), 2);
   return wire;
@@ -137,11 +134,6 @@ export function falcon512Keygen(seed?: Uint8Array): Falcon512Keypair {
   };
 }
 
-/** Derive the 897-byte Falcon-512 wire pubkey from a secret key. */
-export function falcon512PublicKey(secretKey: Uint8Array): Uint8Array {
-  return Uint8Array.from(nobleFalcon.getPublicKey(secretKey));
-}
-
 /** Initialize the vector account of a 897-byte Falcon-512 wire pubkey. */
 export function createInitializeFalcon512(
   payer: PublicKey,
@@ -157,14 +149,14 @@ export function createInitializeFalcon512(
  */
 export function signDigestFalcon512(keypair: Falcon512Keypair, digest: Uint8Array): Uint8Array {
   const detached = Uint8Array.from(nobleFalcon.sign(signedMessage(digest), keypair.secretKey));
-  if (detached.length > FALCON_SIGNATURE_LEN) {
+  if (detached.length > FALCON512_SIGNATURE_LEN) {
     throw new Error(
-      `Falcon-512 signature ${detached.length} B exceeds wire size ${FALCON_SIGNATURE_LEN}`
+      `Falcon-512 signature ${detached.length} B exceeds wire size ${FALCON512_SIGNATURE_LEN}`
     );
   }
   // Zero-pad the compressed detached signature to the fixed 666-byte wire
   // format `solana-falcon512` reads (matches PQClean's `CRYPTO_BYTES`).
-  const signature = new Uint8Array(FALCON_SIGNATURE_LEN);
+  const signature = new Uint8Array(FALCON512_SIGNATURE_LEN);
   signature.set(detached, 0);
   return signature;
 }

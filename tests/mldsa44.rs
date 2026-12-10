@@ -140,9 +140,10 @@ impl Registration {
     fn advance(&self) -> TransactionResult {
         let account = self.account(&self.vector).clone();
         let nonce: [u8; 32] = account.data[..32].try_into().unwrap();
-        let digest = advance_vector_digest(&MLDSA44, &nonce, &self.identity, &[], &[], None);
+        let digest = advance_vector_digest(&MLDSA44, &nonce, &self.identity, &[], &[], None, None);
         let signature = sign(&digest, &self.sk);
-        let advance = create_advance_instructions(&MLDSA44, &self.identity, &digest, &signature);
+        let advance =
+            create_advance_instructions(&MLDSA44, &self.identity, &digest, &signature, None);
         process_transaction(
             &self.mollusk,
             &advance.iter().collect::<Vec<_>>(),
@@ -445,7 +446,7 @@ impl World {
             mollusk.sysvars.rent.minimum_balance(account_len(&identity)),
             &identity,
         );
-        let digest = advance_vector_digest(&MLDSA44, &NONCE, &identity, &[], &[], None);
+        let digest = advance_vector_digest(&MLDSA44, &NONCE, &identity, &[], &[], None, None);
         Self {
             mollusk,
             sk,
@@ -462,7 +463,7 @@ impl World {
 
     fn advance(&self, signature: &[u8]) -> TransactionResult {
         let advance =
-            create_advance_instructions(&MLDSA44, &self.identity, &self.digest, signature);
+            create_advance_instructions(&MLDSA44, &self.identity, &self.digest, signature, None);
         process_transaction(
             &self.mollusk,
             &advance.iter().collect::<Vec<_>>(),
@@ -508,7 +509,7 @@ fn advance_empty() {
         Ok(world.digest)
     );
     let [verify, advance]: [_; 2] =
-        create_advance_instructions(&MLDSA44, &world.identity, &world.digest, &signature)
+        create_advance_instructions(&MLDSA44, &world.identity, &world.digest, &signature, None)
             .try_into()
             .unwrap();
     let expected = expected_advanced_data(world.digest, &MLDSA44, &world.identity, &world.identity);
@@ -576,7 +577,7 @@ fn client_encoding_matches_typescript() {
             &MLDSA44, &identity, &receiver, 1234,
         )],
     );
-    let digest = advance_vector_digest(&MLDSA44, &NONCE, &identity, &[], &[post], None);
+    let digest = advance_vector_digest(&MLDSA44, &NONCE, &identity, &[], &[post], None, None);
     assert_eq!(
         digest,
         [
@@ -591,8 +592,8 @@ fn advance_round_trips_spl_mint_authority() {
     let (pk, sk) = keypair();
     let identity = mldsa44_identity(&pk);
     run_round_trip_spl(&MLDSA44, &identity, |nonce, pre, post| {
-        let digest = advance_vector_digest(&MLDSA44, nonce, &identity, pre, post, None);
-        create_advance_instructions(&MLDSA44, &identity, &digest, &sign(&digest, &sk))
+        let digest = advance_vector_digest(&MLDSA44, nonce, &identity, pre, post, None, None);
+        create_advance_instructions(&MLDSA44, &identity, &digest, &sign(&digest, &sk), None)
     });
 }
 

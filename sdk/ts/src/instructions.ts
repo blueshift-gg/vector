@@ -27,7 +27,7 @@ import {
 // ── Initialize ───────────────────────────────────────────────────────
 
 /** The most an account grows in one instruction. */
-const MAX_PERMITTED_DATA_INCREASE = 10240;
+export const MAX_PERMITTED_DATA_INCREASE = 10240;
 
 /**
  * Build an `initialize` instruction for `identity`: the key the account is

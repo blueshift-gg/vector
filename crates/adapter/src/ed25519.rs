@@ -33,12 +33,14 @@ pub fn create_initialize_ed25519(payer: &Address, pubkey: &[u8; IDENTITY_LEN]) -
 /// together after `pre_instructions`. Put any passthrough among
 /// `pre_instructions` or `post_instructions`, so the signature covers it.
 /// Pass `fee_payer` when it is also an account of one of those instructions.
+/// `valid_until` is the last slot it may land in; `None` for no expiry.
 pub fn sign_advance_instructions_ed25519(
     signing_key: &SigningKey,
     nonce: &[u8; 32],
     pre_instructions: &[Instruction],
     post_instructions: &[Instruction],
     fee_payer: Option<&Address>,
+    valid_until: Option<u64>,
 ) -> Vec<Instruction> {
     let identity = ed25519_pubkey(signing_key);
     let digest = advance_vector_digest(
@@ -48,9 +50,10 @@ pub fn sign_advance_instructions_ed25519(
         pre_instructions,
         post_instructions,
         fee_payer,
+        valid_until,
     );
     let signature = signing_key.sign(&signed(&digest)).to_bytes();
-    create_advance_instructions(&ED25519, &identity, &digest, &signature)
+    create_advance_instructions(&ED25519, &identity, &digest, &signature, valid_until)
 }
 
 /// Sign an advance with nothing around it. Landing it only moves the nonce,
@@ -59,6 +62,7 @@ pub fn sign_advance_instructions_ed25519(
 pub fn sign_revocation_instructions_ed25519(
     signing_key: &SigningKey,
     nonce: &[u8; 32],
+    valid_until: Option<u64>,
 ) -> Vec<Instruction> {
-    sign_advance_instructions_ed25519(signing_key, nonce, &[], &[], None)
+    sign_advance_instructions_ed25519(signing_key, nonce, &[], &[], None, valid_until)
 }

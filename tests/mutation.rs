@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use ed25519_dalek::{Signer, SigningKey};
-use mollusk_svm::{result::types::TransactionProgramResult, Mollusk};
+use mollusk_svm::result::types::TransactionProgramResult;
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
@@ -19,7 +19,7 @@ use vector_core::{
     AdvanceSigner, NEVER_EXPIRES, PROGRAM_ID,
 };
 
-use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
+use crate::common::{at, build_vector_account, process_transaction, NONCE};
 use crate::rotation::fill;
 
 const ITERATIONS: usize = 1_500;
@@ -41,12 +41,6 @@ impl Rng {
     fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
-}
-
-fn at(slot: u64) -> Mollusk {
-    let mut mollusk = mollusk();
-    mollusk.warp_to_slot(slot);
-    mollusk
 }
 
 #[test]

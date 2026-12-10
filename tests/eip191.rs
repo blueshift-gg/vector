@@ -1,6 +1,5 @@
 //! EIP-191 (Ethereum-style secp256k1) tests.
 
-use k256::ecdsa::SigningKey as Secp256k1SigningKey;
 use mollusk_svm::{program::keyed_account_for_system_program, result::Check};
 use solana_account::Account;
 use solana_address::Address;
@@ -15,12 +14,8 @@ use vector_core::{
 
 use crate::common::{
     account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction,
-    run_round_trip_spl, NONCE, SECP256K1_PRIVKEY,
+    run_round_trip_spl, signing_key, NONCE,
 };
-
-fn signing_key() -> Secp256k1SigningKey {
-    Secp256k1SigningKey::from_bytes(&SECP256K1_PRIVKEY.into()).unwrap()
-}
 
 #[test]
 fn initialize() {
@@ -72,9 +67,10 @@ fn advance_empty() {
         &identity,
     );
 
-    let advance_ixs = sign_advance_instructions_secp256k1_eip191(&key, &NONCE, &[], &[], None);
+    let advance_ixs =
+        sign_advance_instructions_secp256k1_eip191(&key, &NONCE, &[], &[], None, None);
 
-    let next_nonce = advance_vector_digest(&EIP191, &NONCE, &identity, &[], &[], None);
+    let next_nonce = advance_vector_digest(&EIP191, &NONCE, &identity, &[], &[], None, None);
     let expected_vector_data = expected_advanced_data(next_nonce, &EIP191, &identity, &identity);
 
     let accounts = vec![(vector, vector_account)];
@@ -96,7 +92,7 @@ fn advance_round_trips_spl_mint_authority() {
     let key = signing_key();
     let identity = secp256k1_eip191_eth_address(&key);
     run_round_trip_spl(&EIP191, &identity, |nonce, pre, post| {
-        sign_advance_instructions_secp256k1_eip191(&key, nonce, pre, post, None)
+        sign_advance_instructions_secp256k1_eip191(&key, nonce, pre, post, None, None)
     });
 }
 
@@ -124,6 +120,7 @@ fn close_via_advance() {
         &NONCE,
         &[],
         std::slice::from_ref(&passthrough_ix),
+        None,
         None,
     );
 
@@ -178,6 +175,7 @@ fn withdraw_via_advance() {
         &NONCE,
         &[],
         std::slice::from_ref(&passthrough_ix),
+        None,
         None,
     );
 

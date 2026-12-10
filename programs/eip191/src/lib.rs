@@ -47,9 +47,14 @@ pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
         .try_into()
         .map_err(|_| ProgramError::InvalidInstructionData)?;
     let envelope = hashv(&[b"\x19Ethereum Signed Message:\n39", &signed(entry.digest)]);
-    // Wallets return `v` as 27 or 28; the recovery id is 0 or 1.
-    let public_key =
-        secp256k1_recover(&envelope, *v % 27, rs).ok_or(ProgramError::MissingRequiredSignature)?;
+    // The recovery id, 0 to 3, or as wallets return it, 27 more.
+    let recovery_id = match *v {
+        0..=3 => *v,
+        27..=30 => *v - 27,
+        _ => return Err(ProgramError::InvalidInstructionData),
+    };
+    let public_key = secp256k1_recover(&envelope, recovery_id, rs)
+        .ok_or(ProgramError::MissingRequiredSignature)?;
     if hash(&public_key)[12..] == *identity {
         Ok(())
     } else {

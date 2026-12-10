@@ -80,17 +80,17 @@ pub fn process_instruction(
     instruction_data: &[u8],
 ) -> ProgramResult {
     if instruction_data.is_empty() {
-        return close(accounts);
+        return close_scratch(accounts);
     }
     match VerifyingKey::ref_from_bytes(instruction_data) {
         // As long as a public key, which no `Entry` of a signature is.
-        Ok(public_key) => prepare_into(program_id, accounts, public_key),
+        Ok(public_key) => prepare_scratch(program_id, accounts, public_key),
         Err(_) => vector_verifier::verify(accounts, instruction_data, verify),
     }
 }
 
 /// `Prepare`: expand `public_key` into the scratch account.
-fn prepare_into(
+fn prepare_scratch(
     program_id: &Address,
     accounts: &mut [AccountView],
     public_key: &VerifyingKey<false>,
@@ -114,7 +114,7 @@ fn prepare_into(
 
 /// `Close`: send the scratch account's lamports to the receiver. The
 /// runtime refuses to debit an account that is not this program's.
-fn close(accounts: &mut [AccountView]) -> ProgramResult {
+fn close_scratch(accounts: &mut [AccountView]) -> ProgramResult {
     let [scratch, receiver] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };

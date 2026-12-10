@@ -16,7 +16,7 @@ use crate::{
 
 /// Most signers one `Passthrough` takes: the runtime's limit on signers of
 /// one call (`MAX_SIGNERS` in Agave's `cpi.rs`).
-const MAX_SIGNERS: usize = 16;
+pub const MAX_SIGNERS: usize = 16;
 
 /// # Passthrough
 ///
@@ -57,7 +57,7 @@ const MAX_SIGNERS: usize = 16;
 pub struct Passthrough<'a> {
     instructions_sysvar: &'a AccountView,
     signers: &'a [AccountView],
-    signs: &'a [Signs],
+    signs: &'a [u8],
     remaining: &'a [AccountView],
     instructions: &'a [u8],
 }
@@ -77,7 +77,9 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Passthrough<'a> {
         let (signs, instructions) = data
             .split_at_checked((*num_signers).into())
             .ok_or(ProgramError::InvalidInstructionData)?;
-        let signs = Signs::parse(signs)?;
+        if let Some(error) = signs.iter().find_map(|byte| Signs::try_from(*byte).err()) {
+            return Err(error);
+        }
         let (signers, remaining) = accounts
             .split_at_checked(signs.len())
             .ok_or(ProgramError::NotEnoughAccountKeys)?;
@@ -106,7 +108,9 @@ impl<'a> Passthrough<'a> {
             fill(
                 &mut authorities,
                 self.signers.iter().zip(self.signs).zip(headers).map(
-                    |((signer, signs), header)| Authority::new(signer.address(), *signs, header),
+                    |((signer, signs), header)| {
+                        Authority::new(signer.address(), Signs::try_from(*signs)?, header)
+                    },
                 ),
             )?;
 
@@ -157,7 +161,7 @@ impl<'a> Passthrough<'a> {
             self.signers.iter().map(|signer| {
                 // A vector account of the program: not a nonce account,
                 // which no key signs as.
-                VectorAccount::load(signer)?;
+                let header = VectorAccount::load(signer)?;
                 let listed = (0..advance.num_account_metas()).any(|index| {
                     advance
                         .get_instruction_account_at(index)
@@ -166,37 +170,29 @@ impl<'a> Passthrough<'a> {
                 if !listed {
                     return Err(VectorError::NotAdvanced.into());
                 }
-                // SAFETY: this instruction holds no borrow of any account, and
-                // the header is copied before anything else runs.
-                Ok(*VectorAccount::header(unsafe {
-                    signer.borrow_unchecked()
-                })?)
+                Ok(header)
             }),
         )
     }
 }
 
 /// What one signer of a `Passthrough` signs as: a byte of its data.
-#[repr(u8)]
-#[derive(Clone, Copy)]
 enum Signs {
-    /// The vector account.
-    Vector = 0,
-    /// The account's system PDA.
-    System = 1,
+    /// 0: the vector account.
+    Vector,
+    /// 1: the account's system PDA.
+    System,
 }
 
-impl Signs {
-    const ALL: [Signs; 2] = [Signs::Vector, Signs::System];
+impl TryFrom<u8> for Signs {
+    type Error = ProgramError;
 
-    /// The bytes as `Signs`, in place, if each is one.
-    fn parse(bytes: &[u8]) -> Result<&[Signs], ProgramError> {
-        let valid = |byte: &u8| Self::ALL.iter().any(|signs| *signs as u8 == *byte);
-        if !bytes.iter().all(valid) {
-            return Err(ProgramError::InvalidInstructionData);
+    fn try_from(byte: u8) -> Result<Self, Self::Error> {
+        match byte {
+            0 => Ok(Self::Vector),
+            1 => Ok(Self::System),
+            _ => Err(ProgramError::InvalidInstructionData),
         }
-        // SAFETY: `Signs` is one byte, and every byte is one of its values.
-        Ok(unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) })
     }
 }
 

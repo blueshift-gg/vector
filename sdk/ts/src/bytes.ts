@@ -35,9 +35,6 @@ export function readU64LE(buf: Uint8Array, offset: number): bigint {
   return value;
 }
 
-export const hex = (bytes: Uint8Array): string =>
-  Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-
 /** Length of the `validUntil` that starts `advance` data: a slot (u64 LE). */
 export const VALID_UNTIL_LEN = 8;
 

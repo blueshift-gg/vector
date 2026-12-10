@@ -1,5 +1,5 @@
-//! Mollusk-SBF integration tests for the Vector program. One module per
-//! scheme; shared helpers live in [`common`].
+//! Mollusk-SBF integration tests for the Vector program and its verifiers.
+//! One module per scheme; shared helpers live in [`common`].
 
 #[cfg(test)]
 mod common;

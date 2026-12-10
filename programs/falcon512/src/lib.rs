@@ -26,6 +26,9 @@ pinocchio::nostd_panic_handler!();
 // A placeholder until the program has its deployment key.
 declare_id!("EziKVYLrMyDsHi8TLtKD6LQEkwAEa8eyCrywGJAL2CfJ");
 
+/// Length of the wire public key.
+pub const PUBLIC_KEY_LEN: usize = FALCON_512_PUBKEY_LEN;
+
 /// Length of the identity: the prepared public key.
 pub const IDENTITY_LEN: usize = FALCON_512_PREPARED_PUBKEY_LEN;
 

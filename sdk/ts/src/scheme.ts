@@ -73,8 +73,9 @@ export interface Scheme {
   /**
    * Check that `key` signed `entry`'s digest and may become its next key:
    * false or a throw if not. `key` is what the account stores after its
-   * header, except where the scheme says otherwise (ML-DSA-44: the public
-   * key, which it checks against `identity`).
+   * header, and `identity` is what it was created with. Only ML-DSA-44
+   * reads `identity`: its `key` is the public key, which it checks against
+   * it.
    */
   verify(key: Uint8Array, entry: Entry, identity: Uint8Array): boolean;
 }
@@ -211,7 +212,7 @@ export function signedNonce(nonce: Uint8Array, vectorNonce: Uint8Array): Uint8Ar
 export const NONCE_ACCOUNT_LEN = 72;
 export class NonceAccount {
   constructor(
-    /** The chain's current link; sign over {@link signedNonce} of it. */
+    /** The current nonce; sign over {@link signedNonce} of it. */
     readonly nonce: Uint8Array,
     /** The vector account whose key signs over it. */
     readonly vector: PublicKey,
@@ -275,6 +276,10 @@ function isOnCurve(point: Uint8Array): boolean {
 
 // ── Query ────────────────────────────────────────────────────────────
 
+/**
+ * Fetch and read a vector account. One whose verifier is still zero is
+ * unfinished: its identity is not whole yet, and it signs nothing.
+ */
 export async function fetchVectorAccount(
   connection: Connection,
   scheme: Scheme,

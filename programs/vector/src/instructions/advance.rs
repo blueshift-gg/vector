@@ -118,22 +118,22 @@ impl<'a> Advance<'a> {
         }
 
         let instructions = Instructions::try_from(self.instructions_sysvar)?;
-        let advance = instructions.load_current_index();
+        let index = instructions.load_current_index();
         // The `Verify`s are the instructions right before this one, as many
         // as there are signers: every account but the nonce accounts.
         let signers = self.vectors.iter().filter(|a| !NonceAccount::is(a)).count();
         let mut verify = u16::try_from(signers)
             .ok()
-            .and_then(|signers| advance.checked_sub(signers))
+            .and_then(|signers| index.checked_sub(signers))
             .ok_or(ProgramError::MissingRequiredSignature)?;
-        let message = message(self.instructions_sysvar, verify, advance)?;
-        let advance = instructions.load_instruction_at(advance.into())?;
+        let message = message(self.instructions_sysvar, verify, index)?;
+        let advance = instructions.load_instruction_at(index.into())?;
 
         let mut accounts = &mut *self.vectors;
         while let [vector, rest @ ..] = core::mem::take(&mut accounts) {
             // A nonce account right after the vector holds the nonce it signs.
-            let listed = rest.first().is_some_and(NonceAccount::is);
-            let (nonce, rest) = rest.split_at_mut(listed as usize);
+            let has_nonce = rest.first().is_some_and(NonceAccount::is);
+            let (nonce, rest) = rest.split_at_mut(has_nonce as usize);
             accounts = rest;
 
             let address = vector.address().to_bytes();
@@ -213,11 +213,10 @@ fn message(
         let offset = data.get(2 + 2 * usize::from(index)..)?.first_chunk()?;
         Some(usize::from(u16::from_le_bytes(*offset)))
     };
-    start(0)
-        .zip(start(verify))
-        .zip(start(advance))
-        .and_then(|((first, verify), advance)| {
-            Some(hashv(&[data.get(first..verify)?, data.get(advance..)?]))
-        })
+    let before = || data.get(start(0)?..start(verify)?);
+    let after = || data.get(start(advance)?..);
+    before()
+        .zip(after())
+        .map(|(before, after)| hashv(&[before, after]))
         .ok_or(ProgramError::InvalidInstructionData)
 }

@@ -13,11 +13,12 @@ use solana_instruction::Instruction;
 use vector_core::{create_initialize_instruction, Scheme};
 use vector_falcon512::{prepare, verify, IDENTITY_LEN};
 
-/// The Falcon-512 verifier program, and the length of a signature.
-pub use vector_falcon512::{ID as FALCON512_VERIFIER, SIGNATURE_LEN as FALCON512_SIGNATURE_LEN};
-
-/// Length of the wire public key.
-pub const FALCON512_PUBKEY_LEN: usize = 897;
+/// The Falcon-512 verifier program, and the lengths of the wire public key
+/// and of a signature.
+pub use vector_falcon512::{
+    ID as FALCON512_VERIFIER, PUBLIC_KEY_LEN as FALCON512_PUBKEY_LEN,
+    SIGNATURE_LEN as FALCON512_SIGNATURE_LEN,
+};
 
 /// Falcon-512. The identity is [`falcon512_identity`] of the wire public
 /// key.

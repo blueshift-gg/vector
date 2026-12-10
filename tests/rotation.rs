@@ -18,7 +18,8 @@ use vector_winternitz::WinternitzError;
 use vector_xmss::XmssError;
 
 use crate::common::{
-    account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction, NONCE,
+    account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction, refs,
+    NONCE,
 };
 
 /// The identity of the account whose first key is `key`: what it stores,
@@ -35,11 +36,6 @@ fn winternitz(key: &[u8]) -> Vec<u8> {
 
 fn xmss(key: &[u8]) -> Vec<u8> {
     xmss_identity(key.try_into().unwrap()).to_vec()
-}
-
-/// `instructions` as the references `process_transaction` takes.
-fn refs(instructions: &[Instruction]) -> Vec<&Instruction> {
-    instructions.iter().collect()
 }
 
 #[test]
@@ -89,10 +85,12 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
         &[],
         std::slice::from_ref(&passthrough),
         None,
+        None,
     );
     let signature = wire(first.sign(&crate::common::signed_hash(&digest)).unwrap());
-    let advance =
-        create_rotating_advance_instructions(scheme, &identity, &next_key, &digest, &signature);
+    let advance = create_rotating_advance_instructions(
+        scheme, &identity, &next_key, &digest, &signature, None,
+    );
 
     // Without an `Advance`, nothing rotates and nothing moves.
     let result = process_transaction(&mollusk, &[&passthrough], &accounts, &[]);
@@ -109,6 +107,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
         &store(third.verifying_key().as_ref()),
         &digest,
         &signature,
+        None,
     );
     let result = process_transaction(
         &mollusk,
@@ -174,6 +173,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
         &[],
         std::slice::from_ref(&passthrough),
         None,
+        None,
     );
     let next_signature = wire(
         second
@@ -186,6 +186,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
         &next_key,
         &next_digest,
         &next_signature,
+        None,
     );
     let next_transaction = [advance, vec![passthrough]].concat();
     let failed = process_transaction(
@@ -289,6 +290,7 @@ fn winternitz_key_signs_once() {
             &[],
             &[],
             None,
+            None,
         );
         let signature = key
             .sign_at(0, &crate::common::signed_hash(&digest), fill(&mut state))
@@ -299,6 +301,7 @@ fn winternitz_key_signs_once() {
             next_key,
             &digest,
             signature.as_bytes(),
+            None,
         );
         let result = process_transaction(&mollusk, &refs(&advance), &accounts, &[]);
         (result.program_result, result.resulting_accounts, digest)
@@ -430,7 +433,7 @@ fn xmss_leaf_signs_once_and_the_last_leaf_must_rotate() {
     // holds after.
     let mut send = |next_leaf, leaf, next: [u8; 45]| {
         let digest =
-            rotating_advance_vector_digest(&XMSS, &NONCE, &identity, &next, &[], &[], None);
+            rotating_advance_vector_digest(&XMSS, &NONCE, &identity, &next, &[], &[], None, None);
         let signature = key
             .sign_at(leaf, &crate::common::signed_hash(&digest), fill(&mut state))
             .unwrap();
@@ -440,6 +443,7 @@ fn xmss_leaf_signs_once_and_the_last_leaf_must_rotate() {
             &next,
             &digest,
             signature.as_bytes(),
+            None,
         );
         let result = process_transaction(&mollusk, &refs(&advance), &account(next_leaf), &[]);
         (
@@ -568,10 +572,12 @@ fn closes<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signature
             &[],
             std::slice::from_ref(&passthrough),
             None,
+            None,
         );
         let signature = wire(key.sign(&crate::common::signed_hash(&digest)).unwrap());
-        let advance =
-            create_rotating_advance_instructions(scheme, &identity, &next_key, &digest, &signature);
+        let advance = create_rotating_advance_instructions(
+            scheme, &identity, &next_key, &digest, &signature, None,
+        );
         let result = process_transaction(
             &mollusk,
             &[&advance[0], &advance[1], &passthrough],

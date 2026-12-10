@@ -7,7 +7,7 @@ use solana_instruction::Instruction;
 
 use crate::digest::{advance_message, signer_digest};
 use crate::instructions::AdvanceSigner;
-use crate::scheme::{find_vector_pda, signed_nonce, Entry, VectorError, NEVER_EXPIRES};
+use crate::scheme::{expiry, find_vector_pda, signed_nonce, Entry, VectorError};
 
 /// Why an offline check failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,7 +150,8 @@ pub fn verify_advance(
 /// [`verify_advance`] for one signer. `nonce` is what the signature is over:
 /// the vector's own, or for a signer with a nonce account,
 /// [`signed_nonce`] of it (use [`verify_advance`] and [`SignerNonce`] to have
-/// that done for you). Returns the digest.
+/// that done for you). `valid_until` is the one it was signed with; expiry
+/// itself is not checked. Returns the digest.
 pub fn verify_advance_signature(
     signer: AdvanceSigner,
     nonce: &[u8; 32],
@@ -158,10 +159,11 @@ pub fn verify_advance_signature(
     post_instructions: &[Instruction],
     fee_payer: Option<&Address>,
     signature: &[u8],
+    valid_until: Option<u64>,
 ) -> Result<[u8; 32], VerifyError> {
     let entry = AdvanceEntry::new(signer, SignerNonce::Signed(*nonce), signature);
     let digests = verify_advance(
-        NEVER_EXPIRES,
+        expiry(valid_until),
         &[entry],
         pre_instructions,
         post_instructions,

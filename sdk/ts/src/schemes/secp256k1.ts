@@ -89,7 +89,8 @@ export function signAdvanceInstructionsSecp256k1(
  */
 export function signRevocationInstructionsSecp256k1(
   privateKey: Uint8Array,
-  nonce: Uint8Array
+  nonce: Uint8Array,
+  validUntil?: bigint | number
 ): TransactionInstruction[] {
-  return signAdvanceInstructionsSecp256k1(privateKey, nonce, [], []);
+  return signAdvanceInstructionsSecp256k1(privateKey, nonce, [], [], undefined, validUntil);
 }

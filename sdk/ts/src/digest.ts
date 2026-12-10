@@ -211,7 +211,8 @@ export function rotatingAdvanceVectorDigest(
 export function revocationDigest(
   scheme: Scheme,
   nonce: Uint8Array,
-  identity: Uint8Array
+  identity: Uint8Array,
+  validUntil?: bigint | number
 ): Uint8Array {
-  return advanceVectorDigest(scheme, nonce, identity, [], []);
+  return advanceVectorDigest(scheme, nonce, identity, [], [], undefined, validUntil);
 }

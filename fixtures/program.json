@@ -1,5 +1,17 @@
 {
+  "programId": "vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV",
   "headerLen": 112,
+  "nonceAccountLen": 72,
+  "maxDataIncrease": 10240,
+  "maxPassthroughSigners": 16,
+  "initializeDiscriminator": 2,
+  "closeDiscriminator": 4,
+  "initializeNonceDiscriminator": 5,
+  "mldsa44IdentityLen": 20544,
+  "falcon512PublicKeyLen": 897,
+  "falcon512IdentityLen": 1024,
+  "falcon512SignatureLen": 666,
+  "xmssPublicKeyLen": 41,
   "verifiers": {
     "ed25519": "7x4nUXXKCHCfg6zCM2eHXcBYFVs7kJWkWqVX5EAR3sNf",
     "mldsa44": "8pDjwAqThtE93dqcF4oa9ijsnQyiZV7qBcTuqJ6Hh59x",

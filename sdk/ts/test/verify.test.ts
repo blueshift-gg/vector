@@ -298,7 +298,7 @@ describe("eip191 recovery byte", () => {
   const { pre, post } = fixedIxLists();
   const signature = sigOf(signAdvanceInstructionsEip191(key, NONCE, pre, post));
 
-  test("wallet 27/28 form is accepted, as on chain (v % 27)", () => {
+  test("wallet 27/28 form is accepted, as on chain", () => {
     const legacy = new Uint8Array(signature);
     legacy[64] = signature[64] + 27; // what Ethereum tooling emits
     expect(() =>

@@ -4,12 +4,10 @@ pub mod advance;
 pub use advance::{Advance, NEVER_EXPIRES, VALID_UNTIL_LEN};
 
 pub mod passthrough;
-pub use passthrough::Passthrough;
+pub use passthrough::{Passthrough, MAX_SIGNERS};
 
 pub mod initialize;
 pub use initialize::Initialize;
-/// The most an account grows in one instruction.
-pub use pinocchio::account::MAX_PERMITTED_DATA_INCREASE;
 
 pub mod withdraw;
 pub use withdraw::Withdraw;

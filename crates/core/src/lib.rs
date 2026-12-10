@@ -16,8 +16,8 @@
 //! - [`scheme`] — the [`Scheme`] descriptor, the [`VectorAccount`] header,
 //!   and canonical PDA derivation ([`find_vector_pda`]).
 //! - [`instructions`] — generic builders ([`create_initialize_instruction`],
-//!   [`create_advance_instructions`], [`create_passthrough_instruction`],
-//!   close/withdraw sub-instructions).
+//!   [`create_initialize_from_instructions`], [`create_advance_instructions`],
+//!   [`create_passthrough_instruction`], close/withdraw sub-instructions).
 //! - [`digest`] — [`advance_vector_digest`], the value clients sign.
 //! - [`verify`] — [`verify_advance_signature`], the offline check of an
 //!   `advance` signature. It returns the digest, the account's next nonce.

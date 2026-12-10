@@ -1,14 +1,15 @@
 //! Instruction builders for every scheme. Each scheme's own helpers, such as
 //! `create_initialize_ed25519`, are in the `vector-adapter` crate.
 
+/// The most an account grows in one instruction.
+pub use pinocchio::account::MAX_PERMITTED_DATA_INCREASE;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
-use vector::MAX_PERMITTED_DATA_INCREASE;
 
 use crate::scheme::{
-    find_system_pda, find_vector_pda, Scheme, VectorAccount, ADVANCE_DISCRIMINATOR,
+    expiry, find_system_pda, find_vector_pda, Scheme, VectorAccount, ADVANCE_DISCRIMINATOR,
     CLOSE_DISCRIMINATOR, INITIALIZE_DISCRIMINATOR, INITIALIZE_NONCE_DISCRIMINATOR,
-    INSTRUCTIONS_SYSVAR_ID, NEVER_EXPIRES, PASSTHROUGH_DISCRIMINATOR, PROGRAM_ID,
+    INSTRUCTIONS_SYSVAR_ID, MAX_PASSTHROUGH_SIGNERS, PASSTHROUGH_DISCRIMINATOR, PROGRAM_ID,
     SYSTEM_PROGRAM_ID, WITHDRAW_DISCRIMINATOR,
 };
 
@@ -100,14 +101,16 @@ pub type Signed<'a> = (AdvanceSigner<'a>, &'a [u8; 32], &'a [u8]);
 /// changes: its `Verify`, then the `advance`. Put them together, in this
 /// order, after the transaction's `pre_instructions`. The advance moves the
 /// nonce; pair it with [`create_passthrough_instruction`] to act.
+/// `valid_until` is the one the digest was made with.
 pub fn create_advance_instructions(
     scheme: &Scheme,
     identity: &[u8],
     digest: &[u8; 32],
     signature: &[u8],
+    valid_until: Option<u64>,
 ) -> Vec<Instruction> {
     let signer = AdvanceSigner::new(scheme, identity);
-    create_multi_advance_instructions(NEVER_EXPIRES, &[(signer, digest, signature)])
+    create_multi_advance_instructions(expiry(valid_until), &[(signer, digest, signature)])
 }
 
 /// [`create_advance_instructions`] for an account whose key changes
@@ -120,12 +123,13 @@ pub fn create_rotating_advance_instructions(
     next_key: &[u8],
     digest: &[u8; 32],
     signature: &[u8],
+    valid_until: Option<u64>,
 ) -> Vec<Instruction> {
     let signer = AdvanceSigner {
         next_key,
         ..AdvanceSigner::new(scheme, identity)
     };
-    create_multi_advance_instructions(NEVER_EXPIRES, &[(signer, digest, signature)])
+    create_multi_advance_instructions(expiry(valid_until), &[(signer, digest, signature)])
 }
 
 /// Build the instructions of an advance by several signers: the `Verify` of
@@ -266,9 +270,8 @@ pub fn create_multi_passthrough_instruction(
     instructions: &[Instruction],
 ) -> Instruction {
     assert!(
-        signers.len() <= u8::MAX as usize,
-        "too many signers (max {})",
-        u8::MAX,
+        signers.len() <= MAX_PASSTHROUGH_SIGNERS,
+        "too many signers (max {MAX_PASSTHROUGH_SIGNERS})",
     );
     assert!(
         instructions.len() <= u8::MAX as usize,

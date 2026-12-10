@@ -97,10 +97,6 @@ FEE_PAYER_SEED[0] = 1;
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
-export function explorerLink(signature: string): string {
-  return `https://explorer.solana.com/tx/${signature}?cluster=custom&customUrl=${RPC_URL}`;
-}
-
 /**
  * Send `instructions` as one V1 transaction, signed by `signers` (the first
  * pays), with the SDK's default limits unless `limits` says otherwise, and
@@ -123,7 +119,6 @@ export async function sendTx(
   const sig = await connection.sendTransaction(tx);
   const { value } = await connection.confirmTransaction(sig, "confirmed");
   if (value.err) throw new Error(`${sig} failed: ${JSON.stringify(value.err)}`);
-  console.log(explorerLink(sig));
   return sig;
 }
 

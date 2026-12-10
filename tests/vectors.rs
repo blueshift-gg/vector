@@ -167,6 +167,7 @@ impl Setup {
                     &[],
                     &post,
                     Some(&self.fee_payer),
+                    None,
                 ),
                 false => rotating_advance_vector_digest(
                     &signer.scheme,
@@ -176,6 +177,7 @@ impl Setup {
                     &[],
                     &post,
                     Some(&self.fee_payer),
+                    None,
                 ),
             })
             .collect();
@@ -291,7 +293,7 @@ fn regenerate_vectors() {
             let signature: Secp256k1Signature =
                 k256::ecdsa::signature::hazmat::PrehashSigner::sign_prehash(
                     &secp256k1,
-                    &crate::common::signed_hash_ecdsa(&digests[2]),
+                    &crate::common::signed_hash(&digests[2]),
                 )
                 .unwrap();
             signature.to_bytes().to_vec()

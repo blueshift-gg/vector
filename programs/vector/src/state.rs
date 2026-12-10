@@ -176,7 +176,7 @@ pub const NONCE_TAG: &[u8] = b"nonce";
 /// again never holds a nonce it held before.
 ///
 /// ```text
-/// nonce:   [u8; 32]  // offset  0 — the chain's current link
+/// nonce:   [u8; 32]  // offset  0 — the current nonce
 /// vector:  [u8; 32]  // offset 32 — the vector account whose key signs
 /// created: u64       // offset 64 — the slot it was created in
 /// ```

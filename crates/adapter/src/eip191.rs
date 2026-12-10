@@ -20,25 +20,13 @@ pub const EIP191: Scheme = Scheme {
     verify,
 };
 
-/// Derive the 20-byte Ethereum address from an uncompressed secp256k1 public
-/// key. Accepts the 65-byte `0x04 || x || y` form or the raw 64-byte point.
-pub fn eth_address_from_pubkey(uncompressed: &[u8]) -> [u8; IDENTITY_LEN] {
-    let point = match uncompressed.len() {
-        65 => &uncompressed[1..],
-        64 => uncompressed,
-        _ => panic!("invalid uncompressed public key length"),
-    };
-    let hash: [u8; 32] = Keccak256::digest(point).into();
-    let mut addr = [0u8; IDENTITY_LEN];
-    addr.copy_from_slice(&hash[12..32]);
-    addr
-}
-
-/// 20-byte Ethereum address of an EIP-191 secp256k1 key.
+/// 20-byte Ethereum address of an EIP-191 secp256k1 key: the end of the
+/// Keccak-256 of its point, `x || y`.
 pub fn secp256k1_eip191_eth_address(signing_key: &Secp256k1SigningKey) -> [u8; IDENTITY_LEN] {
-    let verifying_key = signing_key.verifying_key();
-    let uncompressed = verifying_key.to_encoded_point(false);
-    eth_address_from_pubkey(uncompressed.as_bytes())
+    let uncompressed = signing_key.verifying_key().to_encoded_point(false);
+    // Without the leading `0x04`.
+    let hash = Keccak256::digest(&uncompressed.as_bytes()[1..]);
+    hash[12..].try_into().expect("20 bytes")
 }
 
 /// Initialize an EIP-191 vector account. `eth_address` is the 20-byte ETH
@@ -64,12 +52,14 @@ pub fn eip191_envelope_hash(digest: &[u8; 32]) -> [u8; 32] {
 /// together after `pre_instructions`. Put any passthrough among
 /// `pre_instructions` or `post_instructions`, so the signature covers it.
 /// Pass `fee_payer` when it is also an account of one of those instructions.
+/// `valid_until` is the last slot it may land in; `None` for no expiry.
 pub fn sign_advance_instructions_secp256k1_eip191(
     signing_key: &Secp256k1SigningKey,
     nonce: &[u8; 32],
     pre_instructions: &[Instruction],
     post_instructions: &[Instruction],
     fee_payer: Option<&Address>,
+    valid_until: Option<u64>,
 ) -> Vec<Instruction> {
     let identity = secp256k1_eip191_eth_address(signing_key);
     let digest = advance_vector_digest(
@@ -79,6 +69,7 @@ pub fn sign_advance_instructions_secp256k1_eip191(
         pre_instructions,
         post_instructions,
         fee_payer,
+        valid_until,
     );
     let (rs, recid) = signing_key
         .sign_prehash(&eip191_envelope_hash(&digest))
@@ -86,15 +77,5 @@ pub fn sign_advance_instructions_secp256k1_eip191(
     let mut signature = [0u8; 65];
     signature[..64].copy_from_slice(&rs.to_bytes());
     signature[64] = recid.to_byte();
-    create_advance_instructions(&EIP191, &identity, &digest, &signature)
-}
-
-/// Sign an advance with nothing around it. Landing it only moves the nonce,
-/// which cancels everything signed against the old one. Its transaction is
-/// these instructions and nothing else.
-pub fn sign_revocation_instructions_secp256k1_eip191(
-    signing_key: &Secp256k1SigningKey,
-    nonce: &[u8; 32],
-) -> Vec<Instruction> {
-    sign_advance_instructions_secp256k1_eip191(signing_key, nonce, &[], &[], None)
+    create_advance_instructions(&EIP191, &identity, &digest, &signature, valid_until)
 }

@@ -144,7 +144,7 @@ export type VectorState = {
   nonce: Uint8Array;
   /**
    * What it stores now after its header, when that is not the identity:
-   * Winternitz and XMSS.
+   * Winternitz and XMSS. For ML-DSA-44, the public key, and required.
    */
   current?: Uint8Array;
 };

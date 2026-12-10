@@ -235,8 +235,15 @@ describe("validUntil", () => {
     expect(never).toEqual(base);
     expect(until).not.toEqual(base);
 
-    const [, advance] = signAdvanceInstructionsEd25519(ED_KEY, ED_NONCE, [], [], undefined, 1000);
+    const [verify, advance] = signAdvanceInstructionsEd25519(ED_KEY, ED_NONCE, [], [], undefined, 1000);
     expect(Array.from(advance.data.subarray(1))).toEqual([0xe8, 3, 0, 0, 0, 0, 0, 0]);
+
+    // The signature verifies with the `validUntil` it was made with, and no other.
+    const signer = { scheme: ED25519, identity: ED_IDENTITY };
+    const signature = verify.data.subarray(33);
+    expect(verifyAdvanceSignature(signer, ED_NONCE, [], [], signature, undefined, 1000)).toEqual(until);
+    expect(() => verifyAdvanceSignature(signer, ED_NONCE, [], [], signature, undefined, 1001)).toThrow();
+    expect(() => verifyAdvanceSignature(signer, ED_NONCE, [], [], signature)).toThrow();
     expect(() => signAdvanceInstructionsEd25519(ED_KEY, ED_NONCE, [], [], undefined, -1)).toThrow();
     expect(() => signAdvanceInstructionsEd25519(ED_KEY, ED_NONCE, [], [], undefined, 1n << 64n)).toThrow();
   });

@@ -67,7 +67,7 @@ impl World {
         advance_index: usize,
     ) -> (TransactionProgramResult, Vec<(Address, Account)>) {
         let (pre, post) = transaction.split_at(advance_index);
-        let advance = sign_advance_instructions_ed25519(&self.key, &NONCE, pre, post, None);
+        let advance = sign_advance_instructions_ed25519(&self.key, &NONCE, pre, post, None, None);
         transaction.splice(advance_index..advance_index, advance);
         let result = process_transaction(
             &mollusk(),
@@ -199,7 +199,12 @@ fn passthrough_limits() {
     let withdraw =
         create_withdraw_subinstruction(&ED25519, &world.identity, &world.receiver, 1_000_000);
 
-    let too_many_signers = create_multi_passthrough_instruction(&[signer; 17], &[withdraw]);
+    // One signer more than the builder takes.
+    let mut too_many_signers = create_multi_passthrough_instruction(&[signer; 16], &[withdraw]);
+    too_many_signers.data[1] = 17;
+    too_many_signers.data.insert(2, 0);
+    let vector = too_many_signers.accounts[1].clone();
+    too_many_signers.accounts.insert(1, vector);
     let (result, _) = world.run(vec![too_many_signers], 0);
     assert_eq!(
         result,

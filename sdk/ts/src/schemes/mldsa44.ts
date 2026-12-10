@@ -16,8 +16,6 @@ import { createInitializeFromInstructions, createMultiAdvanceInstructions } from
 import { advanceVectorDigest, signedMessage } from "../digest.js";
 import { bytesEqual } from "../bytes.js";
 
-/** ML-DSA-44 secret key length (FIPS 204 Table 2). */
-export const MLDSA44_SECRET_KEY_LEN = 2560;
 /** ML-DSA-44 public key length. */
 export const MLDSA44_PUBLIC_KEY_LEN = 1312;
 /** Length of the identity: the prepared key. */
@@ -131,11 +129,6 @@ export function mldsa44Keygen(seed?: Uint8Array): MlDsa44Keypair {
     secretKey: Uint8Array.from(kp.secretKey),
     publicKey: Uint8Array.from(kp.publicKey),
   };
-}
-
-/** Derive the 1,312-byte public key from a secret key. */
-export function mldsa44PublicKey(secretKey: Uint8Array): Uint8Array {
-  return Uint8Array.from(ml_dsa44.getPublicKey(secretKey));
 }
 
 /**

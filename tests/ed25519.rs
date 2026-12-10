@@ -80,9 +80,9 @@ fn advance_empty() {
         &pubkey,
     );
 
-    let advance_ixs = sign_advance_instructions_ed25519(&key, &NONCE, &[], &[], None);
+    let advance_ixs = sign_advance_instructions_ed25519(&key, &NONCE, &[], &[], None, None);
 
-    let next_nonce = advance_vector_digest(&ED25519, &NONCE, &pubkey, &[], &[], None);
+    let next_nonce = advance_vector_digest(&ED25519, &NONCE, &pubkey, &[], &[], None, None);
     let expected_vector_data = expected_advanced_data(next_nonce, &ED25519, &pubkey, &pubkey);
 
     let accounts = vec![(vector, vector_account)];
@@ -104,7 +104,7 @@ fn advance_round_trips_spl_mint_authority() {
     let key = signing_key();
     let pubkey = ed25519_pubkey(&key);
     run_round_trip_spl(&ED25519, &pubkey, |nonce, pre, post| {
-        sign_advance_instructions_ed25519(&key, nonce, pre, post, None)
+        sign_advance_instructions_ed25519(&key, nonce, pre, post, None, None)
     });
 }
 
@@ -133,12 +133,13 @@ fn revocation_orphans_presigned_advance() {
         &[],
         std::slice::from_ref(&passthrough_ix),
         None,
+        None,
     );
 
     // Kill-switch: an inert advance signed at the same nonce, broadcast as
     // a transaction of its `Verify` and the advance, and nothing else.
-    let revocation_ixs = sign_revocation_instructions_ed25519(&key, &NONCE);
-    let next_nonce = revocation_digest(&ED25519, &NONCE, &pubkey);
+    let revocation_ixs = sign_revocation_instructions_ed25519(&key, &NONCE, None);
+    let next_nonce = revocation_digest(&ED25519, &NONCE, &pubkey, None);
     let expected_vector_data = expected_advanced_data(next_nonce, &ED25519, &pubkey, &pubkey);
 
     let revocation: Vec<_> = revocation_ixs.iter().collect();
@@ -207,6 +208,7 @@ fn close_via_advance() {
         &[],
         std::slice::from_ref(&passthrough_ix),
         None,
+        None,
     );
 
     let accounts = vec![(vector, vector_account), (eoa, eoa_account)];
@@ -256,6 +258,7 @@ fn withdraw_via_advance() {
         &[],
         std::slice::from_ref(&passthrough_ix),
         None,
+        None,
     );
 
     let accounts = vec![(vector, vector_account), (eoa, eoa_account)];
@@ -302,7 +305,8 @@ fn withdraw_to_the_fee_payer() {
     let passthrough = create_passthrough_instruction(&ED25519, &pubkey, &[withdraw]);
     let post = std::slice::from_ref(&passthrough);
     for (fee_payer, succeeds) in [(Some(&payer), true), (None, false)] {
-        let mut transaction = sign_advance_instructions_ed25519(&key, &NONCE, &[], post, fee_payer);
+        let mut transaction =
+            sign_advance_instructions_ed25519(&key, &NONCE, &[], post, fee_payer, None);
         transaction.push(passthrough.clone());
         let result =
             mollusk.process_transaction_instructions(&transaction, &accounts, Some(&payer));
@@ -360,8 +364,8 @@ fn refused(stored: &[u8; 32], signature: &[u8; 64], error: ProgramError) {
     let mollusk = mollusk();
     let (vector, _) = find_vector_pda(&ED25519, stored);
     let account = build_vector_account(NONCE, &ED25519, stored, 10_000_000, stored);
-    let digest = advance_vector_digest(&ED25519, &NONCE, stored, &[], &[], None);
-    let ixs = create_advance_instructions(&ED25519, stored, &digest, signature);
+    let digest = advance_vector_digest(&ED25519, &NONCE, stored, &[], &[], None, None);
+    let ixs = create_advance_instructions(&ED25519, stored, &digest, signature, None);
     process_transaction(
         &mollusk,
         &ixs.iter().collect::<Vec<_>>(),
@@ -410,7 +414,7 @@ fn a_small_order_key_never_verifies() {
     ] {
         refused(&key, &forgery, ProgramError::MissingRequiredSignature);
         // Nor does a real key's signature pass for it.
-        let digest = advance_vector_digest(&ED25519, &NONCE, &key, &[], &[], None);
+        let digest = advance_vector_digest(&ED25519, &NONCE, &key, &[], &[], None, None);
         let signature = signing_key().sign(&signed(&digest)).to_bytes();
         refused(&key, &signature, ProgramError::MissingRequiredSignature);
     }
@@ -427,7 +431,7 @@ fn a_key_that_is_not_a_point_never_verifies() {
         })
         .find(|key| !solana_address::bytes_are_curve_point(key))
         .unwrap();
-    let digest = advance_vector_digest(&ED25519, &NONCE, &key, &[], &[], None);
+    let digest = advance_vector_digest(&ED25519, &NONCE, &key, &[], &[], None, None);
     let signature = signing_key().sign(&signed(&digest)).to_bytes();
     refused(&key, &signature, ProgramError::MissingRequiredSignature);
     refused(&key, &[0; 64], ProgramError::MissingRequiredSignature);
@@ -444,10 +448,11 @@ fn a_next_key_is_refused() {
     let (vector, _) = find_vector_pda(&ED25519, &pubkey);
     let account = build_vector_account(NONCE, &ED25519, &pubkey, 10_000_000, &pubkey);
     let digest =
-        rotating_advance_vector_digest(&ED25519, &NONCE, &pubkey, &next_key, &[], &[], None);
+        rotating_advance_vector_digest(&ED25519, &NONCE, &pubkey, &next_key, &[], &[], None, None);
     let signature = key.sign(&signed(&digest)).to_bytes();
-    let ixs =
-        create_rotating_advance_instructions(&ED25519, &pubkey, &next_key, &digest, &signature);
+    let ixs = create_rotating_advance_instructions(
+        &ED25519, &pubkey, &next_key, &digest, &signature, None,
+    );
     process_transaction(
         &mollusk,
         &ixs.iter().collect::<Vec<_>>(),

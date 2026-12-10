@@ -39,12 +39,14 @@ pub fn create_initialize_secp256k1_ecdsa(
 /// together after `pre_instructions`. Put any passthrough among
 /// `pre_instructions` or `post_instructions`, so the signature covers it.
 /// Pass `fee_payer` when it is also an account of one of those instructions.
+/// `valid_until` is the last slot it may land in; `None` for no expiry.
 pub fn sign_advance_instructions_secp256k1_ecdsa(
     signing_key: &Secp256k1SigningKey,
     nonce: &[u8; 32],
     pre_instructions: &[Instruction],
     post_instructions: &[Instruction],
     fee_payer: Option<&Address>,
+    valid_until: Option<u64>,
 ) -> Vec<Instruction> {
     let identity = secp256k1_compressed_pubkey(signing_key);
     let digest = advance_vector_digest(
@@ -54,20 +56,11 @@ pub fn sign_advance_instructions_secp256k1_ecdsa(
         pre_instructions,
         post_instructions,
         fee_payer,
+        valid_until,
     );
     let (signature, _recid) = signing_key
         .sign_prehash(&Sha256::digest(signed(&digest)))
         .expect("secp256k1 signing failed");
     let signature = signature.to_bytes();
-    create_advance_instructions(&SECP256K1, &identity, &digest, &signature)
-}
-
-/// Sign an advance with nothing around it. Landing it only moves the nonce,
-/// which cancels everything signed against the old one. Its transaction is
-/// these instructions and nothing else.
-pub fn sign_revocation_instructions_secp256k1_ecdsa(
-    signing_key: &Secp256k1SigningKey,
-    nonce: &[u8; 32],
-) -> Vec<Instruction> {
-    sign_advance_instructions_secp256k1_ecdsa(signing_key, nonce, &[], &[], None)
+    create_advance_instructions(&SECP256K1, &identity, &digest, &signature, valid_until)
 }

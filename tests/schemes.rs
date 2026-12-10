@@ -9,11 +9,16 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
-use vector_adapter::{ED25519, EIP191, FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS};
+use vector_adapter::{
+    ED25519, EIP191, FALCON512, FALCON512_PUBKEY_LEN, FALCON512_SIGNATURE_LEN, MLDSA44,
+    MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS, XMSS_PUBLIC_KEY_LEN,
+};
 use vector_core::{
     create_advance_instruction, create_initialize_instruction, create_passthrough_instruction,
-    find_system_pda, find_vector_pda, vector_seed, AdvanceSigner, Scheme, VectorAccount,
-    VectorError, NEVER_EXPIRES, PROGRAM_ID,
+    find_system_pda, find_vector_pda, vector_seed, AdvanceSigner, NonceAccount, Scheme,
+    VectorAccount, VectorError, CLOSE_DISCRIMINATOR, INITIALIZE_DISCRIMINATOR,
+    INITIALIZE_NONCE_DISCRIMINATOR, MAX_PASSTHROUGH_SIGNERS, MAX_PERMITTED_DATA_INCREASE,
+    NEVER_EXPIRES, PROGRAM_ID,
 };
 
 use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
@@ -197,9 +202,27 @@ fn the_program_fixture_is_the_programs() {
     ]
     .map(|error| format!(r#"    "{error:?}": {}"#, error as u32))
     .join(",\n");
+    let numbers = [
+        ("headerLen", VectorAccount::HEADER_LEN),
+        ("nonceAccountLen", NonceAccount::LEN),
+        ("maxDataIncrease", MAX_PERMITTED_DATA_INCREASE),
+        ("maxPassthroughSigners", MAX_PASSTHROUGH_SIGNERS),
+        ("initializeDiscriminator", INITIALIZE_DISCRIMINATOR as usize),
+        ("closeDiscriminator", CLOSE_DISCRIMINATOR as usize),
+        (
+            "initializeNonceDiscriminator",
+            INITIALIZE_NONCE_DISCRIMINATOR as usize,
+        ),
+        ("mldsa44IdentityLen", MLDSA44_IDENTITY_LEN),
+        ("falcon512PublicKeyLen", FALCON512_PUBKEY_LEN),
+        ("falcon512IdentityLen", vector_falcon512::IDENTITY_LEN),
+        ("falcon512SignatureLen", FALCON512_SIGNATURE_LEN),
+        ("xmssPublicKeyLen", XMSS_PUBLIC_KEY_LEN),
+    ]
+    .map(|(name, number)| format!(r#"  "{name}": {number}"#))
+    .join(",\n");
     let expected = format!(
-        "{{\n  \"headerLen\": {},\n  \"verifiers\": {{\n{verifiers}\n  }},\n  \"errors\": {{\n{errors}\n  }}\n}}\n",
-        VectorAccount::HEADER_LEN,
+        "{{\n  \"programId\": \"{PROGRAM_ID}\",\n{numbers},\n  \"verifiers\": {{\n{verifiers}\n  }},\n  \"errors\": {{\n{errors}\n  }}\n}}\n",
     );
     let fixture = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
