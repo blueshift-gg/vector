@@ -1,5 +1,5 @@
 # Vector
-Vector is a Solana primitive for offchain transaction signing: it lets an account be controlled by a key that Solana does not verify natively, and it expires and replays-protects what that key signs without durable nonces.
+Vector is a Solana primitive for offchain transaction signing: it lets an account be controlled by a key of any signing scheme, including ones Solana does not verify natively, and protects what that key signs against replay, with an optional expiry and without durable nonces.
 
 It guarantees one thing: an account acts only if its key approved this exact transaction, once. That is two questions, and two programs answer them:
 
@@ -87,7 +87,7 @@ A V1 transaction carries its limits in the message: compute units, loaded accoun
 
 Vector is one program, `vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV`, for every signing scheme. It checks no signature. It lives in [`programs/vector`](programs/vector/), with one file per instruction in [`src/instructions`](programs/vector/src/instructions/). A scheme is a verifier program in [`programs`](programs/), and an account names its verifier in its header and in its address. Adding a scheme is deploying a verifier: the Vector program does not change, and `Initialize` takes any verifier address but zero.
 
-A verifier has one instruction, `Verify`, with no discriminator (see [What a `Verify` carries](#what-a-verify-carries)). It reads the key at offset 112 of its first account, after the header.
+A verifier's instruction is `Verify`, with no discriminator (see [What a `Verify` carries](#what-a-verify-carries)). It reads the key at offset 112 of its first account, after the header. Only [ML-DSA-44](#ml-dsa-44) has two more, to prepare its key.
 
 [`crates/verifier`](crates/verifier/) is the contract the two programs share (that offset, the `Verify` data, the `vector:` prefix) and the `Verify` handler every verifier runs: a new verifier program is its ID and one `verify(identity, entry)` function. [`crates/adapter`](crates/adapter/) (`vector-adapter`) is the client side: one module per verifier, with its `Scheme`, its identity and its `initialize` builder. `vector-core` knows no verifier.
 
@@ -209,9 +209,7 @@ What the program cannot see is signing off chain. Never sign different authoriza
 
 Rotation and actions are atomic. If any instruction fails, the nonce and key changes roll back. Retain the signed authorization and rebroadcast it unchanged when the cause is resolved. A permanently failing action cannot be repaired by changing the transaction and reusing a Winternitz key; this integration has no separate recovery authorization. The Vector nonce prevents replay of successful transactions, but cannot prevent off-chain leaf reuse.
 
-Build each program with `cargo build-sbf --arch v0 --manifest-path programs/<name>/Cargo.toml`: `vector`, and the verifiers `ed25519`, `secp256k1`, `eip191`, `falcon512`, `mldsa44`, `winternitz` and `xmss`. The Vector program is 37,264 bytes. The `--arch v0` matters from `cargo-build-sbf` 4.4 on, which builds SBPF v3 by default: dependencies call `sol_sha256`, `sol_keccak256`, `sol_curve_multiscalar_mul` and `sol_secp256k1_recover` as dynamic syscalls, which a v3 build does not link. None is deployed.
-
-### Digest Construction
+## Digest Construction
 Every signer of an `Advance` approves the same message: every instruction of the transaction except the signers' `Verify`s, as the instructions sysvar holds them (each one's accounts with their signer and writable flags, its program and its data), and then the index of the `Advance`, which ends the sysvar. The `Advance`'s data is its discriminator and its one `valid_until` (a u64 LE slot, `u64::MAX` for none), so every signature covers the same expiry. Each signer's digest then adds its own nonce, address and next key:
 
 ```
@@ -487,7 +485,7 @@ use vector_adapter::ED25519;
 use vector_core::{verify_advance_signature, AdvanceSigner};
 
 let next_nonce = verify_advance_signature(
-    AdvanceSigner::new(&ED25519, &pubkey), &nonce, &pre_ixs, &post_ixs, None, signature,
+    AdvanceSigner::new(&ED25519, &pubkey), &nonce, &pre_ixs, &post_ixs, None, signature, None,
 )?;
 ```
 
@@ -509,15 +507,15 @@ A vector account holds one nonce, so the transactions signed over it run one at 
 
 An `advance` with empty pre/post instructions is an inert transition: it checks its `Verify`, installs the next nonce, and does nothing else. Signed at the outstanding nonce, it is a kill-switch — landing it orphans every signature derived from that nonce (see [Invalidation and Forward Exposure](#invalidation-and-forward-exposure)). Pre-sign the inert advance in the same session as the transactions it guards; broadcasting it later requires no further access to the key.
 
-Both SDKs ship this as sugar over the advance signers: `sign_revocation_instructions_ed25519(key, nonce, valid_until)` (Rust), `signRevocationInstructionsEd25519(key, nonce, validUntil?)` / `Secp256k1` / `Eip191` (TypeScript), plus `revocation_digest(scheme, nonce, identity, valid_until)` / `revocationDigest(...)` to recompute what they commit to. Verifying one is just the ordinary advance verifier with empty pre/post. The digest commits to the broadcasting transaction's instructions sysvar, so the revocation must be broadcast as a transaction containing **only** the `Verify` and the advance — adding so much as a compute-budget ix afterwards invalidates the signature. The three covered schemes fit the default compute budget (~13k/26k/72k CUs); Falcon-512 has no zero-arg sugar by design — sign via the advance signer with a compute-budget pre-instruction committed at sign time, since its ~180k CU inert advance leaves little headroom under the 200k default.
+Both SDKs ship this as sugar over the advance signers: `sign_revocation_instructions_ed25519(key, nonce, valid_until)` (Rust), `signRevocationInstructionsEd25519(key, nonce, validUntil?)` / `Secp256k1` / `Eip191` (TypeScript), plus `revocation_digest(scheme, nonce, identity, valid_until)` / `revocationDigest(...)` to recompute what they commit to. Verifying one is just the ordinary advance verifier with empty pre/post. The digest commits to the broadcasting transaction's instructions sysvar, so the revocation must be broadcast as a transaction containing **only** the `Verify` and the advance — adding so much as a compute-budget ix afterwards invalidates the signature. For any other scheme, sign an advance with empty pre and post instructions.
 
 ### Ordered pre-signing
 
 The digest returned at sign time **is** the nonce after that advance lands, so a chain of dependent transactions can be pre-signed in one session: sign transaction 1 against the current nonce, transaction 2 against transaction 1's digest, and so on. The chain can only execute in order — transaction 2 cannot become valid until transaction 1 has landed — and an inert advance signed at any link's nonce severs the chain from that point.
 
-### Expiry
+## Build
 
-Set `valid_until` (one per transaction) on every pre-signed transaction (see [Transaction Expiration](#transaction-expiration)). A timeout instruction placed inside the signed buffer is committed to by the digest like everything else, for a deadline a slot cannot express. Pair pre-signed transactions with one such as [sbpf-asm-timeout](https://github.com/deanmlittle/sbpf-asm-timeout) so a withheld transaction dies on its own instead of waiting for a kill-switch.
+Build each program with `cargo build-sbf --arch v0 --manifest-path programs/<name>/Cargo.toml`: `vector`, and the verifiers `ed25519`, `secp256k1`, `eip191`, `falcon512`, `mldsa44`, `winternitz` and `xmss`. The Vector program is 37,264 bytes. The `--arch v0` matters from `cargo-build-sbf` 4.4 on, which builds SBPF v3 by default: dependencies call `sol_sha256`, `sol_keccak256`, `sol_curve_multiscalar_mul` and `sol_secp256k1_recover` as dynamic syscalls, which a v3 build does not link. None is deployed.
 
 ## License
 MIT
