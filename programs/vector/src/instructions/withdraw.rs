@@ -67,8 +67,10 @@ impl<'a> Withdraw<'a> {
             .vector
             .lamports()
             .checked_sub(self.lamports)
-            // Taking every lamport would remove the account, without `Close`'s
-            // check of the slot it was created in.
+            // The runtime refuses a balance below rent, but not one of zero:
+            // that is how an account closes. So taking every lamport would be
+            // a `Close` without its check of the slot the account was created
+            // in.
             .filter(|remaining| *remaining != 0)
             .ok_or(ProgramError::InsufficientFunds)?;
         let received = self
