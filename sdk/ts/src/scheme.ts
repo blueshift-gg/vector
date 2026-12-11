@@ -31,7 +31,7 @@ export enum VectorError {
   NotAdvanced = 1,
   /** `advance`, `close`: the nonce account belongs to another vector. */
   ForeignNonce = 2,
-  /** `advance`: an account whose key changes (Winternitz, XMSS) is listed twice, or signs over a nonce account. */
+  /** `advance`: an account whose key changes (Winternitz, XMSS) signs over a nonce account. */
   KeyRotates = 3,
   /** `advance`, `close`: the nonce account was created in this slot. */
   FreshNonce = 4,
@@ -39,6 +39,8 @@ export enum VectorError {
   FreshVector = 5,
   /** `advance`: the transaction's `validUntil` slot has passed. */
   Expired = 6,
+  /** `advance`: an account is listed twice. It signs the transaction once. */
+  ListedTwice = 7,
 }
 
 /**
@@ -106,7 +108,7 @@ export class IdentityMismatchError extends VerifyError {}
  * A program refuses the signature with an error of its own (`code`): the
  * account's verifier (a Winternitz key given as its own next key, an XMSS
  * leaf below the account's counter, the last XMSS leaf keeping its key), or
- * the Vector program (`VectorError.KeyRotates`).
+ * the Vector program (`VectorError.KeyRotates` or `ListedTwice`).
  */
 export class RejectedError extends VerifyError {
   constructor(readonly code: number, message: string) {

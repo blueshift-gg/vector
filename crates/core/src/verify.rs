@@ -25,7 +25,7 @@ pub enum VerifyError {
     NonceMismatch,
     /// The verifier refused the signature with this code of its own (a
     /// Winternitz key reused, an XMSS leaf used), or the program would with
-    /// this code of its own (`VectorError::KeyRotates`).
+    /// this code of its own (`VectorError::KeyRotates` or `ListedTwice`).
     Rejected(u32),
 }
 
@@ -109,9 +109,7 @@ impl<'a> AdvanceEntry<'a> {
 /// signers approve (it covers `valid_until`), and for each entry its digest, then check its signature
 /// as the program would. Returns each entry's digest, which is the next nonce
 /// of its nonce account, or of its own account. Entries are in the advance's
-/// order. Every `Verify` runs before the advance, so an account listed
-/// twice signs both times over the nonce as it was; the advance then moves
-/// that nonce twice, the second time to the digest of the first digest.
+/// order, and an account is listed once (`VectorError::ListedTwice`).
 ///
 /// `slot` is the slot the transaction would land in. With it, a
 /// `valid_until` before it is [`VerifyError::Expired`]; with `None`, expiry
@@ -134,6 +132,13 @@ pub fn verify_advance(
         return Err(VerifyError::Expired);
     }
     let signers: Vec<AdvanceSigner> = entries.iter().map(|entry| entry.signer).collect();
+    let vectors: Vec<Address> = signers
+        .iter()
+        .map(|signer| find_vector_pda(signer.scheme, signer.identity).0)
+        .collect();
+    if (1..vectors.len()).any(|index| vectors[..index].contains(&vectors[index])) {
+        return Err(VerifyError::Rejected(VectorError::ListedTwice as u32));
+    }
     let message = advance_message(
         valid_until,
         &signers,

@@ -174,14 +174,12 @@ fn two_schemes_sign_one_advance() {
 
 /// The message covers every instruction but the `Verify`s; a `Verify` is on
 /// that message and its signer's account, and holds a signature that only
-/// verifies as it is. So no single change to the transaction survives, but
-/// one that changes nothing: whether the message's address is writable.
+/// verifies as it is. So no single change to the transaction survives.
 #[test]
 fn every_change_to_the_transaction_is_rejected() {
     let world = World::new();
     let (transaction, ..) = world.alice_and_bob();
     let stranger = Address::new_unique();
-    let message = transaction[0].accounts[1].pubkey;
 
     for i in 0..transaction.len() {
         for byte in 0..transaction[i].data.len() {
@@ -217,18 +215,7 @@ fn every_change_to_the_transaction_is_rejected() {
                         meta.is_writable = !writable;
                     }
                 }
-                if key == message {
-                    // The message is an account of the `Verify`s alone, so
-                    // no signature covers its flag. No account is there and
-                    // nobody can write to it: the transaction lands as signed.
-                    assert_eq!(
-                        world.run(&changed, &world.accounts),
-                        world.run(&transaction, &world.accounts),
-                        "{what}"
-                    );
-                } else {
-                    world.assert_rejected(&changed, &what);
-                }
+                world.assert_rejected(&changed, &what);
             }
             let mut changed = transaction.clone();
             changed[i].accounts.remove(account);

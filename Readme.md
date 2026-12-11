@@ -72,14 +72,12 @@ The message is every instruction of the transaction except those `Verify`s, exac
 
 The contents of the `Verify`s are deliberately unsigned: a signature cannot cover itself. That is safe because nothing in a `Verify` can change without one of the two programs refusing:
 
-- **The message.** `Advance` computes it from the transaction, and refuses a `Verify` on another address.
+- **The message.** `Advance` computes it from the transaction, and refuses a `Verify` on another address, or one that marks it writable: no other instruction names it, so no signature covers its flags.
 - **The vector account and the nonce account.** The verifier makes the digest from them, and `Advance` refuses a `Verify` on any but the ones it advances.
 - **The program.** `Advance` checks it against the verifier the account names.
 - **The next key.** The digest takes it in, so the verifier refuses the signature with another.
 - **The signature.** The verifier checks it. Another valid signature over the same digest is the same approval.
 - **Any further account.** `Advance` refuses a `Verify` with one.
-
-One thing can change, and changes nothing: whether the message's address is marked writable. It is an account of the `Verify`s alone, no account is there, and nobody can write to it.
 
 A verifier validates everything it reads, because no signature vouches for it.
 
@@ -203,7 +201,7 @@ The verifier makes a signature that lands use its key up:
 
 - **Winternitz.** Every `Verify` carries a next key, and refuses the key that just signed as the next one (`KeyReused`). A Winternitz account that only co-signs needs nothing but its `Verify` and its place in the `Advance`.
 - **XMSS.** The account stores the lowest leaf that may sign next. `Verify` refuses a lower leaf (`LeafUsed`); a signer may skip leaves. The next key is the same key with the leaf after the one that signed, or another key at leaf 0, and nothing else. After the last leaf, the key must change (`TreeExhausted`).
-- **Listed once.** An account that takes a next key is listed once in an `Advance`, and signs over its own nonce, not a [nonce account](#nonce-accounts). Every `Verify` runs before the `Advance`, against the key as it was, so a second one would be the same key signing again; `Advance` refuses it (`KeyRotates`).
+- **Over its own nonce.** An account that takes a next key signs over its own nonce, not a [nonce account](#nonce-accounts): over nonce accounts, the same key could sign again for each. `Advance` refuses it (`KeyRotates`).
 
 What the program cannot see is signing off chain. Never sign different authorizations with the same Winternitz key or XMSS leaf: once one of them lands the key or leaf is dead, but until then two signatures are public. The program does not check that a replacement key is fresh, so callers still manage key freshness and persistent signing state. Failed salt sampling and abandoned authorizations consume signing attempts too.
 
@@ -248,7 +246,7 @@ Any vector may be followed by one of its [nonce accounts](#nonce-accounts), whic
 
 A next key is present only for an account whose key rotates (Winternitz, XMSS).
 
-`Advance` counts its signers (every account that is not a nonce account), takes that many instructions before it as their `Verify`s, checks each against its account, and advances each nonce. An account listed twice is advanced twice, with a `Verify` for each. Every `Verify` runs before the `Advance`, so both are over the nonce as it was: one digest and one signature, and the nonce then moves twice. Because each digest is over the whole transaction, every signer approves everything in it, including what the other accounts do. A `Passthrough` is authorised when an earlier `Advance` lists its account; listing an account is only possible with its signature. The `Passthrough` looks for the transaction's first `Advance` before it, wherever a wallet put it. Only one `Advance` can land in a transaction: each one's message covers the other's `Verify`s, which name the other's message, so neither can be computed first.
+`Advance` counts its signers (every account that is not a nonce account), takes that many instructions before it as their `Verify`s, checks each against its account, and advances each nonce. An account is listed once (`ListedTwice` otherwise): its one signature is over the whole transaction. Because each digest is over the whole transaction, every signer approves everything in it, including what the other accounts do. A `Passthrough` is authorised when an earlier `Advance` lists its account; listing an account is only possible with its signature. The `Passthrough` looks for the transaction's first `Advance` before it, wherever a wallet put it. Only one `Advance` can land in a transaction: each one's message covers the other's `Verify`s, which name the other's message, so neither can be computed first.
 
 A one-time key (Winternitz, XMSS) should sign last: its signature only lands if every other signer's does, and it must not be used for a second message.
 
@@ -295,10 +293,11 @@ A bad signature is `MissingRequiredSignature`, and every other standard `Program
 | `0` | `NotTopLevel` | `Advance` or `Passthrough` ran inside another instruction |
 | `1` | `NotAdvanced` | `Passthrough` found no earlier `Advance`, or the first one does not list a signer |
 | `2` | `ForeignNonce` | `Advance`, `Close`: the nonce account belongs to another vector |
-| `3` | `KeyRotates` | `Advance`: an account whose key changes (Winternitz, XMSS) is listed twice, or signs over a nonce account |
+| `3` | `KeyRotates` | `Advance`: an account whose key changes (Winternitz, XMSS) signs over a nonce account |
 | `4` | `FreshNonce` | `Advance`, `Close`: the nonce account was created in this slot |
 | `5` | `FreshVector` | `Close`: the vector account was created in this slot |
 | `6` | `Expired` | `Advance`: the slot is past the transaction's `valid_until` |
+| `7` | `ListedTwice` | `Advance`: an account is listed twice |
 
 A verifier program has its own codes, raised by its `Verify`: Winternitz `0` `KeyReused` (the next key is the key that just signed); XMSS `0` `LeafUsed` (the signature's leaf has signed before) and `1` `TreeExhausted` (the last leaf signed, and the key was not replaced).
 
@@ -524,7 +523,7 @@ The digest returned at sign time **is** the nonce after that advance lands, so a
 
 ## Build
 
-Build each program with `cargo build-sbf --arch v0 --manifest-path programs/<name>/Cargo.toml`: `vector`, and the verifiers `ed25519`, `secp256k1`, `eip191`, `falcon512`, `mldsa44`, `winternitz` and `xmss`. The Vector program is 37,800 bytes. The `--arch v0` matters from `cargo-build-sbf` 4.4 on, which builds SBPF v3 by default: dependencies call `sol_sha256`, `sol_keccak256`, `sol_curve_multiscalar_mul` and `sol_secp256k1_recover` as dynamic syscalls, which a v3 build does not link. None is deployed.
+Build each program with `cargo build-sbf --arch v0 --manifest-path programs/<name>/Cargo.toml`: `vector`, and the verifiers `ed25519`, `secp256k1`, `eip191`, `falcon512`, `mldsa44`, `winternitz` and `xmss`. The Vector program is 37,704 bytes. The `--arch v0` matters from `cargo-build-sbf` 4.4 on, which builds SBPF v3 by default: dependencies call `sol_sha256`, `sol_keccak256`, `sol_curve_multiscalar_mul` and `sol_secp256k1_recover` as dynamic syscalls, which a v3 build does not link. None is deployed.
 
 ## License
 MIT

@@ -199,6 +199,7 @@ fn the_program_fixture_is_the_programs() {
         VectorError::FreshNonce,
         VectorError::FreshVector,
         VectorError::Expired,
+        VectorError::ListedTwice,
     ]
     .map(|error| format!(r#"    "{error:?}": {}"#, error as u32))
     .join(",\n");

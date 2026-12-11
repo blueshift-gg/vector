@@ -52,13 +52,12 @@ pub const NEVER_EXPIRES: u64 = u64::MAX;
 /// signed over different ones land in any order; moving the vector's own
 /// nonce cancels them all.
 ///
-/// An account listed twice is advanced twice, and needs a `Verify` for
-/// each. Every `Verify` ran before this instruction, so both are over the
-/// nonce as it was.
+/// An account is listed once: its one signature is over the whole
+/// transaction.
 ///
-/// A next key replaces the identity, and both were against the identity as
-/// it was: so an account that takes a next key is listed once, and signs
-/// over its own nonce.
+/// A next key replaces the identity, so an account that takes one signs
+/// over its own nonce: over a nonce account, the key would sign again for
+/// each.
 ///
 /// Accounts:
 ///
@@ -138,6 +137,12 @@ impl<'a> Advance<'a> {
             accounts = rest;
 
             let address = vector.address().to_bytes();
+            let listed = (0..advance.num_account_metas())
+                .filter(|&index| is_account(&advance, index, &address))
+                .count();
+            if listed != 1 {
+                return Err(VectorError::ListedTwice.into());
+            }
             // What this signer's `Verify` is on.
             let verified_accounts = [
                 Some(address),
@@ -152,7 +157,9 @@ impl<'a> Advance<'a> {
             let (header, identity) = VectorAccount::split(&mut account)?;
 
             // This signer's `Verify`: of its verifier, on these accounts
-            // and no other. The verifier made the digest from them.
+            // and no other. The verifier made the digest from them. No
+            // signature covers a `Verify`, so the message, which no other
+            // instruction names, is read-only: nothing is left to change.
             let verified = instructions.load_instruction_at(verify.into())?;
             verify += 1;
             let accounts = verified_accounts.iter().flatten();
@@ -161,6 +168,9 @@ impl<'a> Advance<'a> {
                 || !accounts
                     .enumerate()
                     .all(|(index, address)| is_account(&verified, index, address))
+                || verified
+                    .get_instruction_account_at(1)
+                    .is_ok_and(|message| message.is_writable())
             {
                 return Err(ProgramError::MissingRequiredSignature);
             }
@@ -175,13 +185,9 @@ impl<'a> Advance<'a> {
             let digest = vector_verifier::digest(&message, &nonce, &address, next_key);
 
             if let Some(next_key) = next_key {
-                // Its `Verify` read the identity this replaces: a second
-                // one, or one over another nonce, would be the same key
-                // signing again.
-                let listed = (0..advance.num_account_metas())
-                    .filter(|&index| is_account(&advance, index, &address))
-                    .count();
-                if listed != 1 || external.is_some() {
+                // Over a nonce account, the key it replaces could sign
+                // again over another.
+                if external.is_some() {
                     return Err(VectorError::KeyRotates.into());
                 }
                 // As long as the identity: `parse` took that many.

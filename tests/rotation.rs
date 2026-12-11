@@ -323,8 +323,7 @@ fn winternitz_key_signs_once() {
         expected_advanced_data(digest, &WINTERNITZ, &identity, &winternitz(&next_key))
     );
 
-    // Listed twice in one `Advance`, the account is refused: every `Verify`
-    // runs before the advance, so both are checked against the one key.
+    // Listed twice in one `Advance`, the account is refused, as any is.
     let signer = AdvanceSigner {
         next_key: &next_key,
         ..AdvanceSigner::new(&WINTERNITZ, &identity)
@@ -347,7 +346,7 @@ fn winternitz_key_signs_once() {
     let result = process_transaction(&mollusk, &refs(&twice), &accounts, &[]);
     assert_eq!(
         result.program_result,
-        TransactionProgramResult::Failure(2, VectorError::KeyRotates.into())
+        TransactionProgramResult::Failure(2, VectorError::ListedTwice.into())
     );
     assert_eq!(result.resulting_accounts, accounts);
 }

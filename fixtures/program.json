@@ -28,6 +28,7 @@
     "KeyRotates": 3,
     "FreshNonce": 4,
     "FreshVector": 5,
-    "Expired": 6
+    "Expired": 6,
+    "ListedTwice": 7
   }
 }

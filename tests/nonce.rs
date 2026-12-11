@@ -391,28 +391,25 @@ fn advance_refuses_a_verify_on_other_accounts_than_its_signers() {
     refused(&one_more);
 }
 
-/// Every `Verify` runs before the `Advance`, so a vector listed twice signs
-/// both times over the nonce as it was: one signature, in two `Verify`s.
-/// The `Advance` then moves the nonce twice.
+/// A vector is listed once in an `Advance`: its one signature is over the
+/// whole transaction. Listed twice, over its own nonce or over two of its
+/// nonce accounts, the `Advance` refuses it.
 #[test]
-fn a_vector_listed_twice_signs_over_the_nonce_as_it_was() {
+fn advance_refuses_a_vector_listed_twice() {
     let world = World::new();
-    let (transaction, digests) = world.sign(&[(None, NONCE), (None, NONCE)], &[]);
-    assert_eq!(transaction[0], transaction[1]);
-    let (result, after) = world.run(&transaction, &world.accounts);
-    assert_eq!(result, TransactionProgramResult::Success);
-
-    let message = transaction[0].accounts[1].pubkey.to_bytes();
-    assert_eq!(
-        nonce_of(&after, &world.vector),
-        signer_digest(&message, &digests[0], &world.vector, &[])
-    );
-    world.refused(
-        &transaction,
-        &after,
-        0,
-        ProgramError::MissingRequiredSignature,
-    );
+    let [zero, one] = world.nonces;
+    for entries in [
+        [(None, NONCE), (None, NONCE)],
+        [World::over(zero), World::over(one)],
+    ] {
+        let (transaction, _) = world.sign(&entries, &[]);
+        world.refused(
+            &transaction,
+            &world.accounts,
+            2,
+            VectorError::ListedTwice.into(),
+        );
+    }
 }
 
 /// Moving the vector's own nonce, with one entry, cancels every signature

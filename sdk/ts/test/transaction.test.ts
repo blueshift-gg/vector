@@ -12,6 +12,7 @@ import {
   ED25519,
   NEVER_EXPIRES,
   SECP256K1,
+  VectorError,
   advanceMessage,
   advanceVectorDigest,
   createV1Transaction,
@@ -143,34 +144,21 @@ describe("an advance of several signers", () => {
     expect(result.ok).toBe(false);
   });
 
-  test("an account listed twice signs both times over the nonce as it was", () => {
+  test("an account listed twice is refused", () => {
     const listed: AdvanceSigner[] = [
       { scheme: ED25519, identity: ED_IDENTITY },
       { scheme: ED25519, identity: ED_IDENTITY },
     ];
-    const instructions = post().slice(0, 0);
-    const message = advanceMessage(listed, [], instructions);
-    // Every Verify runs before the advance: one digest, one signature.
-    const digest = signerDigest(message, ED_NONCE, ED_VECTOR);
-    const signature = signers.ed25519(digest);
+    const message = advanceMessage(listed, [], []);
+    const signature = signers.ed25519(signerDigest(message, ED_NONCE, ED_VECTOR));
     const transaction = createMultiAdvanceInstructions(message, [
       { ...listed[0], signature },
       { ...listed[1], signature },
     ]);
     const result = verifyAdvanceTransaction({ transaction, vectors });
-    expect(result.ok).toBe(true);
-    expect(result.signers.map((s) => s.digest)).toEqual([digest, digest]);
-    // One signed over the nonce the first would store is not what the
-    // second Verify checks.
-    const chained = signers.ed25519(signerDigest(message, digest, ED_VECTOR));
-    const second = createMultiAdvanceInstructions(message, [
-      { ...listed[0], signature },
-      { ...listed[1], signature: chained },
-    ]);
-    expect(verifyAdvanceTransaction({ transaction: second, vectors }).signers.map((s) => s.ok)).toEqual([
-      true,
-      false,
-    ]);
+    expect(result.signers.map((s) => s.error)).toEqual(
+      listed.map(() => expect.objectContaining({ code: VectorError.ListedTwice }))
+    );
   });
 
   test("a transaction with no advance, data left over or a Verify missing is malformed", () => {

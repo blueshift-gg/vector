@@ -15,9 +15,9 @@ pub enum VectorError {
     NotAdvanced,
     /// `Advance` or `Close`: the nonce account belongs to another vector.
     ForeignNonce,
-    /// `Advance`: an account whose key changes (Winternitz, XMSS) is listed
-    /// twice, or signs over a nonce account. Either way one key would sign
-    /// twice: it signs once, over the account's own nonce.
+    /// `Advance`: an account whose key changes (Winternitz, XMSS) signs
+    /// over a nonce account. A key that signs once signs over the account's
+    /// own nonce.
     KeyRotates,
     /// `Advance` or `Close`: the nonce account was created in this slot. It
     /// signs and closes from the next, so it is never created again at a
@@ -29,6 +29,8 @@ pub enum VectorError {
     FreshVector,
     /// `Advance`: the transaction's `valid_until` slot has passed.
     Expired,
+    /// `Advance`: an account is listed twice. It signs the transaction once.
+    ListedTwice,
 }
 
 impl From<VectorError> for ProgramError {

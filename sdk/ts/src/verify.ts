@@ -59,25 +59,25 @@ function resolveNonce(nonce: SignedOver): Uint8Array {
 /**
  * Check one signer's `entry` as the two programs do: the Vector program's
  * rules for a next key, then the scheme's verifier. `key` is what the
- * verifier checks against, `rotatesTwice` whether the account is listed
- * again in the advance or signs over a nonce account.
+ * verifier checks against, `overNonceAccount` whether the signer signs
+ * over a nonce account.
  */
 function checkEntryOf(
   scheme: Scheme,
   identity: Uint8Array,
   key: Uint8Array,
   entry: Entry,
-  rotatesTwice: boolean
+  overNonceAccount: boolean
 ): void {
   if (entry.nextKey && entry.nextKey.length !== identity.length) {
     throw new MalformedSignatureError(
       `next key must be ${identity.length} bytes, got ${entry.nextKey.length}`
     );
   }
-  if (entry.nextKey && rotatesTwice) {
+  if (entry.nextKey && overNonceAccount) {
     throw new RejectedError(
       VectorError.KeyRotates,
-      "an account whose key changes is listed once, and signs over its own nonce"
+      "an account whose key changes signs over its own nonce"
     );
   }
   let ok = false;
@@ -171,11 +171,7 @@ export type SignerResult = {
   signature: Uint8Array;
   /** What the signature is over (after `signedMessage`), and the next nonce. */
   digest: Uint8Array;
-  /**
-   * Whose nonce moves to `digest`: the nonce account's, or the vector's own.
-   * Listed twice, an account signs both times over the nonce as it was, and
-   * that nonce moves twice: the second time to the digest of the first.
-   */
+  /** Whose nonce moves to `digest`: the nonce account's, or the vector's own. */
   moves: PublicKey;
   /** The signature verifies. */
   ok: boolean;
@@ -233,8 +229,9 @@ function readTransaction(
  *
  * Failures of one signature are in its result; a transaction that is not a
  * well-formed `advance` throws. Pass `slot` to also refuse an expired
- * `validUntil`. A Winternitz or XMSS vector's `current` is what it stores now,
- * and it is listed once, over its own nonce: the program refuses any other.
+ * `validUntil`. A vector is listed once. A Winternitz or XMSS vector's
+ * `current` is what it stores now, and it signs over its own nonce: the
+ * program refuses any other.
  */
 export function verifyAdvanceTransaction(params: {
   transaction: VersionedTransaction | Transaction | Uint8Array | TransactionInstruction[];
@@ -313,17 +310,17 @@ export function verifyAdvanceTransaction(params: {
     const nextKey = rotates === 1 ? verify.data.subarray(1, body) : undefined;
     const signature = verify.data.subarray(body);
 
-    // Every `Verify` runs before the advance: each is over the nonces as
-    // they are now, also for an account listed twice.
     const moves = nonce ? nonce.address : vectorAddress;
     const signedOver = nonce ? signedNonce(nonce.nonce, vector.nonce) : vector.nonce;
     const digest = signerDigest(message, signedOver, vectorAddress, { nextKey });
     // Its verifier makes that digest from the `Verify`'s accounts, so they
     // are the vector, the message, and the nonce account the advance lists.
+    // No signature covers a `Verify`, so the message is read-only.
     const accounts = [vectorAddress, new PublicKey(message), ...(nonce ? [nonce.address] : [])];
     const onItsAccounts =
       verify.keys.length === accounts.length &&
-      accounts.every((account, at) => verify.keys[at].pubkey.equals(account));
+      accounts.every((account, at) => verify.keys[at].pubkey.equals(account)) &&
+      !verify.keys[1].isWritable;
 
     const result: SignerResult = {
       vector: vectorAddress,
@@ -341,13 +338,15 @@ export function verifyAdvanceTransaction(params: {
         throw new ExpiredError(`the transaction is valid until slot ${validUntil}, past ${slot}`);
       }
       if (!onItsAccounts) throw new SignatureVerificationError(SIGNATURE_INVALID);
-      const listedTwice = listed.filter(({ pubkey }) => pubkey.equals(vectorAddress)).length !== 1;
+      if (listed.filter(({ pubkey }) => pubkey.equals(vectorAddress)).length !== 1) {
+        throw new RejectedError(VectorError.ListedTwice, "an account is listed once in an advance");
+      }
       checkEntryOf(
         scheme,
         identity,
         vector.current ?? identity,
         { digest, nextKey, signature },
-        listedTwice || nonce !== undefined
+        nonce !== undefined
       );
     } catch (error) {
       if (!(error instanceof VerifyError)) throw error;
