@@ -80,7 +80,6 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
     // account.
     let next_key = store(second.verifying_key().as_ref()).to_vec();
     let message = advance_message(
-        None,
         &[(
             AdvanceSigner {
                 next_key: &next_key,
@@ -91,10 +90,10 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
         &[],
         std::slice::from_ref(&passthrough),
         None,
+        None,
     );
     let signature = wire(first.sign(&crate::common::signed_hash(&message)).unwrap());
     let advance = create_advance_instructions(
-        None,
         &message,
         &[(
             AdvanceSigner {
@@ -103,6 +102,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
             },
             &signature,
         )],
+        None,
     );
 
     // Without an `Advance`, nothing rotates and nothing moves.
@@ -160,7 +160,6 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
     );
     let next_key = store(third.verifying_key().as_ref()).to_vec();
     let next_message = advance_message(
-        None,
         &[(
             AdvanceSigner {
                 next_key: &next_key,
@@ -171,6 +170,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
         &[],
         std::slice::from_ref(&passthrough),
         None,
+        None,
     );
     let next_signature = wire(
         second
@@ -178,7 +178,6 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
             .unwrap(),
     );
     let advance = create_advance_instructions(
-        None,
         &next_message,
         &[(
             AdvanceSigner {
@@ -187,6 +186,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
             },
             &next_signature,
         )],
+        None,
     );
     let next_transaction = [advance, vec![passthrough]].concat();
     let failed = process_transaction(
@@ -283,7 +283,6 @@ fn winternitz_key_signs_once() {
     )];
     let mut send = |next_key: &[u8]| {
         let message = advance_message(
-            None,
             &[(
                 AdvanceSigner {
                     next_key,
@@ -294,12 +293,12 @@ fn winternitz_key_signs_once() {
             &[],
             &[],
             None,
+            None,
         );
         let signature = key
             .sign_at(0, &crate::common::signed_hash(&message), fill(&mut state))
             .unwrap();
         let advance = create_advance_instructions(
-            None,
             &message,
             &[(
                 AdvanceSigner {
@@ -308,6 +307,7 @@ fn winternitz_key_signs_once() {
                 },
                 signature.as_bytes(),
             )],
+            None,
         );
         let result = process_transaction(&mollusk, &refs(&advance), &accounts, &[]);
         (result.program_result, result.resulting_accounts, message)
@@ -334,17 +334,17 @@ fn winternitz_key_signs_once() {
         next_key: &next_key,
         ..AdvanceSigner::new(&WINTERNITZ, &identity)
     };
-    let message = advance_message(None, &[(signer, NONCE), (signer, NONCE)], &[], &[], None);
+    let message = advance_message(&[(signer, NONCE), (signer, NONCE)], &[], &[], None, None);
     let signature = key
         .sign_at(0, &crate::common::signed_hash(&message), fill(&mut state))
         .unwrap();
     let twice = create_advance_instructions(
-        None,
         &message,
         &[
             (signer, signature.as_bytes()),
             (signer, signature.as_bytes()),
         ],
+        None,
     );
     // Both `Verify`s pass: it is the `Advance`, the third instruction, that
     // refuses.
@@ -374,12 +374,12 @@ fn advance_refuses_a_next_key_changed_after_signing() {
         next_key: &[7; 41],
         ..AdvanceSigner::new(&WINTERNITZ, &identity)
     };
-    let message = advance_message(None, &[(signer, NONCE)], &[], &[], None);
+    let message = advance_message(&[(signer, NONCE)], &[], &[], None, None);
     let signature = key
         .sign_at(0, &crate::common::signed_hash(&message), fill(&mut state))
         .unwrap();
     let mut advance =
-        create_advance_instructions(None, &message, &[(signer, signature.as_bytes())]);
+        create_advance_instructions(&message, &[(signer, signature.as_bytes())], None);
     advance[0].data[1..42].copy_from_slice(&[8; 41]);
     let result = process_transaction(&mollusk(), &refs(&advance), &accounts, &[]);
     assert_eq!(
@@ -389,55 +389,71 @@ fn advance_refuses_a_next_key_changed_after_signing() {
     assert_eq!(result.resulting_accounts, accounts);
 }
 
-/// A key that changes signs over its account's own nonce only: over a nonce
-/// account, a second signature by the same key could be in flight over
-/// another. `InitializeNonce` makes one for any vector; `Advance` refuses to
-/// rotate over it.
+/// A next key signed over a nonce account lands: the key is replaced and
+/// only the nonce account moves. The program cannot see a second signature
+/// by the same one-time key over another nonce account, so a signer must
+/// never make one; once the first has landed, its verifier refuses the
+/// second, by the key the account holds now.
 #[test]
-fn a_key_that_rotates_never_signs_over_a_nonce_account() {
+fn a_key_rotates_over_a_nonce_account_and_its_second_signature_is_refused() {
     let mut state = 7;
     let key = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
     let identity = key.verifying_key().to_bytes();
     let next_key = [7; 41];
     let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
-    let mut mollusk = mollusk();
-    // Past the slot the nonce account was created in.
-    mollusk.warp_to_slot(5);
-    let nonce = Address::new_unique();
+    // Past the slot the nonce accounts were created in.
+    let mollusk = crate::common::at(5);
+    let nonces = [Address::new_unique(), Address::new_unique()];
     let first = [0x11; 32];
+    let nonce_account = Account {
+        lamports: 1_500_000,
+        data: [&first[..], vector.as_ref(), &0u64.to_le_bytes()].concat(),
+        owner: PROGRAM_ID,
+        executable: false,
+        rent_epoch: 0,
+    };
     let accounts = [
         (
             vector,
             build_vector_account(NONCE, &WINTERNITZ, &identity, 10_000_000, &identity),
         ),
-        (
-            nonce,
-            Account {
-                lamports: 1_500_000,
-                data: [&first[..], vector.as_ref(), &0u64.to_le_bytes()].concat(),
-                owner: PROGRAM_ID,
-                executable: false,
-                rent_epoch: 0,
-            },
-        ),
+        (nonces[0], nonce_account.clone()),
+        (nonces[1], nonce_account),
     ];
-    let signer = AdvanceSigner {
-        next_key: &next_key,
-        nonce_account: Some(nonce),
-        ..AdvanceSigner::new(&WINTERNITZ, &identity)
-    };
-    let nonce_signed = signed_nonce(&first, &NONCE);
-    let message = advance_message(None, &[(signer, nonce_signed)], &[], &[], None);
-    let signature = key
-        .sign_at(0, &crate::common::signed_hash(&message), fill(&mut state))
-        .unwrap();
-    let advance = create_advance_instructions(None, &message, &[(signer, signature.as_bytes())]);
-    let result = process_transaction(&mollusk, &refs(&advance), &accounts, &[]);
+    // The same key, over each nonce account. Signing twice with a one-time
+    // key is what a signer must never do.
+    let [landed, second] = nonces.map(|nonce| {
+        let signer = AdvanceSigner {
+            next_key: &next_key,
+            nonce_account: Some(nonce),
+            ..AdvanceSigner::new(&WINTERNITZ, &identity)
+        };
+        let nonce_signed = signed_nonce(&first, &NONCE);
+        let message = advance_message(&[(signer, nonce_signed)], &[], &[], None, None);
+        let signature = key
+            .sign_at(0, &crate::common::signed_hash(&message), fill(&mut state))
+            .unwrap();
+        let advance =
+            create_advance_instructions(&message, &[(signer, signature.as_bytes())], None);
+        (advance, message)
+    });
+
+    let result = process_transaction(&mollusk, &refs(&landed.0), &accounts, &[]);
+    assert_eq!(result.program_result, TransactionProgramResult::Success);
+    let after = result.resulting_accounts;
+    assert_eq!(
+        after[0].1.data,
+        expected_advanced_data(NONCE, &WINTERNITZ, &identity, &next_key)
+    );
+    assert_eq!(after[1].1.data[..32], landed.1);
+    assert_eq!(after[2], accounts[2]);
+
+    let result = process_transaction(&mollusk, &refs(&second.0), &after, &[]);
     assert_eq!(
         result.program_result,
-        TransactionProgramResult::Failure(1, VectorError::KeyRotates.into())
+        TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
     );
-    assert_eq!(result.resulting_accounts, accounts);
+    assert_eq!(result.resulting_accounts, after);
 }
 
 #[test]
@@ -464,7 +480,6 @@ fn xmss_leaf_signs_once_and_the_last_leaf_must_rotate() {
     // holds after.
     let mut send = |next_leaf, leaf, next: [u8; 45]| {
         let message = advance_message(
-            None,
             &[(
                 AdvanceSigner {
                     next_key: &next,
@@ -475,6 +490,7 @@ fn xmss_leaf_signs_once_and_the_last_leaf_must_rotate() {
             &[],
             &[],
             None,
+            None,
         );
         let signature = key
             .sign_at(
@@ -484,7 +500,6 @@ fn xmss_leaf_signs_once_and_the_last_leaf_must_rotate() {
             )
             .unwrap();
         let advance = create_advance_instructions(
-            None,
             &message,
             &[(
                 AdvanceSigner {
@@ -493,6 +508,7 @@ fn xmss_leaf_signs_once_and_the_last_leaf_must_rotate() {
                 },
                 signature.as_bytes(),
             )],
+            None,
         );
         let result = process_transaction(&mollusk, &refs(&advance), &account(next_leaf), &[]);
         (
@@ -531,41 +547,6 @@ fn xmss_leaf_signs_once_and_the_last_leaf_must_rotate() {
     assert_eq!(
         data,
         expected_advanced_data(message, &XMSS, &identity, &holding(&next_bytes, 0))
-    );
-}
-
-/// Offline, a rotated account is checked against the key it holds now, not
-/// the one that named it.
-#[test]
-fn a_rotated_key_verifies_against_the_key_the_account_holds_now() {
-    use vector_core::{verify_advance, AdvanceEntry, VerifyError};
-
-    let directory = tempfile::tempdir().unwrap();
-    let first = SigningKey::<hazmat::SecretKey>::create(directory.path().join("1.key")).unwrap();
-    let mut second =
-        SigningKey::<hazmat::SecretKey>::create(directory.path().join("2.key")).unwrap();
-    let third = SigningKey::<hazmat::SecretKey>::create(directory.path().join("3.key")).unwrap();
-    let identity = winternitz(first.verifying_key().as_ref());
-    let current = winternitz(second.verifying_key().as_ref());
-    let next_key = third.verifying_key().as_ref().to_vec();
-
-    // The account was rotated to `second`; `second` signs, naming `third`.
-    let signer = AdvanceSigner {
-        next_key: &next_key,
-        ..AdvanceSigner::new(&WINTERNITZ, &identity)
-    };
-    let message = advance_message(None, &[(signer, NONCE)], &[], &[], None);
-    let signature = second.sign(&crate::common::signed_hash(&message)).unwrap();
-
-    let mut entry = AdvanceEntry::new(signer, NONCE, signature.as_bytes());
-    assert_eq!(
-        verify_advance(None, &[entry], &[], &[], None, None),
-        Err(VerifyError::SignatureInvalid)
-    );
-    entry.current_key = Some(&current);
-    assert_eq!(
-        verify_advance(None, &[entry], &[], &[], None, None),
-        Ok(message)
     );
 }
 
@@ -611,7 +592,6 @@ fn closes<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signature
             &[action(scheme, &identity, &receiver, lamports)],
         );
         let message = advance_message(
-            None,
             &[(
                 AdvanceSigner {
                     next_key: &next_key,
@@ -622,10 +602,10 @@ fn closes<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signature
             &[],
             std::slice::from_ref(&passthrough),
             None,
+            None,
         );
         let signature = wire(key.sign(&crate::common::signed_hash(&message)).unwrap());
         let advance = create_advance_instructions(
-            None,
             &message,
             &[(
                 AdvanceSigner {
@@ -634,6 +614,7 @@ fn closes<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signature
                 },
                 &signature,
             )],
+            None,
         );
         let result = process_transaction(
             &mollusk,

@@ -29,17 +29,12 @@ import {
 } from "@solana/spl-token";
 
 import {
-  AdvanceSigner,
   Scheme,
   V1Limits,
   advanceMessage,
-  createAdvanceInstructions,
   createV1Transaction,
   fetchVectorAccount,
   createPassthroughInstruction,
-  findVectorPda,
-  signedNonce,
-  verifyAdvanceTransaction,
 } from "../src/index.js";
 
 // ── PublicKey shims (spl-token@0.4 expects v1 API) ─────────────────────
@@ -101,37 +96,6 @@ export const FEE_PAYER_SEED = new Uint8Array(32);
 FEE_PAYER_SEED[0] = 1;
 
 // ── Helpers ──────────────────────────────────────────────────────────
-
-/**
- * Check one signer's `signature` of a one-signer advance through
- * `verifyAdvanceTransaction`, on the instructions it would be sent in.
- * `nonce` is the vector's own, or for a signer with a `nonceAccount` the
- * pair of the two. Returns the message; throws the signer's error.
- */
-export function verifyAdvanceSignature(
-  signer: AdvanceSigner & { current?: Uint8Array },
-  nonce: Uint8Array | { account: Uint8Array; vector: Uint8Array },
-  preInstructions: TransactionInstruction[],
-  postInstructions: TransactionInstruction[],
-  signature: Uint8Array,
-  feePayer?: PublicKey,
-  validUntil?: bigint | number
-): Uint8Array {
-  const [own, account] = nonce instanceof Uint8Array ? [nonce, nonce] : [nonce.vector, nonce.account];
-  const over = nonce instanceof Uint8Array ? nonce : signedNonce(account, own);
-  const message = advanceMessage([{ ...signer, nonce: over }], preInstructions, postInstructions, feePayer, validUntil);
-  const advance = createAdvanceInstructions(message, [{ ...signer, signature }], validUntil);
-  const vector = findVectorPda(signer.scheme, signer.identity)[0];
-  const verified = verifyAdvanceTransaction({
-    transaction: [...preInstructions, ...advance, ...postInstructions],
-    feePayer,
-    vectors: [{ scheme: signer.scheme, identity: signer.identity, nonce: own, current: signer.current }],
-    nonceAccounts: signer.nonceAccount ? [{ address: signer.nonceAccount, nonce: account, vector }] : [],
-  });
-  const [result] = verified.signers;
-  if (result.error) throw result.error;
-  return verified.message;
-}
 
 /**
  * Send `instructions` as one V1 transaction, signed by `signers` (the first

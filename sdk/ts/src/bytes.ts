@@ -8,19 +8,9 @@ export function sha256(...parts: Uint8Array[]): Uint8Array {
   return nobleSha256(parts.length === 1 ? parts[0] : concatBytes(...parts));
 }
 
-export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
-
 export function writeU16LE(buf: Uint8Array, value: number, offset: number): void {
   buf[offset] = value & 0xff;
   buf[offset + 1] = (value >> 8) & 0xff;
-}
-
-export function readU16LE(buf: Uint8Array, offset: number): number {
-  return buf[offset] | (buf[offset + 1] << 8);
 }
 
 export function writeU64LE(buf: Uint8Array, value: bigint, offset: number): void {

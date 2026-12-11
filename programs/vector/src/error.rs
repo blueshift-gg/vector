@@ -13,13 +13,9 @@ pub enum VectorError {
     /// `Passthrough`: no `Advance` comes earlier, or the first one does not
     /// list a signer.
     NotAdvanced,
-    /// `Advance` or `Close`: the nonce account belongs to another vector.
+    /// `Advance` or `CloseNonce`: the nonce account belongs to another vector.
     ForeignNonce,
-    /// `Advance`: an account whose key changes (Winternitz, XMSS) signs
-    /// over a nonce account. A key that signs once signs over the account's
-    /// own nonce.
-    KeyRotates,
-    /// `Advance` or `Close`: the nonce account was created in this slot. It
+    /// `Advance` or `CloseNonce`: the nonce account was created in this slot. It
     /// signs and closes from the next, so it is never created again at a
     /// nonce it held.
     FreshNonce,

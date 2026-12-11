@@ -4,15 +4,11 @@
  * `"vector:" || message`, where `message` is `advanceMessage`'s.
  */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
-import * as xmss from "@blueshift-gg/solana-xmss";
 
-import { RejectedError, Scheme, checkEntry } from "../scheme.js";
-import { bytesEqual, concatBytes } from "../bytes.js";
+import { Scheme } from "../scheme.js";
+import { concatBytes } from "../bytes.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { advanceMessage, signedHash } from "../message.js";
-
-/** The XMSS verifier program. */
-export const XMSS_VERIFIER = new PublicKey("DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P");
 
 /** Length of an XMSS public key. */
 export const XMSS_PUBLIC_KEY_LEN = 41;
@@ -25,44 +21,13 @@ export enum XmssError {
   TreeExhausted = 1,
 }
 
-const u32 = (bytes: Uint8Array, littleEndian: boolean) =>
-  new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, littleEndian);
-
 /**
  * XMSS. The identity is {@link xmssIdentity} of the first key, for good. The
  * account stores the key and the lowest leaf that may sign next (u32 LE),
  * and every advance carries what they become ({@link xmssNextKey}) as its
  * next key.
  */
-export const XMSS: Scheme = {
-  verifier: XMSS_VERIFIER,
-  /**
-   * The leaf must not have signed, and the next identity is the same key at
-   * the leaf after it, or another key at leaf 0.
-   */
-  verify(stored, entry) {
-    checkEntry({ key: XMSS_PUBLIC_KEY_LEN + 4, signature: 1037, rotates: true }, stored, entry);
-    const key = stored.subarray(0, XMSS_PUBLIC_KEY_LEN);
-    // The signature's leaf: its first four bytes, big-endian.
-    const leaf = u32(entry.signature, false);
-    if (leaf < u32(stored.subarray(XMSS_PUBLIC_KEY_LEN), true)) {
-      throw new RejectedError(XmssError.LeafUsed, `xmss: leaf ${leaf} has signed before`);
-    }
-    // `verify` throws when it fails.
-    xmss.VerifyingKey.fromBytes(key).verify(
-      signedHash(entry.message),
-      xmss.Signature.fromBytes(entry.signature)
-    );
-
-    const next = entry.nextKey!;
-    const nextLeaf = u32(next.subarray(XMSS_PUBLIC_KEY_LEN), true);
-    if (!bytesEqual(next.subarray(0, XMSS_PUBLIC_KEY_LEN), key)) return nextLeaf === 0;
-    if (leaf + 1 >= xmss.LEAVES) {
-      throw new RejectedError(XmssError.TreeExhausted, "xmss: the last leaf must rotate the key");
-    }
-    return nextLeaf === leaf + 1;
-  },
-};
+export const XMSS: Scheme = new PublicKey("DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P");
 
 /**
  * What an XMSS account stores: `publicKey`, and `nextLeaf`, the lowest leaf

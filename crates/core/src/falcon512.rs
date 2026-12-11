@@ -11,26 +11,21 @@ use crate::{create_initialize_instruction, Scheme};
 use pinocchio::error::ProgramError;
 use solana_address::Address;
 use solana_instruction::Instruction;
-use vector_falcon512::{prepare, verify, IDENTITY_LEN};
+use vector_falcon512::{prepare, IDENTITY_LEN};
 
-/// The Falcon-512 verifier program, and the lengths of the wire public key
-/// and of a signature.
+/// The lengths of the wire public key and of a signature.
 pub use vector_falcon512::{
-    ID as FALCON512_VERIFIER, PUBLIC_KEY_LEN as FALCON512_PUBKEY_LEN,
-    SIGNATURE_LEN as FALCON512_SIGNATURE_LEN,
+    PUBLIC_KEY_LEN as FALCON512_PUBLIC_KEY_LEN, SIGNATURE_LEN as FALCON512_SIGNATURE_LEN,
 };
 
 /// Falcon-512. The identity is [`falcon512_identity`] of the wire public
 /// key.
-pub const FALCON512: Scheme = Scheme {
-    verifier: FALCON512_VERIFIER,
-    verify,
-};
+pub const FALCON512: Scheme = vector_falcon512::ID;
 
 /// The identity of the account of a Falcon-512 key: the prepared key. Fails
 /// for a key that is not one.
 pub fn falcon512_identity(
-    wire_pubkey: &[u8; FALCON512_PUBKEY_LEN],
+    wire_pubkey: &[u8; FALCON512_PUBLIC_KEY_LEN],
 ) -> Result<[u8; IDENTITY_LEN], ProgramError> {
     prepare(wire_pubkey)
 }
@@ -39,7 +34,7 @@ pub fn falcon512_identity(
 /// 897-byte Falcon public key.
 pub fn create_initialize_falcon512(
     payer: &Address,
-    wire_pubkey: &[u8; FALCON512_PUBKEY_LEN],
+    wire_pubkey: &[u8; FALCON512_PUBLIC_KEY_LEN],
 ) -> Result<Instruction, ProgramError> {
     let identity = falcon512_identity(wire_pubkey)?;
     Ok(create_initialize_instruction(payer, &FALCON512, &identity))

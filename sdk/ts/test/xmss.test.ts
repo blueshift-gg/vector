@@ -3,8 +3,6 @@ import { PublicKey } from "@solana/web3.js";
 import {
   XMSS,
   VECTOR_HEADER_LEN,
-  RejectedError,
-  VectorError,
   createInitializeXmss,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
@@ -14,7 +12,6 @@ import {
   createAdvanceInstructions,
   advanceMessage,
 } from "../src/index.js";
-import { verifyAdvanceSignature } from "./helpers.js";
 
 test("XMSS account and rotation message match Rust", () => {
   // Shared with tests/xmss.rs.
@@ -28,7 +25,7 @@ test("XMSS account and rotation message match Rust", () => {
 
   const initialize = createInitializeXmss(receiver, publicKey);
   expect(initialize.keys[1].pubkey.toString()).toBe(pda.toString());
-  expect(Array.from(initialize.data)).toEqual([2, ...XMSS.verifier.toBytes(), ...identity]);
+  expect(Array.from(initialize.data)).toEqual([2, ...XMSS.toBytes(), ...identity]);
   expect(Array.from(identity)).toEqual([...publicKey, 0, 0, 0, 0]);
 
   const nextKey = xmssNextKey(new Uint8Array(41).fill(7), 0);
@@ -45,7 +42,7 @@ test("XMSS account and rotation message match Rust", () => {
   // signature; the advance only the expiry (u64 LE, here never).
   const signature = new Uint8Array(1037).fill(5);
   const [verify, advance] = createAdvanceInstructions(message, [{ scheme: XMSS, identity, nextKey, signature }]);
-  expect(verify.programId.equals(XMSS.verifier)).toBe(true);
+  expect(verify.programId.equals(XMSS)).toBe(true);
   expect(verify.keys.map((key) => key.pubkey)).toEqual([pda, new PublicKey(message)]);
   expect(verify.keys.some((key) => key.isSigner || key.isWritable)).toBe(false);
   expect(Array.from(verify.data)).toEqual([1, ...nextKey, ...signature]);
@@ -55,15 +52,4 @@ test("XMSS account and rotation message match Rust", () => {
     createAdvanceInstructions(message, [{ scheme: XMSS, identity, nextKey, signature }], 77n)[1].data.subarray(1)
   ).toEqual(Uint8Array.of(77, 0, 0, 0, 0, 0, 0, 0));
 
-  // A key that changes signs over its own nonce only, as on chain.
-  const overNonceAccount = () =>
-    verifyAdvanceSignature(
-      { scheme: XMSS, identity, nextKey, nonceAccount: receiver },
-      { account: nonce, vector: nonce },
-      [],
-      [],
-      signature
-    );
-  expect(overNonceAccount).toThrow(RejectedError);
-  expect(overNonceAccount).toThrow(expect.objectContaining({ code: VectorError.KeyRotates }));
 });

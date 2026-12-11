@@ -20,9 +20,8 @@ use solana_system_interface::instruction::transfer;
 use vector_core::{
     advance_message, create_advance_instructions, create_close_subinstruction,
     create_initialize_falcon512, create_passthrough_instruction, create_withdraw_subinstruction,
-    ed25519_pubkey, falcon512_identity, find_vector_pda, verify_advance, AdvanceEntry,
-    AdvanceSigner, PassthroughSigner, Scheme, Signed, VectorAccount, VerifyError, ED25519,
-    FALCON512, FALCON512_SIGNATURE_LEN, FALCON512_VERIFIER, PROGRAM_ID,
+    ed25519_pubkey, falcon512_identity, find_vector_pda, AdvanceSigner, PassthroughSigner, Signed,
+    VectorAccount, ED25519, FALCON512, FALCON512_SIGNATURE_LEN, PROGRAM_ID,
 };
 
 use crate::common::{
@@ -55,9 +54,9 @@ fn keypair() -> (falcon512::SecretKey, Vec<u8>) {
 /// `[verify, advance]` for `identity`, on `message` and carrying `signature`.
 fn advance_ixs(identity: &[u8], message: &[u8; 32], signature: &[u8]) -> [Instruction; 2] {
     create_advance_instructions(
-        None,
         message,
         &[(AdvanceSigner::new(&FALCON512, identity), signature)],
+        None,
     )
     .try_into()
     .unwrap()
@@ -72,10 +71,10 @@ fn signed_advance(
     post: &[Instruction],
 ) -> ([Instruction; 2], [u8; 32]) {
     let message = advance_message(
-        None,
         &[(AdvanceSigner::new(&FALCON512, identity), *nonce)],
         &[],
         post,
+        None,
         None,
     );
     (
@@ -121,7 +120,7 @@ fn initialize() {
     // The header names the verifier, and the key follows it as given.
     let data = &result.get_account(&vector).unwrap().data;
     assert_eq!(data[VectorAccount::HEADER_LEN..], identity);
-    assert_eq!(&data[64..96], FALCON512_VERIFIER.as_ref());
+    assert_eq!(&data[64..96], FALCON512.as_ref());
     println!(
         "falcon512 initialize: {} CUs",
         result.compute_units_consumed
@@ -210,19 +209,19 @@ fn advance_round_trips_spl_mint_authority() {
     let (sk, identity) = keypair();
     run_round_trip_spl(&FALCON512, &identity, |nonce, pre, post| {
         let message = advance_message(
-            None,
             &[(AdvanceSigner::new(&FALCON512, &identity), *nonce)],
             pre,
             post,
             None,
+            None,
         );
         create_advance_instructions(
-            None,
             &message,
             &[(
                 AdvanceSigner::new(&FALCON512, &identity),
                 &sign(&message, &sk),
             )],
+            None,
         )
     });
 }
@@ -314,10 +313,10 @@ fn withdraw_via_advance() {
 fn verify_refuses_a_signature_of_another_key() {
     let world = World::new();
     let message = advance_message(
-        None,
         &[(AdvanceSigner::new(&FALCON512, &world.identity), NONCE)],
         &[],
         &[],
+        None,
         None,
     );
     let (other, _) = keypair();
@@ -329,10 +328,10 @@ fn verify_refuses_a_signature_of_another_key() {
 fn verify_refuses_an_all_zero_signature() {
     let world = World::new();
     let message = advance_message(
-        None,
         &[(AdvanceSigner::new(&FALCON512, &world.identity), NONCE)],
         &[],
         &[],
+        None,
         None,
     );
     let [verify, advance] = advance_ixs(&world.identity, &message, &[0; FALCON512_SIGNATURE_LEN]);
@@ -366,7 +365,6 @@ fn verify_refuses_a_next_key() {
     let world = World::new();
     let (_, next_key) = keypair();
     let message = advance_message(
-        None,
         &[(
             AdvanceSigner {
                 next_key: &next_key,
@@ -377,9 +375,9 @@ fn verify_refuses_a_next_key() {
         &[],
         &[],
         None,
+        None,
     );
     let [verify, advance] = create_advance_instructions(
-        None,
         &message,
         &[(
             AdvanceSigner {
@@ -388,6 +386,7 @@ fn verify_refuses_a_next_key() {
             },
             &sign(&message, &world.sk),
         )],
+        None,
     )
     .try_into()
     .unwrap();
@@ -443,33 +442,30 @@ fn advance_refuses_to_go_without_its_verify() {
 #[test]
 fn advance_refuses_the_verify_of_a_program_the_account_does_not_name() {
     let mut world = World::new();
-    let scheme = Scheme {
-        verifier: Address::new_unique(),
-        ..FALCON512
-    };
+    let scheme = Address::new_unique();
     world.vector = find_vector_pda(&scheme, &world.identity).0;
     world.account =
         build_vector_account(NONCE, &scheme, &world.identity, 10_000_000, &world.identity);
 
     // The Falcon verifier's `Verify`, on this account.
     let message = advance_message(
-        None,
         &[(AdvanceSigner::new(&scheme, &world.identity), NONCE)],
         &[],
         &[],
         None,
+        None,
     );
     let [mut verify, advance] = create_advance_instructions(
-        None,
         &message,
         &[(
             AdvanceSigner::new(&scheme, &world.identity),
             &sign(&message, &world.sk),
         )],
+        None,
     )
     .try_into()
     .unwrap();
-    verify.program_id = FALCON512_VERIFIER;
+    verify.program_id = FALCON512;
     world.assert_refused(&[&verify, &advance], 1);
 }
 
@@ -487,10 +483,10 @@ fn advance_refuses_a_verify_that_is_not_right_before_it() {
 
     // Signed as it will run, the transfer before the advance.
     let message = advance_message(
-        None,
         &[(AdvanceSigner::new(&FALCON512, &world.identity), NONCE)],
         std::slice::from_ref(&between),
         &[],
+        None,
         None,
     );
     let [verify, advance] = advance_ixs(&world.identity, &message, &sign(&message, &world.sk));
@@ -511,10 +507,10 @@ fn advance_refuses_a_verify_of_another_account() {
     // The other account holds the same key, which signed this message: the
     // signature verifies there.
     let message = advance_message(
-        None,
         &[(AdvanceSigner::new(&FALCON512, &world.identity), NONCE)],
         &[],
         &[],
+        None,
         None,
     );
     let [mut verify, advance] = advance_ixs(&world.identity, &message, &sign(&message, &world.sk));
@@ -562,7 +558,7 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
         })
         .collect();
 
-    let message = advance_message(None, &signers.map(|s| (s, NONCE)), &[], &[], None);
+    let message = advance_message(&signers.map(|s| (s, NONCE)), &[], &[], None, None);
     let signatures = [
         alice
             .sign(&vector_core::signed(&message))
@@ -576,7 +572,7 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
         .zip(&signatures)
         .map(|(&signer, signature)| (signer, &signature[..]))
         .collect();
-    let [alices, bobs, carols, advance] = &create_advance_instructions(None, &message, &signed)[..]
+    let [alices, bobs, carols, advance] = &create_advance_instructions(&message, &signed, None)[..]
     else {
         panic!("one Verify for each signer, then the advance");
     };
@@ -601,28 +597,5 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
     assert_eq!(
         result.program_result,
         TransactionProgramResult::Failure(3, ProgramError::MissingRequiredSignature)
-    );
-}
-
-/// The client's offline check runs the verifier's own code.
-#[test]
-fn the_offline_check_is_the_verifiers() {
-    let world = World::new();
-    let signer = AdvanceSigner::new(&FALCON512, &world.identity);
-    let message = advance_message(None, &[(signer, NONCE)], &[], &[], None);
-    let signature = sign(&message, &world.sk);
-    let check = |nonce: &[u8; 32], signature: &[u8]| {
-        let entry = AdvanceEntry::new(signer, *nonce, signature);
-        verify_advance(None, &[entry], &[], &[], None, None)
-    };
-
-    assert_eq!(check(&NONCE, &signature), Ok(message));
-    assert_eq!(
-        check(&NONCE, &vec![0; signature.len()]),
-        Err(VerifyError::SignatureInvalid)
-    );
-    assert_eq!(
-        check(&[0x02; 32], &signature),
-        Err(VerifyError::SignatureInvalid)
     );
 }

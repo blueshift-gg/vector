@@ -48,6 +48,9 @@ pub fn process_instruction(
         Some((InitializeNonce::DISCRIMINATOR, data)) => {
             InitializeNonce::try_from((data, accounts))?.process()
         }
+        Some((CloseNonce::DISCRIMINATOR, data)) => {
+            CloseNonce::try_from((data, accounts))?.process()
+        }
 
         _ => Err(ProgramError::InvalidInstructionData),
     }

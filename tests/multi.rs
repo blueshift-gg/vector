@@ -77,7 +77,6 @@ impl World {
             self.withdraw(&ED25519, &bob, 2_000_000_000),
         ];
         let message = advance_message(
-            Some(valid_until),
             &[
                 (AdvanceSigner::new(&ED25519, &alice), NONCE),
                 (AdvanceSigner::new(&ED25519, &bob), NONCE),
@@ -85,16 +84,17 @@ impl World {
             &[],
             &post,
             None,
+            Some(valid_until),
         );
         let alice_signature = self.alice.sign(&vector_core::signed(&message)).to_bytes();
         let bob_signature = self.bob.sign(&vector_core::signed(&message)).to_bytes();
         let mut transaction = create_advance_instructions(
-            Some(valid_until),
             &message,
             &[
                 (AdvanceSigner::new(&ED25519, &alice), &alice_signature[..]),
                 (AdvanceSigner::new(&ED25519, &bob), &bob_signature[..]),
             ],
+            Some(valid_until),
         );
         transaction.extend(post);
         (transaction, message)

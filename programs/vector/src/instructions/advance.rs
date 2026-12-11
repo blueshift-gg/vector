@@ -54,11 +54,7 @@ pub const NEVER_EXPIRES: u64 = u64::MAX;
 /// vector's own nonce cancels them all.
 ///
 /// An account is listed once: its one signature is over the whole
-/// transaction.
-///
-/// A next key replaces the identity, so an account that takes one signs
-/// over its own nonce: over a nonce account, the key would sign again for
-/// each.
+/// transaction. A next key replaces its identity.
 ///
 /// Accounts:
 ///
@@ -189,11 +185,6 @@ impl<'a> Advance<'a> {
             message = hashv(&[&message, &nonce, signed]);
 
             if let Some(next_key) = entry.next_key {
-                // Over a nonce account, the key it replaces could sign
-                // again over another.
-                if external.is_some() {
-                    return Err(VectorError::KeyRotates.into());
-                }
                 // As long as the identity: `parse` took that many.
                 identity.copy_from_slice(next_key);
             }

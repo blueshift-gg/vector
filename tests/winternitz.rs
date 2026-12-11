@@ -49,7 +49,6 @@ fn initialize_and_client_encoding() {
     );
     assert_eq!(
         advance_message(
-            None,
             &[(
                 AdvanceSigner {
                     next_key: &[7; 41],
@@ -59,6 +58,7 @@ fn initialize_and_client_encoding() {
             )],
             &[],
             &[passthrough],
+            None,
             None
         ),
         [
@@ -97,7 +97,7 @@ fn initialize_and_client_encoding() {
         &stored[32..64],
         &vector_core::vector_seed(&WINTERNITZ, &identity)
     );
-    assert_eq!(&stored[64..96], WINTERNITZ.verifier.as_ref());
+    assert_eq!(&stored[64..96], WINTERNITZ.as_ref());
     let (_, system_bump) = vector_core::find_system_pda(&vector);
     assert_eq!(stored[104..112], [bump, system_bump, 0, 0, 0, 0, 0, 0]);
     assert_eq!(&stored[KEY..], &identity);
@@ -122,7 +122,6 @@ fn signature_binds_withdrawal_and_rejects_replay() {
     );
     let next_key = [7; 41];
     let message = advance_message(
-        None,
         &[(
             AdvanceSigner {
                 next_key: &next_key,
@@ -133,6 +132,7 @@ fn signature_binds_withdrawal_and_rejects_replay() {
         &[],
         std::slice::from_ref(&passthrough),
         None,
+        None,
     );
     let signature = signer
         .sign(&crate::common::signed_hash(&message))
@@ -140,7 +140,6 @@ fn signature_binds_withdrawal_and_rejects_replay() {
         .to_bytes();
     let advance = |signature: &[u8]| {
         create_advance_instructions(
-            None,
             &message,
             &[(
                 AdvanceSigner {
@@ -149,6 +148,7 @@ fn signature_binds_withdrawal_and_rejects_replay() {
                 },
                 signature,
             )],
+            None,
         )
     };
     let expected = expected_advanced_data(message, &WINTERNITZ, &identity, &next_key);
@@ -252,7 +252,6 @@ fn advance_with(
     next_key: &[u8],
 ) -> (TransactionProgramResult, Account, [u8; 32]) {
     let message = advance_message(
-        None,
         &[(
             AdvanceSigner {
                 next_key,
@@ -263,6 +262,7 @@ fn advance_with(
         &[],
         &[],
         None,
+        None,
     );
     let signature = key
         .sign_at(
@@ -272,7 +272,6 @@ fn advance_with(
         )
         .unwrap();
     let advance = create_advance_instructions(
-        None,
         &message,
         &[(
             AdvanceSigner {
@@ -281,6 +280,7 @@ fn advance_with(
             },
             signature.as_bytes(),
         )],
+        None,
     );
     // The account is named by the first key, whichever key it holds now.
     let (vector, _) = find_vector_pda(&WINTERNITZ, identity);
@@ -335,7 +335,6 @@ fn wrong_length_next_key_or_signature_is_refused() {
     let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
     let account = build_vector_account(NONCE, &WINTERNITZ, &identity, rent(), &identity);
     let message = advance_message(
-        None,
         &[(
             AdvanceSigner {
                 next_key: &next_key,
@@ -346,6 +345,7 @@ fn wrong_length_next_key_or_signature_is_refused() {
         &[],
         &[],
         None,
+        None,
     );
     let signature = key
         .sign_at(
@@ -355,7 +355,6 @@ fn wrong_length_next_key_or_signature_is_refused() {
         )
         .unwrap();
     let advance = create_advance_instructions(
-        None,
         &message,
         &[(
             AdvanceSigner {
@@ -364,6 +363,7 @@ fn wrong_length_next_key_or_signature_is_refused() {
             },
             signature.as_bytes(),
         )],
+        None,
     );
     // A `Verify` is `[1, next_key, signature]`.
     let key_end = 1 + next_key.len();
@@ -398,10 +398,10 @@ fn a_verify_without_a_next_key_is_refused() {
     let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
     let account = build_vector_account(NONCE, &WINTERNITZ, &identity, rent(), &identity);
     let message = advance_message(
-        None,
         &[(AdvanceSigner::new(&WINTERNITZ, &identity), NONCE)],
         &[],
         &[],
+        None,
         None,
     );
     let signature = key
@@ -412,12 +412,12 @@ fn a_verify_without_a_next_key_is_refused() {
         )
         .unwrap();
     let advance = create_advance_instructions(
-        None,
         &message,
         &[(
             AdvanceSigner::new(&WINTERNITZ, &identity),
             signature.as_bytes(),
         )],
+        None,
     );
     assert_eq!(advance[0].data[0], 0);
     process_transaction(
@@ -440,7 +440,6 @@ fn an_account_of_a_key_of_another_length_never_signs() {
         let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
         let account = build_vector_account(NONCE, &WINTERNITZ, &identity, rent(), &identity);
         let advance = create_advance_instructions(
-            None,
             &[0; 32],
             &[(
                 AdvanceSigner {
@@ -449,6 +448,7 @@ fn an_account_of_a_key_of_another_length_never_signs() {
                 },
                 &[0; winternitz::SIGNATURE_LEN],
             )],
+            None,
         );
         process_transaction(
             &mollusk(),

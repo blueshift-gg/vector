@@ -5,18 +5,12 @@
 use crate::{create_initialize_instruction, Scheme};
 use solana_address::Address;
 use solana_instruction::Instruction;
-use vector_winternitz::{verify, IDENTITY_LEN};
-
-/// The Winternitz verifier program.
-pub use vector_winternitz::ID as WINTERNITZ_VERIFIER;
+use vector_winternitz::IDENTITY_LEN;
 
 /// Winternitz. The identity is the first key, for good. The account stores
 /// the key that signs next, and every advance carries the one after it as
 /// its next key.
-pub const WINTERNITZ: Scheme = Scheme {
-    verifier: WINTERNITZ_VERIFIER,
-    verify,
-};
+pub const WINTERNITZ: Scheme = vector_winternitz::ID;
 
 /// Initialize a stable account with its first signing key.
 pub fn create_initialize_winternitz(

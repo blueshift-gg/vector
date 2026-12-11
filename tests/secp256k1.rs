@@ -4,9 +4,9 @@ use mollusk_svm::{program::keyed_account_for_system_program, result::Check};
 use solana_account::Account;
 use solana_address::Address;
 use vector_core::{
-    advance_message, create_close_subinstruction, create_initialize_secp256k1_ecdsa,
+    advance_message, create_close_subinstruction, create_initialize_secp256k1,
     create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda,
-    secp256k1_compressed_pubkey, sign_advance_instructions_secp256k1_ecdsa, AdvanceSigner,
+    secp256k1_compressed_pubkey, sign_advance_instructions_secp256k1, AdvanceSigner,
     PassthroughSigner, PROGRAM_ID, SECP256K1,
 };
 
@@ -29,7 +29,7 @@ fn initialize() {
     let (vector, _bump) = find_vector_pda(&SECP256K1, &identity);
     let vector_account = Account::default();
 
-    let init_ix = create_initialize_secp256k1_ecdsa(&payer, &identity);
+    let init_ix = create_initialize_secp256k1(&payer, &identity);
 
     let accounts = vec![
         (payer, payer_account),
@@ -65,13 +65,13 @@ fn advance_empty() {
         &identity,
     );
 
-    let advance_ixs = sign_advance_instructions_secp256k1_ecdsa(&key, &NONCE, &[], &[], None, None);
+    let advance_ixs = sign_advance_instructions_secp256k1(&key, &NONCE, &[], &[], None, None);
 
     let next_nonce = advance_message(
-        None,
         &[(AdvanceSigner::new(&SECP256K1, &identity), NONCE)],
         &[],
         &[],
+        None,
         None,
     );
     let expected_vector_data = expected_advanced_data(next_nonce, &SECP256K1, &identity, &identity);
@@ -95,7 +95,7 @@ fn advance_round_trips_spl_mint_authority() {
     let key = signing_key();
     let identity = secp256k1_compressed_pubkey(&key);
     run_round_trip_spl(&SECP256K1, &identity, |nonce, pre, post| {
-        sign_advance_instructions_secp256k1_ecdsa(&key, nonce, pre, post, None, None)
+        sign_advance_instructions_secp256k1(&key, nonce, pre, post, None, None)
     });
 }
 
@@ -121,7 +121,7 @@ fn close_via_advance() {
         &[PassthroughSigner::vector(&SECP256K1, &identity)],
         &[close_sub],
     );
-    let advance_ixs = sign_advance_instructions_secp256k1_ecdsa(
+    let advance_ixs = sign_advance_instructions_secp256k1(
         &key,
         &NONCE,
         &[],
@@ -179,7 +179,7 @@ fn withdraw_via_advance() {
         &[PassthroughSigner::vector(&SECP256K1, &identity)],
         &[withdraw_sub],
     );
-    let advance_ixs = sign_advance_instructions_secp256k1_ecdsa(
+    let advance_ixs = sign_advance_instructions_secp256k1(
         &key,
         &NONCE,
         &[],

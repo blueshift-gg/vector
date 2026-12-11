@@ -19,6 +19,7 @@ import {
   INITIALIZE_DISCRIMINATOR,
   ADVANCE_DISCRIMINATOR,
   CLOSE_DISCRIMINATOR,
+  CLOSE_NONCE_DISCRIMINATOR,
   PASSTHROUGH_DISCRIMINATOR,
   WITHDRAW_DISCRIMINATOR,
   INITIALIZE_NONCE_DISCRIMINATOR,
@@ -49,7 +50,7 @@ export function createInitializeInstruction(
       { pubkey: vectorPda, isSigner: false, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
     ],
-    data: concatBytes(Uint8Array.of(INITIALIZE_DISCRIMINATOR), scheme.verifier.toBytes(), identity),
+    data: concatBytes(Uint8Array.of(INITIALIZE_DISCRIMINATOR), scheme.toBytes(), identity),
   });
 }
 
@@ -68,17 +69,9 @@ export function createInitializeFromInstructions(
   identity: Uint8Array,
   source: PublicKey
 ): TransactionInstruction[] {
-  const [vectorPda] = findVectorPda(scheme, identity);
-  const initialize = new TransactionInstruction({
-    programId: PROGRAM_ID,
-    keys: [
-      { pubkey: payer, isSigner: true, isWritable: true },
-      { pubkey: vectorPda, isSigner: false, isWritable: true },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-      { pubkey: source, isSigner: false, isWritable: false },
-    ],
-    data: concatBytes(Uint8Array.of(INITIALIZE_DISCRIMINATOR), scheme.verifier.toBytes()),
-  });
+  const initialize = createInitializeInstruction(payer, scheme, new Uint8Array());
+  initialize.keys[1].pubkey = findVectorPda(scheme, identity)[0];
+  initialize.keys.push({ pubkey: source, isSigner: false, isWritable: false });
   const calls = Math.ceil((VECTOR_HEADER_LEN + identity.length) / MAX_PERMITTED_DATA_INCREASE);
   return Array.from({ length: calls }, () => initialize);
 }
@@ -137,7 +130,7 @@ export function createAdvanceInstructions(
   return [
     ...signed.map(({ scheme, nextKey = new Uint8Array(), signature }, i) => {
       return new TransactionInstruction({
-        programId: scheme.verifier,
+        programId: scheme,
         keys: [accounts[i][0], new PublicKey(message)].map((pubkey) => ({
           pubkey,
           isSigner: false,
@@ -285,15 +278,13 @@ export function createInitializeNonceInstruction(
 // ── Close / Withdraw subinstructions ──────────────────────────────────
 
 /**
- * Build a `close` to run inside a `passthrough`: of the vector account, or
- * with `nonceAccount` of that nonce account. On its own it fails: only a
- * passthrough makes the vector account a signer.
+ * Build a `close` of the vector account to run inside a `passthrough`. On
+ * its own it fails: only a passthrough makes the vector account a signer.
  */
 export function createCloseSubinstruction(
   scheme: Scheme,
   identity: Uint8Array,
-  closeTo: PublicKey,
-  nonceAccount?: PublicKey
+  closeTo: PublicKey
 ): TransactionInstruction {
   const [vectorPda] = findVectorPda(scheme, identity);
   return new TransactionInstruction({
@@ -301,9 +292,31 @@ export function createCloseSubinstruction(
     keys: [
       { pubkey: vectorPda, isSigner: false, isWritable: true },
       { pubkey: closeTo, isSigner: false, isWritable: true },
-      ...(nonceAccount ? [{ pubkey: nonceAccount, isSigner: false, isWritable: true }] : []),
     ],
     data: Uint8Array.of(CLOSE_DISCRIMINATOR),
+  });
+}
+
+/**
+ * Build a `closeNonce` to run inside a `passthrough`, like {@link
+ * createCloseSubinstruction}: the lamports of one of the vector's nonce
+ * accounts go to `closeTo`, and it is removed.
+ */
+export function createCloseNonceSubinstruction(
+  scheme: Scheme,
+  identity: Uint8Array,
+  nonceAccount: PublicKey,
+  closeTo: PublicKey
+): TransactionInstruction {
+  const [vectorPda] = findVectorPda(scheme, identity);
+  return new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: vectorPda, isSigner: false, isWritable: false },
+      { pubkey: nonceAccount, isSigner: false, isWritable: true },
+      { pubkey: closeTo, isSigner: false, isWritable: true },
+    ],
+    data: Uint8Array.of(CLOSE_NONCE_DISCRIMINATOR),
   });
 }
 

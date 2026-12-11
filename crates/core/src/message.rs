@@ -10,30 +10,6 @@ use solana_instructions_sysvar::construct_instructions_data;
 
 use crate::instructions::{advance_instruction, verify_data, AdvanceSigner};
 
-/// Set each account's flags to what the runtime writes in the instructions
-/// sysvar: signer or writable if any instruction says so, and the fee payer
-/// always both.
-fn promote_to_message_flags(instructions: &mut [Instruction], fee_payer: Option<&Address>) {
-    let mut flags: HashMap<Address, (bool, bool)> = HashMap::new();
-    if let Some(payer) = fee_payer {
-        flags.insert(*payer, (true, true));
-    }
-    for ix in instructions.iter() {
-        for meta in &ix.accounts {
-            let entry = flags.entry(meta.pubkey).or_insert((false, false));
-            entry.0 |= meta.is_signer;
-            entry.1 |= meta.is_writable;
-        }
-    }
-    for ix in instructions.iter_mut() {
-        for meta in &mut ix.accounts {
-            let (is_signer, is_writable) = flags[&meta.pubkey];
-            meta.is_signer = is_signer;
-            meta.is_writable = is_writable;
-        }
-    }
-}
-
 /// The message every signer of one advance signs, and the next nonce of
 /// each: the SHA-256 of every instruction of the transaction as the
 /// instructions sysvar holds them, without the `Verify`s, which carry the
@@ -63,20 +39,31 @@ fn promote_to_message_flags(instructions: &mut [Instruction], fee_payer: Option<
 /// the runtime then marks it a writable signer there, and the message
 /// covers that flag.
 pub fn advance_message(
-    valid_until: Option<u64>,
     signers: &[(AdvanceSigner, [u8; 32])],
     pre_instructions: &[Instruction],
     post_instructions: &[Instruction],
     fee_payer: Option<&Address>,
+    valid_until: Option<u64>,
 ) -> [u8; 32] {
     let listed: Vec<AdvanceSigner> = signers.iter().map(|(signer, _)| *signer).collect();
     // A `Verify` lists its accounts read-only, so leaving them out changes
     // no flag.
     let mut all: Vec<Instruction> = pre_instructions.to_vec();
-    all.push(advance_instruction(valid_until, &listed));
+    all.push(advance_instruction(&listed, valid_until));
     all.extend_from_slice(post_instructions);
-    promote_to_message_flags(&mut all, fee_payer);
 
+    // The runtime writes each account's flags as the whole transaction has
+    // them: signer or writable if any instruction says so, and the fee
+    // payer always both.
+    let mut flags: HashMap<Address, (bool, bool)> = HashMap::new();
+    if let Some(payer) = fee_payer {
+        flags.insert(*payer, (true, true));
+    }
+    for meta in all.iter().flat_map(|ix| &ix.accounts) {
+        let (is_signer, is_writable) = flags.entry(meta.pubkey).or_default();
+        *is_signer |= meta.is_signer;
+        *is_writable |= meta.is_writable;
+    }
     let borrowed: Vec<BorrowedInstruction> = all
         .iter()
         .map(|ix| BorrowedInstruction {
@@ -84,10 +71,13 @@ pub fn advance_message(
             accounts: ix
                 .accounts
                 .iter()
-                .map(|meta| BorrowedAccountMeta {
-                    pubkey: &meta.pubkey,
-                    is_signer: meta.is_signer,
-                    is_writable: meta.is_writable,
+                .map(|meta| {
+                    let (is_signer, is_writable) = flags[&meta.pubkey];
+                    BorrowedAccountMeta {
+                        pubkey: &meta.pubkey,
+                        is_signer,
+                        is_writable,
+                    }
                 })
                 .collect(),
             data: &ix.data,

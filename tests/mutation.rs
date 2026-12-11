@@ -100,7 +100,6 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
         },
     ];
     let message = advance_message(
-        None,
         &[
             (signers[0], signed_nonce(&FIRST, &NONCE)),
             (signers[1], NONCE),
@@ -108,18 +107,19 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
         &[],
         std::slice::from_ref(&passthrough),
         None,
+        None,
     );
     let alice_signature = ed25519.sign(&signed(&message)).to_bytes();
     let bob_signature = xmss
         .sign_at(0, &crate::common::signed_hash(&message), fill(&mut state))
         .unwrap();
     let mut transaction = create_advance_instructions(
-        None,
         &message,
         &[
             (signers[0], &alice_signature[..]),
             (signers[1], bob_signature.as_bytes()),
         ],
+        None,
     );
     transaction.push(passthrough);
 

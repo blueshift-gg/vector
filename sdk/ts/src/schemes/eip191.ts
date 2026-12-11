@@ -7,41 +7,13 @@ import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { keccak_256 } from "@noble/hashes/sha3";
 
-import { IdentityMismatchError, MalformedSignatureError, Scheme, checkEntry } from "../scheme.js";
-import { bytesEqual, concatBytes } from "../bytes.js";
+import { Scheme } from "../scheme.js";
+import { concatBytes } from "../bytes.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { advanceMessage, signed } from "../message.js";
 
-/** The EIP-191 verifier program. */
-export const EIP191_VERIFIER = new PublicKey("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3");
-
 /** secp256k1 ECDSA in an EIP-191 envelope. The identity is the 20-byte ETH address. */
-export const EIP191: Scheme = {
-  verifier: EIP191_VERIFIER,
-  /**
-   * Recover the signer of the envelope and compare it to the address. `v` is
-   * the recovery id, 0 to 3, or as wallets return it, 27 more.
-   */
-  verify(ethAddress, entry) {
-    checkEntry({ key: 20, signature: 65 }, ethAddress, entry);
-    const v = entry.signature[64] >= 27 ? entry.signature[64] - 27 : entry.signature[64];
-    if (v > 3) {
-      throw new MalformedSignatureError(
-        `eip191: recovery byte ${entry.signature[64]} is not a valid v (expected 0..=3, or 27..=30)`
-      );
-    }
-    const recovered = secp256k1.Signature.fromBytes(entry.signature.subarray(0, 64), "compact")
-      .addRecoveryBit(v)
-      .recoverPublicKey(eip191EnvelopeHash(entry.message))
-      .toBytes(false);
-    if (!bytesEqual(keccak_256(recovered.subarray(1)).subarray(12), ethAddress)) {
-      throw new IdentityMismatchError(
-        "eip191: recovered Ethereum address does not match the identity"
-      );
-    }
-    return true;
-  },
-};
+export const EIP191: Scheme = new PublicKey("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3");
 
 /** The 20-byte Ethereum address (the identity) of a private key. */
 export function eip191EthAddress(privateKey: Uint8Array): Uint8Array {

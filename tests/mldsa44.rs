@@ -23,8 +23,8 @@ use vector_core::{
     advance_message, create_advance_instructions, create_initialize_mldsa44,
     create_initialize_nonce_instruction, create_passthrough_instruction,
     create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, mldsa44_identity,
-    verify_advance, AdvanceEntry, AdvanceSigner, PassthroughSigner, VectorAccount, VerifyError,
-    ED25519, MLDSA44, MLDSA44_IDENTITY_LEN, MLDSA44_PUBLIC_KEY_LEN, MLDSA44_VERIFIER,
+    AdvanceSigner, PassthroughSigner, VectorAccount, ED25519, MLDSA44, MLDSA44_IDENTITY_LEN,
+    MLDSA44_PUBLIC_KEY_LEN,
 };
 
 use crate::common::{
@@ -43,16 +43,6 @@ fn keypair() -> (PublicKey, ml_dsa_44::PrivateKey) {
 
 fn sign(message: &[u8; 32], sk: &ml_dsa_44::PrivateKey) -> Signature {
     sk.try_sign(&vector_core::signed(message), &[]).unwrap()
-}
-
-/// The offline check, of the identity as the account stores it.
-fn verify_offline(
-    identity: &[u8],
-    nonce: &[u8; 32],
-    signature: &[u8],
-) -> Result<[u8; 32], VerifyError> {
-    let entry = AdvanceEntry::new(AdvanceSigner::new(&MLDSA44, identity), *nonce, signature);
-    verify_advance(None, &[entry], &[], &[], None, None)
 }
 
 /// What registration has to fit: the most compute one transaction gets.
@@ -135,17 +125,17 @@ impl Registration {
         let account = self.account(&self.vector).clone();
         let nonce: [u8; 32] = account.data[..32].try_into().unwrap();
         let message = advance_message(
-            None,
             &[(AdvanceSigner::new(&MLDSA44, &self.identity), nonce)],
             &[],
             &[],
             None,
+            None,
         );
         let signature = sign(&message, &self.sk);
         let advance = create_advance_instructions(
-            None,
             &message,
             &[(AdvanceSigner::new(&MLDSA44, &self.identity), &signature)],
+            None,
         );
         process_transaction(
             &self.mollusk,
@@ -181,7 +171,7 @@ fn register_in_one_transaction_then_advance() {
     let registered = registration.account(&registration.vector);
     assert_eq!(registered.owner, vector_core::PROGRAM_ID);
     assert_eq!(registered.lamports, registration.rent());
-    assert_eq!(registered.data[64..96], *MLDSA44_VERIFIER.as_ref());
+    assert_eq!(registered.data[64..96], *MLDSA44.as_ref());
     assert_eq!(
         registered.data[VectorAccount::HEADER_LEN..],
         registration.identity
@@ -206,7 +196,7 @@ fn an_account_is_unfinished_until_the_last_initialize() {
     let mut registration = Registration::new();
     let (vector, scratch) = (registration.vector, registration.scratch);
     let mut consumed = registration.step(2);
-    assert_eq!(registration.account(&scratch).owner, MLDSA44_VERIFIER);
+    assert_eq!(registration.account(&scratch).owner, MLDSA44);
     assert_eq!(registration.account(&scratch).data, registration.identity);
 
     let initialize = registration.instructions[0].clone();
@@ -214,7 +204,7 @@ fn an_account_is_unfinished_until_the_last_initialize() {
         consumed.extend(registration.step(1));
         let account = registration.account(&vector).clone();
         assert_eq!(account.lamports, registration.rent());
-        let complete = account.data[64..96] == *MLDSA44_VERIFIER.as_ref();
+        let complete = account.data[64..96] == *MLDSA44.as_ref();
         assert_eq!(complete, landed == 3);
         if complete {
             break;
@@ -277,7 +267,7 @@ fn an_account_is_unfinished_until_the_last_initialize() {
 
 /// A scratch account as System `CreateAccount` leaves it for `Prepare`.
 fn unprepared() -> Account {
-    Account::new(1_000_000_000, MLDSA44_IDENTITY_LEN, &MLDSA44_VERIFIER)
+    Account::new(1_000_000_000, MLDSA44_IDENTITY_LEN, &MLDSA44)
 }
 
 /// `Prepare` on `scratch`, which signs or not. One that fails changes
@@ -324,7 +314,7 @@ fn prepare_refuses_an_account_of_another_program() {
 #[test]
 fn prepare_refuses_an_account_of_another_length() {
     for len in [0, MLDSA44_IDENTITY_LEN - 4, MLDSA44_IDENTITY_LEN + 4] {
-        let account = Account::new(1_000_000_000, len, &MLDSA44_VERIFIER);
+        let account = Account::new(1_000_000_000, len, &MLDSA44);
         assert_eq!(
             prepare(account, true),
             ProgramResult::Failure(ProgramError::InvalidAccountData)
@@ -450,10 +440,10 @@ impl World {
             &identity,
         );
         let message = advance_message(
-            None,
             &[(AdvanceSigner::new(&MLDSA44, &identity), NONCE)],
             &[],
             &[],
+            None,
             None,
         );
         Self {
@@ -472,9 +462,9 @@ impl World {
 
     fn advance(&self, signature: &[u8]) -> TransactionResult {
         let advance = create_advance_instructions(
-            None,
             &self.message,
             &[(AdvanceSigner::new(&MLDSA44, &self.identity), signature)],
+            None,
         );
         process_transaction(
             &self.mollusk,
@@ -516,14 +506,10 @@ impl World {
 fn advance_empty() {
     let world = World::new();
     let signature = sign(&world.message, &world.sk);
-    assert_eq!(
-        verify_offline(&world.identity, &NONCE, &signature),
-        Ok(world.message)
-    );
     let [verify, advance]: [_; 2] = create_advance_instructions(
-        None,
         &world.message,
         &[(AdvanceSigner::new(&MLDSA44, &world.identity), &signature)],
+        None,
     )
     .try_into()
     .unwrap();
@@ -561,10 +547,6 @@ fn advance_empty() {
     let mut tampered = signature;
     tampered[100] ^= 1;
     for invalid in [tampered, wrong_context] {
-        assert_eq!(
-            verify_offline(&world.identity, &NONCE, &invalid),
-            Err(VerifyError::SignatureInvalid)
-        );
         world.assert_rejected(&invalid);
     }
 }
@@ -594,10 +576,10 @@ fn client_encoding_matches_typescript() {
         )],
     );
     let message = advance_message(
-        None,
         &[(AdvanceSigner::new(&MLDSA44, &identity), NONCE)],
         &[],
         &[post],
+        None,
         None,
     );
     assert_eq!(
@@ -615,19 +597,19 @@ fn advance_round_trips_spl_mint_authority() {
     let identity = mldsa44_identity(&pk);
     run_round_trip_spl(&MLDSA44, &identity, |nonce, pre, post| {
         let message = advance_message(
-            None,
             &[(AdvanceSigner::new(&MLDSA44, &identity), *nonce)],
             pre,
             post,
             None,
+            None,
         );
         create_advance_instructions(
-            None,
             &message,
             &[(
                 AdvanceSigner::new(&MLDSA44, &identity),
                 &sign(&message, &sk),
             )],
+            None,
         )
     });
 }
@@ -773,21 +755,21 @@ fn with_ed25519(world: &World) -> (Accounts, Vec<Instruction>, [u8; 32]) {
         ],
     );
     let message = advance_message(
-        None,
         &signers.map(|signer| (signer, NONCE)),
         &[],
         core::slice::from_ref(&passthrough),
+        None,
         None,
     );
     let mldsa44_signature = sign(&message, &world.sk);
     let ed25519_signature = key.sign(&vector_core::signed(&message)).to_bytes();
     let mut transaction = create_advance_instructions(
-        None,
         &message,
         &[
             (signers[0], &mldsa44_signature),
             (signers[1], &ed25519_signature),
         ],
+        None,
     );
     transaction.push(passthrough);
     (accounts, transaction, message)

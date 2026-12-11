@@ -21,10 +21,10 @@ use solana_system_interface::instruction::transfer;
 use vector_core::{
     advance_message, create_advance_instructions, create_close_subinstruction,
     create_initialize_instruction, create_initialize_nonce_instruction,
-    create_passthrough_instruction, ed25519_pubkey, find_vector_pda, secp256k1_eip191_eth_address,
-    sign_advance_instructions_ed25519, sign_advance_instructions_secp256k1_eip191, signed,
-    AdvanceSigner, NonceAccount, PassthroughSigner, Scheme, VectorAccount, VectorError, ED25519,
-    ED25519_VERIFIER, EIP191, PROGRAM_ID, SECP256K1_VERIFIER,
+    create_passthrough_instruction, ed25519_pubkey, eip191_eth_address, find_vector_pda,
+    sign_advance_instructions_ed25519, sign_advance_instructions_eip191, signed, AdvanceSigner,
+    NonceAccount, PassthroughSigner, VectorAccount, VectorError, ED25519, EIP191, PROGRAM_ID,
+    SECP256K1,
 };
 
 use crate::common::{at, build_vector_account, mollusk, process_transaction, NONCE, RENT};
@@ -99,10 +99,10 @@ impl World {
         sign_over: impl Fn(&[u8; 32]) -> [u8; 64],
     ) -> Vec<Instruction> {
         let signer = AdvanceSigner::new(&ED25519, &self.identity);
-        let message = advance_message(Some(valid_until), &[(signer, NONCE)], pre, post, None);
+        let message = advance_message(&[(signer, NONCE)], pre, post, None, Some(valid_until));
         let signature = sign_over(&message);
         let advance =
-            create_advance_instructions(Some(valid_until), &message, &[(signer, &signature[..])]);
+            create_advance_instructions(&message, &[(signer, &signature[..])], Some(valid_until));
         [pre.to_vec(), advance, post.to_vec()].concat()
     }
 
@@ -265,7 +265,7 @@ fn a_signature_is_good_through_its_valid_until_slot() {
 #[test]
 fn eip191_takes_a_wallets_v() {
     let key = Secp256k1SigningKey::from_bytes(&[3u8; 32].into()).unwrap();
-    let address = secp256k1_eip191_eth_address(&key);
+    let address = eip191_eth_address(&key);
     let (vector, _) = find_vector_pda(&EIP191, &address);
     let account = build_vector_account(NONCE, &EIP191, &address, 10_000_000_000, &address);
     let receiver = Address::new_unique();
@@ -273,7 +273,7 @@ fn eip191_takes_a_wallets_v() {
         &[PassthroughSigner::vector(&EIP191, &address)],
         &[create_close_subinstruction(&EIP191, &address, &receiver)],
     );
-    let advance = sign_advance_instructions_secp256k1_eip191(
+    let advance = sign_advance_instructions_eip191(
         &key,
         &NONCE,
         &[],
@@ -361,10 +361,10 @@ fn ed25519_verify_refuses_small_order_non_canonical_and_off_curve_keys() {
             build_vector_account(NONCE, &ED25519, &key, 10_000_000_000, &key),
         )];
         let message = advance_message(
-            None,
             &[(AdvanceSigner::new(&ED25519, &key), NONCE)],
             &[],
             &[],
+            None,
             None,
         );
         // No one holds a secret for these keys, and no one needs one: with
@@ -382,9 +382,9 @@ fn ed25519_verify_refuses_small_order_non_canonical_and_off_curve_keys() {
         forged += signature.is_some() as usize;
         let signature = signature.unwrap_or(vec![0; 64]);
         let transaction = create_advance_instructions(
-            None,
             &message,
             &[(AdvanceSigner::new(&ED25519, &key), &signature)],
+            None,
         );
         let result = process_transaction(
             &mollusk,
@@ -410,10 +410,7 @@ fn ed25519_verify_refuses_small_order_non_canonical_and_off_curve_keys() {
 fn initialize_refuses_the_zero_verifier() {
     let (system, system_account) = keyed_account_for_system_program();
     let payer = Address::new_unique();
-    let nobody = Scheme {
-        verifier: Address::default(),
-        ..ED25519
-    };
+    let nobody = Address::default();
     let key = ed25519_pubkey(&SigningKey::from_bytes(&[5; 32]));
     for (scheme, expected) in [
         (
@@ -453,7 +450,7 @@ fn advance_refuses_a_zeroed_account_of_the_program() {
     // address, the System program, as the zeroed header says.
     let before = transfer(&world.receiver, &world.receiver, 0);
     let signer = AdvanceSigner::new(&ED25519, &world.identity);
-    let mut advance = create_advance_instructions(None, &[0; 32], &[(signer, &[])]).remove(1);
+    let mut advance = create_advance_instructions(&[0; 32], &[(signer, &[])], None).remove(1);
     advance.accounts[0].pubkey = zeroed;
     assert_eq!(
         world.run(&[before, advance], &accounts),
@@ -512,10 +509,7 @@ fn advance_refuses_an_instruction_between_its_verify_and_it() {
 fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
     let world = World::new();
     // An account that stores an Ed25519 key, and names another verifier.
-    let other = Scheme {
-        verifier: SECP256K1_VERIFIER,
-        ..ED25519
-    };
+    let other = SECP256K1;
     let (vector, _) = find_vector_pda(&other, &world.identity);
     let accounts = [(
         vector,
@@ -528,19 +522,19 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
         ),
     )];
     let message = advance_message(
-        None,
         &[(AdvanceSigner::new(&other, &world.identity), NONCE)],
         &[],
         &[],
         None,
+        None,
     );
     let mut transaction = create_advance_instructions(
-        None,
         &message,
         &[(
             AdvanceSigner::new(&other, &world.identity),
             &world.signs(&message),
         )],
+        None,
     );
 
     // By its own verifier, which cannot read the key.
@@ -549,7 +543,7 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
         TransactionProgramResult::Failure(0, _)
     ));
     // By the Ed25519 verifier, which says yes: the key did sign.
-    transaction[0].program_id = ED25519_VERIFIER;
+    transaction[0].program_id = ED25519;
     assert_eq!(
         world.run(&transaction, &accounts),
         TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature)
@@ -562,10 +556,7 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
 fn advance_refuses_a_verify_about_another_account() {
     let world = World::new();
     // Another account that stores the same key.
-    let other = Scheme {
-        verifier: SECP256K1_VERIFIER,
-        ..ED25519
-    };
+    let other = SECP256K1;
     let (twin, _) = find_vector_pda(&other, &world.identity);
     let mut accounts = world.accounts.clone();
     accounts.push((
@@ -580,9 +571,9 @@ fn advance_refuses_a_verify_about_another_account() {
     ));
 
     let signer = AdvanceSigner::new(&ED25519, &world.identity);
-    let message = advance_message(None, &[(signer, NONCE)], &[], &[], None);
+    let message = advance_message(&[(signer, NONCE)], &[], &[], None, None);
     let signature = world.signs(&message);
-    let mut transaction = create_advance_instructions(None, &message, &[(signer, &signature[..])]);
+    let mut transaction = create_advance_instructions(&message, &[(signer, &signature[..])], None);
     transaction[0].accounts[0].pubkey = twin;
     assert_eq!(
         world.run(&transaction, &accounts),

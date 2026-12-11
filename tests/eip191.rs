@@ -4,10 +4,10 @@ use mollusk_svm::{program::keyed_account_for_system_program, result::Check};
 use solana_account::Account;
 use solana_address::Address;
 use vector_core::{
-    advance_message, create_close_subinstruction, create_initialize_secp256k1_eip191,
-    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda,
-    secp256k1_eip191_eth_address, sign_advance_instructions_secp256k1_eip191, AdvanceSigner,
-    PassthroughSigner, EIP191, PROGRAM_ID,
+    advance_message, create_close_subinstruction, create_initialize_eip191,
+    create_passthrough_instruction, create_withdraw_subinstruction, eip191_eth_address,
+    find_vector_pda, sign_advance_instructions_eip191, AdvanceSigner, PassthroughSigner, EIP191,
+    PROGRAM_ID,
 };
 
 use crate::common::{
@@ -19,7 +19,7 @@ use crate::common::{
 fn initialize() {
     let mollusk = mollusk();
     let key = signing_key();
-    let identity = secp256k1_eip191_eth_address(&key);
+    let identity = eip191_eth_address(&key);
 
     let (system_program, system_program_account) = keyed_account_for_system_program();
     let (payer, payer_account) = (
@@ -29,7 +29,7 @@ fn initialize() {
     let (vector, _bump) = find_vector_pda(&EIP191, &identity);
     let vector_account = Account::default();
 
-    let init_ix = create_initialize_secp256k1_eip191(&payer, &identity);
+    let init_ix = create_initialize_eip191(&payer, &identity);
 
     let accounts = vec![
         (payer, payer_account),
@@ -54,7 +54,7 @@ fn initialize() {
 fn advance_empty() {
     let mollusk = mollusk();
     let key = signing_key();
-    let identity = secp256k1_eip191_eth_address(&key);
+    let identity = eip191_eth_address(&key);
 
     let (vector, _) = find_vector_pda(&EIP191, &identity);
     let vector_account = build_vector_account(
@@ -65,14 +65,13 @@ fn advance_empty() {
         &identity,
     );
 
-    let advance_ixs =
-        sign_advance_instructions_secp256k1_eip191(&key, &NONCE, &[], &[], None, None);
+    let advance_ixs = sign_advance_instructions_eip191(&key, &NONCE, &[], &[], None, None);
 
     let next_nonce = advance_message(
-        None,
         &[(AdvanceSigner::new(&EIP191, &identity), NONCE)],
         &[],
         &[],
+        None,
         None,
     );
     let expected_vector_data = expected_advanced_data(next_nonce, &EIP191, &identity, &identity);
@@ -94,9 +93,9 @@ fn advance_empty() {
 #[test]
 fn advance_round_trips_spl_mint_authority() {
     let key = signing_key();
-    let identity = secp256k1_eip191_eth_address(&key);
+    let identity = eip191_eth_address(&key);
     run_round_trip_spl(&EIP191, &identity, |nonce, pre, post| {
-        sign_advance_instructions_secp256k1_eip191(&key, nonce, pre, post, None, None)
+        sign_advance_instructions_eip191(&key, nonce, pre, post, None, None)
     });
 }
 
@@ -104,7 +103,7 @@ fn advance_round_trips_spl_mint_authority() {
 fn close_via_advance() {
     let mollusk = mollusk();
     let key = signing_key();
-    let identity = secp256k1_eip191_eth_address(&key);
+    let identity = eip191_eth_address(&key);
 
     let vector_lamports = mollusk.sysvars.rent.minimum_balance(account_len(&identity));
     let (vector, _) = find_vector_pda(&EIP191, &identity);
@@ -122,7 +121,7 @@ fn close_via_advance() {
         &[PassthroughSigner::vector(&EIP191, &identity)],
         &[close_sub],
     );
-    let advance_ixs = sign_advance_instructions_secp256k1_eip191(
+    let advance_ixs = sign_advance_instructions_eip191(
         &key,
         &NONCE,
         &[],
@@ -154,7 +153,7 @@ fn close_via_advance() {
 fn withdraw_via_advance() {
     let mollusk = mollusk();
     let key = signing_key();
-    let identity = secp256k1_eip191_eth_address(&key);
+    let identity = eip191_eth_address(&key);
 
     let rent_min = mollusk.sysvars.rent.minimum_balance(account_len(&identity));
     let starting_vector_lamports = rent_min + 5_000_000;
@@ -180,7 +179,7 @@ fn withdraw_via_advance() {
         &[PassthroughSigner::vector(&EIP191, &identity)],
         &[withdraw_sub],
     );
-    let advance_ixs = sign_advance_instructions_secp256k1_eip191(
+    let advance_ixs = sign_advance_instructions_eip191(
         &key,
         &NONCE,
         &[],

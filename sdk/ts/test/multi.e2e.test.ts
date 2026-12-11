@@ -1,9 +1,8 @@
 /**
  * Several signers in one `advance`, of different schemes: Ed25519 over a
  * nonce account of its vector, plain secp256k1 and EIP-191, then one
- * `passthrough` that withdraws from two of them. Checks the client verifier
- * against what the program accepts. Fits a legacy transaction. See
- * `helpers.ts`.
+ * `passthrough` that withdraws from two of them, and the nonce account
+ * closed. Fits a legacy transaction. See `helpers.ts`.
  */
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
 import {
@@ -20,7 +19,6 @@ import {
   EIP191,
   NONCE_ACCOUNT_LEN,
   PROGRAM_ID,
-  AdvanceSigner,
   advanceMessage,
   signedNonce,
   createInitializeEd25519,
@@ -34,6 +32,8 @@ import {
   createAdvanceInstructions,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
+  createCloseNonceSubinstruction,
+  signAdvanceInstructionsEd25519,
   ed25519Identity,
   secp256k1CompressedPubkey,
   eip191EthAddress,
@@ -43,7 +43,6 @@ import {
   fetchVectorAccount,
   fetchNonceAccount,
   findVectorPda,
-  verifyAdvanceTransaction,
 } from "../src/index.js";
 import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
 
@@ -152,25 +151,7 @@ describe("vector-multi", () => {
       { ...signers[2], signature: signMessageEip191(CAROL_KEY, message) },
     ]);
 
-    // The client verifier agrees with the program before anything is sent.
-    const vectors = [
-      { scheme: ED25519, identity: ALICE, nonce: alice.nonce },
-      { scheme: SECP256K1, identity: BOB, nonce: bob.nonce },
-      { scheme: EIP191, identity: CAROL, nonce: carol.nonce },
-    ];
-    const nonceAccounts = [
-      { address: nonceAccount.publicKey, nonce: nonce.nonce, vector: alicePda },
-    ];
     const transaction: TransactionInstruction[] = [...advance, passthrough];
-    const verified = verifyAdvanceTransaction({
-      transaction,
-      vectors,
-      nonceAccounts,
-      feePayer: feePayer.publicKey,
-    });
-    expect(verified.ok).toBe(true);
-    expect(verified.message).toEqual(message);
-
     const balance = async (address: PublicKey) =>
       Number((await connection.getAccountInfo(address))!.lamports);
     const [aliceBefore, bobBefore] = [await balance(alicePda), await balance(bobPda)];
@@ -188,17 +169,17 @@ describe("vector-multi", () => {
     await expect(
       sendTx(connection, [...transaction], [feePayer])
     ).rejects.toThrow();
-    const stale = verifyAdvanceTransaction({
-      transaction,
-      vectors: [
-        { ...vectors[0], nonce: alice.nonce },
-        { ...vectors[1], nonce: message },
-        { ...vectors[2], nonce: message },
-      ],
-      nonceAccounts: [{ ...nonceAccounts[0], nonce: message }],
-      feePayer: feePayer.publicKey,
-    });
-    expect(stale.signers.map((s) => s.ok)).toEqual([false, false, false]);
+  });
+
+  test("the vector closes its nonce account", async () => {
+    const { nonce } = await fetchVectorAccount(connection, ED25519, ALICE);
+    const close = createPassthroughInstruction([{ scheme: ED25519, identity: ALICE }], [
+      createCloseNonceSubinstruction(ED25519, ALICE, nonceAccount.publicKey, feePayer.publicKey),
+    ]);
+    const advance = signAdvanceInstructionsEd25519(ALICE_KEY, nonce, [], [close], feePayer.publicKey);
+    await sendTx(connection, [...advance, close], [feePayer]);
+    expect(await connection.getAccountInfo(nonceAccount.publicKey)).toBeNull();
+    expect(await connection.getAccountInfo(alicePda)).not.toBeNull();
   });
 
   // A V1 transaction's compute limit is in its message, not an instruction:

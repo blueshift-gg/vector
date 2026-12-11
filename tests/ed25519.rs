@@ -79,10 +79,10 @@ fn advance_empty() {
     let advance_ixs = sign_advance_instructions_ed25519(&key, &NONCE, &[], &[], None, None);
 
     let next_nonce = advance_message(
-        None,
         &[(AdvanceSigner::new(&ED25519, &pubkey), NONCE)],
         &[],
         &[],
+        None,
         None,
     );
     let expected_vector_data = expected_advanced_data(next_nonce, &ED25519, &pubkey, &pubkey);
@@ -145,10 +145,10 @@ fn revocation_orphans_presigned_advance() {
     // a transaction of its `Verify` and the advance, and nothing else.
     let revocation_ixs = sign_advance_instructions_ed25519(&key, &NONCE, &[], &[], None, None);
     let next_nonce = advance_message(
-        None,
         &[(AdvanceSigner::new(&ED25519, &pubkey), NONCE)],
         &[],
         &[],
+        None,
         None,
     );
     let expected_vector_data = expected_advanced_data(next_nonce, &ED25519, &pubkey, &pubkey);
@@ -388,16 +388,16 @@ fn refused(stored: &[u8; 32], signature: &[u8; 64], error: ProgramError) {
     let (vector, _) = find_vector_pda(&ED25519, stored);
     let account = build_vector_account(NONCE, &ED25519, stored, 10_000_000, stored);
     let message = advance_message(
-        None,
         &[(AdvanceSigner::new(&ED25519, stored), NONCE)],
         &[],
         &[],
         None,
+        None,
     );
     let ixs = create_advance_instructions(
-        None,
         &message,
         &[(AdvanceSigner::new(&ED25519, stored), signature)],
+        None,
     );
     process_transaction(
         &mollusk,
@@ -448,10 +448,10 @@ fn a_small_order_key_never_verifies() {
         refused(&key, &forgery, ProgramError::MissingRequiredSignature);
         // Nor does a real key's signature pass for it.
         let message = advance_message(
-            None,
             &[(AdvanceSigner::new(&ED25519, &key), NONCE)],
             &[],
             &[],
+            None,
             None,
         );
         let signature = signing_key().sign(&signed(&message)).to_bytes();
@@ -471,10 +471,10 @@ fn a_key_that_is_not_a_point_never_verifies() {
         .find(|key| !solana_address::bytes_are_curve_point(key))
         .unwrap();
     let message = advance_message(
-        None,
         &[(AdvanceSigner::new(&ED25519, &key), NONCE)],
         &[],
         &[],
+        None,
         None,
     );
     let signature = signing_key().sign(&signed(&message)).to_bytes();
@@ -493,7 +493,6 @@ fn a_next_key_is_refused() {
     let (vector, _) = find_vector_pda(&ED25519, &pubkey);
     let account = build_vector_account(NONCE, &ED25519, &pubkey, 10_000_000, &pubkey);
     let message = advance_message(
-        None,
         &[(
             AdvanceSigner {
                 next_key: &next_key,
@@ -504,10 +503,10 @@ fn a_next_key_is_refused() {
         &[],
         &[],
         None,
+        None,
     );
     let signature = key.sign(&signed(&message)).to_bytes();
     let ixs = create_advance_instructions(
-        None,
         &message,
         &[(
             AdvanceSigner {
@@ -516,6 +515,7 @@ fn a_next_key_is_refused() {
             },
             &signature,
         )],
+        None,
     );
     process_transaction(
         &mollusk,

@@ -18,6 +18,9 @@ pub use close::Close;
 pub mod initialize_nonce;
 pub use initialize_nonce::InitializeNonce;
 
+pub mod close_nonce;
+pub use close_nonce::CloseNonce;
+
 /// `Advance` and `Passthrough` read the instructions sysvar, which describes
 /// the transaction's top-level instructions. Called from inside another
 /// instruction, they would be reading their caller's place in the list.

@@ -3,6 +3,7 @@ import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { readFileSync } from "fs";
 import {
   CLOSE_DISCRIMINATOR,
+  CLOSE_NONCE_DISCRIMINATOR,
   FALCON512_IDENTITY_LEN,
   FALCON512_PUBLIC_KEY_LEN,
   FALCON512_SIGNATURE_LEN,
@@ -43,6 +44,7 @@ test("the SDK's numbers are the program's", () => {
     maxPassthroughSigners: MAX_PASSTHROUGH_SIGNERS,
     initializeDiscriminator: INITIALIZE_DISCRIMINATOR,
     closeDiscriminator: CLOSE_DISCRIMINATOR,
+    closeNonceDiscriminator: CLOSE_NONCE_DISCRIMINATOR,
     initializeNonceDiscriminator: INITIALIZE_NONCE_DISCRIMINATOR,
     mldsa44IdentityLen: MLDSA44_IDENTITY_LEN,
     falcon512PublicKeyLen: FALCON512_PUBLIC_KEY_LEN,
@@ -58,7 +60,7 @@ test("the SDK's numbers are the program's", () => {
         eip191: EIP191,
         winternitz: WINTERNITZ,
         xmss: XMSS,
-      }).map(([name, scheme]) => [name, scheme.verifier.toBase58()])
+      }).map(([name, scheme]) => [name, scheme.toBase58()])
     ),
     errors: Object.fromEntries(
       Object.entries(VectorError).filter(([, code]) => typeof code === "number")

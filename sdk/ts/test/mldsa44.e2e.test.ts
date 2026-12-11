@@ -22,7 +22,6 @@ import {
   signAdvanceInstructionsMlDsa44,
   FALCON512,
   MLDSA44_IDENTITY_LEN,
-  MLDSA44_VERIFIER,
   MAX_COMPUTE_UNIT_LIMIT,
   VECTOR_HEADER_LEN,
   advanceMessage,
@@ -97,7 +96,7 @@ describe("vector-mldsa44", () => {
     expect(new Uint8Array(info!.data.subarray(VECTOR_HEADER_LEN))).toEqual(IDENTITY);
     expect(Number(info!.lamports)).toBe(vectorRent);
     const account = await fetchVectorAccount(connection, MLDSA44, IDENTITY);
-    expect(account.verifier.equals(MLDSA44_VERIFIER)).toBe(true);
+    expect(account.verifier.equals(MLDSA44)).toBe(true);
     currentNonce = new Uint8Array(account.nonce);
 
     // The account is whole: it is not initialized again.

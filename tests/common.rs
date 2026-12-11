@@ -16,9 +16,8 @@ use spl_token_interface::{
 };
 use vector_core::{
     advance_message, create_passthrough_instruction, find_system_pda, find_vector_pda, vector_seed,
-    AdvanceSigner, PassthroughSigner, Scheme, VectorAccount, ED25519_VERIFIER, EIP191_VERIFIER,
-    FALCON512_VERIFIER, MLDSA44_VERIFIER, PROGRAM_ID, SECP256K1_VERIFIER, WINTERNITZ_VERIFIER,
-    XMSS_VERIFIER,
+    AdvanceSigner, PassthroughSigner, Scheme, VectorAccount, ED25519, EIP191, FALCON512, MLDSA44,
+    PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS,
 };
 
 /// What a key that signs 32 bytes (Winternitz, XMSS, plain secp256k1) signs
@@ -40,13 +39,13 @@ pub const SECP256K1_PRIVKEY: [u8; 32] = [
 
 /// Each verifier program, and its ELF.
 const VERIFIERS: [(Address, &str); 7] = [
-    (ED25519_VERIFIER, "../target/deploy/vector_ed25519"),
-    (MLDSA44_VERIFIER, "../target/deploy/vector_mldsa44"),
-    (FALCON512_VERIFIER, "../target/deploy/vector_falcon512"),
-    (SECP256K1_VERIFIER, "../target/deploy/vector_secp256k1"),
-    (EIP191_VERIFIER, "../target/deploy/vector_eip191"),
-    (WINTERNITZ_VERIFIER, "../target/deploy/vector_winternitz"),
-    (XMSS_VERIFIER, "../target/deploy/vector_xmss"),
+    (ED25519, "../target/deploy/vector_ed25519"),
+    (MLDSA44, "../target/deploy/vector_mldsa44"),
+    (FALCON512, "../target/deploy/vector_falcon512"),
+    (SECP256K1, "../target/deploy/vector_secp256k1"),
+    (EIP191, "../target/deploy/vector_eip191"),
+    (WINTERNITZ, "../target/deploy/vector_winternitz"),
+    (XMSS, "../target/deploy/vector_xmss"),
 ];
 
 /// Construct a freshly-loaded `Mollusk` instance with the program's ELF,
@@ -113,7 +112,7 @@ fn header(nonce: [u8; 32], scheme: &Scheme, identity: &[u8]) -> Vec<u8> {
     [
         &nonce[..],
         &vector_seed(scheme, identity),
-        scheme.verifier.as_ref(),
+        scheme.as_ref(),
         &0u64.to_le_bytes(),
         &[bump, system_bump, 0, 0, 0, 0, 0, 0],
     ]
@@ -247,10 +246,10 @@ where
     let advance_ixs = sign_advance(&NONCE, &[], &post_ixs);
 
     let next_nonce = advance_message(
-        None,
         &[(AdvanceSigner::new(scheme, identity), NONCE)],
         &[],
         &post_ixs,
+        None,
         None,
     );
 
@@ -294,7 +293,7 @@ where
     );
     println!(
         "verifier {} spl-round-trip: {} CUs",
-        scheme.verifier, result.compute_units_consumed
+        scheme, result.compute_units_consumed
     );
 }
 

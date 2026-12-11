@@ -10,18 +10,13 @@ use crate::{create_initialize_from_instructions, Scheme, SYSTEM_PROGRAM_ID};
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 
-/// The ML-DSA-44 verifier program, and the lengths of a public key and of
-/// the identity.
+/// The lengths of a public key and of the identity.
 pub use vector_mldsa44::{
-    ID as MLDSA44_VERIFIER, IDENTITY_LEN as MLDSA44_IDENTITY_LEN,
-    PUBLIC_KEY_LEN as MLDSA44_PUBLIC_KEY_LEN,
+    IDENTITY_LEN as MLDSA44_IDENTITY_LEN, PUBLIC_KEY_LEN as MLDSA44_PUBLIC_KEY_LEN,
 };
 
 /// ML-DSA-44. The identity is [`mldsa44_identity`] of the public key.
-pub const MLDSA44: Scheme = Scheme {
-    verifier: MLDSA44_VERIFIER,
-    verify: vector_mldsa44::verify,
-};
+pub const MLDSA44: Scheme = vector_mldsa44::ID;
 
 /// The identity of the account of an ML-DSA-44 key: the public key
 /// prepared.
@@ -45,7 +40,7 @@ pub fn create_initialize_mldsa44(
         &0u32.to_le_bytes()[..],
         &lamports.to_le_bytes(),
         &(MLDSA44_IDENTITY_LEN as u64).to_le_bytes(),
-        MLDSA44_VERIFIER.as_ref(),
+        MLDSA44.as_ref(),
     ]
     .concat();
     let scratch_signs = AccountMeta::new(*scratch, true);
@@ -56,7 +51,7 @@ pub fn create_initialize_mldsa44(
             data: create,
         },
         Instruction {
-            program_id: MLDSA44_VERIFIER,
+            program_id: MLDSA44,
             accounts: vec![scratch_signs.clone()],
             data: public_key.to_vec(),
         },
@@ -68,7 +63,7 @@ pub fn create_initialize_mldsa44(
         scratch,
     ));
     instructions.push(Instruction {
-        program_id: MLDSA44_VERIFIER,
+        program_id: MLDSA44,
         accounts: vec![scratch_signs, AccountMeta::new(*payer, false)],
         data: Vec::new(),
     });

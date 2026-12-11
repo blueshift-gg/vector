@@ -6,6 +6,7 @@
   "maxPassthroughSigners": 16,
   "initializeDiscriminator": 2,
   "closeDiscriminator": 4,
+  "closeNonceDiscriminator": 6,
   "initializeNonceDiscriminator": 5,
   "mldsa44IdentityLen": 20544,
   "falcon512PublicKeyLen": 897,
@@ -25,10 +26,9 @@
     "NotTopLevel": 0,
     "NotAdvanced": 1,
     "ForeignNonce": 2,
-    "KeyRotates": 3,
-    "FreshNonce": 4,
-    "FreshVector": 5,
-    "Expired": 6,
-    "ListedTwice": 7
+    "FreshNonce": 3,
+    "FreshVector": 4,
+    "Expired": 5,
+    "ListedTwice": 6
   }
 }

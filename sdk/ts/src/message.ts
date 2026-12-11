@@ -33,53 +33,6 @@ export function signedHash(message: Uint8Array): Uint8Array {
 }
 
 /**
- * Promote instruction-level account flags to message-level flags, matching
- * what the Solana runtime writes into the instructions sysvar.
- */
-function promoteToMessageFlags(
-  instructions: TransactionInstruction[],
-  feePayer?: PublicKey
-): TransactionInstruction[] {
-  const flagMap = new Map<string, { isSigner: boolean; isWritable: boolean }>();
-
-  if (feePayer) {
-    flagMap.set(feePayer.toBase58(), { isSigner: true, isWritable: true });
-  }
-
-  for (const ix of instructions) {
-    for (const meta of ix.keys) {
-      const key = meta.pubkey.toBase58();
-      const existing = flagMap.get(key);
-      if (existing) {
-        existing.isSigner = existing.isSigner || meta.isSigner;
-        existing.isWritable = existing.isWritable || meta.isWritable;
-      } else {
-        flagMap.set(key, {
-          isSigner: meta.isSigner,
-          isWritable: meta.isWritable,
-        });
-      }
-    }
-  }
-
-  return instructions.map(
-    (ix) =>
-      new TransactionInstruction({
-        programId: ix.programId,
-        keys: ix.keys.map((meta) => {
-          const promoted = flagMap.get(meta.pubkey.toBase58())!;
-          return {
-            pubkey: meta.pubkey,
-            isSigner: promoted.isSigner,
-            isWritable: promoted.isWritable,
-          };
-        }),
-        data: ix.data,
-      })
-  );
-}
-
-/**
  * The message every signer of one advance signs (after {@link signed}), and
  * the next nonce of each: the SHA-256 of every instruction of the
  * transaction as the instructions sysvar holds them, without the `Verify`s,
@@ -88,6 +41,10 @@ function promoteToMessageFlags(
  *
  *     message = SHA256(instructions || advance index)
  *     message = SHA256(message || nonce || 0, or 1 || nextKey)   for each signer
+ *
+ * In the sysvar an instruction is its accounts (their number, then a flags
+ * byte and the address of each), its program, and its data behind its
+ * length.
  *
  * Each of `signers` has the `nonce` it signs over: its account's own, or
  * over a nonce account, `signedNonce`. The advance's `validUntil` (the last
@@ -106,51 +63,31 @@ export function advanceMessage(
   feePayer?: PublicKey,
   validUntil?: bigint | number
 ): Uint8Array {
-  // The instructions are the same whatever the message and the signatures.
+  // The advance is the same whatever the message and the signatures. A
+  // `Verify` lists its accounts read-only, so leaving it out changes no flag.
   const unsigned = signers.map((signer) => ({ ...signer, signature: new Uint8Array() }));
-  const advance = createAdvanceInstructions(new Uint8Array(32), unsigned, validUntil);
-  return transactionMessage(
-    [...preInstructions, ...advance, ...postInstructions],
-    preInstructions.length + signers.length,
-    signers,
-    feePayer
-  );
-}
+  const advance = createAdvanceInstructions(new Uint8Array(32), unsigned, validUntil).at(-1)!;
+  const instructions = [...preInstructions, advance, ...postInstructions];
 
-/**
- * {@link advanceMessage} of a whole transaction: `instructions` as the
- * runtime puts them in the instructions sysvar, with the `advance` at
- * `advanceIndex` and before it the `Verify` of each of `signers`, in order:
- * the nonce each signs over, and its next key if its `Verify` has one.
- *
- * The sysvar is the number of instructions and where each starts (u16 each),
- * which is not hashed, then each instruction: its accounts (their number,
- * then a flags byte and the address of each), its program, and its data
- * behind its length.
- */
-export function transactionMessage(
-  instructions: TransactionInstruction[],
-  advanceIndex: number,
-  signers: { nonce: Uint8Array; nextKey?: Uint8Array }[],
-  feePayer?: PublicKey
-): Uint8Array {
-  // A `Verify` lists its accounts read-only, so leaving them out changes no
-  // flag.
-  const rest = promoteToMessageFlags(instructions, feePayer);
-  rest.splice(advanceIndex - signers.length, signers.length);
+  // The runtime writes each account's flags as the whole transaction has
+  // them: signer (1) or writable (2) if any instruction says so, and the fee
+  // payer always both.
+  const flags = new Map<string, number>();
+  if (feePayer) flags.set(feePayer.toBase58(), 3);
+  for (const { pubkey, isSigner, isWritable } of instructions.flatMap((ix) => ix.keys)) {
+    const key = pubkey.toBase58();
+    flags.set(key, (flags.get(key) ?? 0) | Number(isSigner) | (Number(isWritable) << 1));
+  }
   const u16 = (value: number) => Uint8Array.of(value & 0xff, value >> 8);
   const transaction = sha256(
-    ...rest.flatMap((ix) => [
+    ...instructions.flatMap((ix) => [
       u16(ix.keys.length),
-      ...ix.keys.flatMap((meta) => [
-        Uint8Array.of(Number(meta.isSigner) | (Number(meta.isWritable) << 1)),
-        meta.pubkey.toBytes(),
-      ]),
+      ...ix.keys.flatMap(({ pubkey }) => [Uint8Array.of(flags.get(pubkey.toBase58())!), pubkey.toBytes()]),
       ix.programId.toBytes(),
       u16(ix.data.length),
       ix.data,
     ]),
-    u16(advanceIndex)
+    u16(preInstructions.length + signers.length)
   );
   // What a `Verify` holds before its signature: 0, or 1 and the next key.
   return signers.reduce(

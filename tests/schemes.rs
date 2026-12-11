@@ -12,8 +12,8 @@ use solana_system_interface::instruction::transfer;
 use vector_core::{
     create_advance_instructions, create_initialize_instruction, create_passthrough_instruction,
     find_system_pda, find_vector_pda, vector_seed, AdvanceSigner, NonceAccount, PassthroughSigner,
-    Scheme, VectorAccount, VectorError, CLOSE_DISCRIMINATOR, ED25519, EIP191, FALCON512,
-    FALCON512_PUBKEY_LEN, FALCON512_SIGNATURE_LEN, INITIALIZE_DISCRIMINATOR,
+    Scheme, VectorAccount, VectorError, CLOSE_DISCRIMINATOR, CLOSE_NONCE_DISCRIMINATOR, ED25519,
+    EIP191, FALCON512, FALCON512_PUBLIC_KEY_LEN, FALCON512_SIGNATURE_LEN, INITIALIZE_DISCRIMINATOR,
     INITIALIZE_NONCE_DISCRIMINATOR, MAX_PASSTHROUGH_SIGNERS, MAX_PERMITTED_DATA_INCREASE, MLDSA44,
     MLDSA44_IDENTITY_LEN, PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS, XMSS_PUBLIC_KEY_LEN,
 };
@@ -65,7 +65,7 @@ fn initialize_stores_the_verifier_and_the_identity() {
         assert_eq!(account.data.len(), account_len(&KEY));
         let (_, system_bump) = find_system_pda(&vector);
         assert_eq!(account.data[32..64], vector_seed(scheme, &KEY));
-        assert_eq!(&account.data[64..96], scheme.verifier.as_ref());
+        assert_eq!(&account.data[64..96], scheme.as_ref());
         assert_eq!(
             account.data[104..112],
             [bump, system_bump, 0, 0, 0, 0, 0, 0]
@@ -91,10 +91,7 @@ fn the_address_commits_to_the_verifier() {
 /// vector account.
 #[test]
 fn initialize_refuses_the_zero_verifier() {
-    let scheme = Scheme {
-        verifier: Address::default(),
-        ..ED25519
-    };
+    let scheme = Address::default();
     assert_eq!(
         initialize(&scheme, None).program_result,
         ProgramResult::Failure(ProgramError::InvalidInstructionData)
@@ -140,7 +137,7 @@ fn advance_refuses_an_account_that_is_not_a_vector_account() {
     let (from, to) = (Address::new_unique(), Address::new_unique());
     let before = transfer(&from, &to, 1);
     let signer = AdvanceSigner::new(&ED25519, &KEY);
-    let advance = create_advance_instructions(None, &[0; 32], &[(signer, &[])]).remove(1);
+    let advance = create_advance_instructions(&[0; 32], &[(signer, &[])], None).remove(1);
 
     let mut foreign = build_vector_account(NONCE, &ED25519, &KEY, 10_000_000, &KEY);
     foreign.owner = Address::new_unique();
@@ -187,13 +184,12 @@ fn advance_refuses_an_account_that_is_not_a_vector_account() {
 #[test]
 fn the_program_fixture_is_the_programs() {
     let verifiers = SCHEMES
-        .map(|(name, scheme)| format!(r#"    "{name}": "{}""#, scheme.verifier))
+        .map(|(name, scheme)| format!(r#"    "{name}": "{}""#, scheme))
         .join(",\n");
     let errors = [
         VectorError::NotTopLevel,
         VectorError::NotAdvanced,
         VectorError::ForeignNonce,
-        VectorError::KeyRotates,
         VectorError::FreshNonce,
         VectorError::FreshVector,
         VectorError::Expired,
@@ -209,11 +205,15 @@ fn the_program_fixture_is_the_programs() {
         ("initializeDiscriminator", INITIALIZE_DISCRIMINATOR as usize),
         ("closeDiscriminator", CLOSE_DISCRIMINATOR as usize),
         (
+            "closeNonceDiscriminator",
+            CLOSE_NONCE_DISCRIMINATOR as usize,
+        ),
+        (
             "initializeNonceDiscriminator",
             INITIALIZE_NONCE_DISCRIMINATOR as usize,
         ),
         ("mldsa44IdentityLen", MLDSA44_IDENTITY_LEN),
-        ("falcon512PublicKeyLen", FALCON512_PUBKEY_LEN),
+        ("falcon512PublicKeyLen", FALCON512_PUBLIC_KEY_LEN),
         ("falcon512IdentityLen", vector_falcon512::IDENTITY_LEN),
         ("falcon512SignatureLen", FALCON512_SIGNATURE_LEN),
         ("xmssPublicKeyLen", XMSS_PUBLIC_KEY_LEN),

@@ -2,8 +2,8 @@
  * `fixtures/vectors.json`, written by reference signers in Rust and checked
  * there by `vectors_are_what_the_program_and_sdk_compute`: one advance
  * signed by every scheme, Ed25519 over a nonce account, with a passthrough,
- * an expiry and the `Verify` of each signer. The SDK must rebuild every byte
- * of it and accept every signature the programs accept.
+ * an expiry and the `Verify` of each signer, which the programs take there.
+ * The SDK must rebuild every byte of it.
  */
 import { expect, test } from "vitest";
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
@@ -17,7 +17,6 @@ import {
   SECP256K1,
   WINTERNITZ,
   XMSS,
-  AdvanceSigner,
   advanceMessage,
   createAdvanceInstructions,
   createPassthroughInstruction,
@@ -26,9 +25,7 @@ import {
   findVectorPda,
   signedNonce,
   vectorSeed,
-  verifyAdvanceTransaction,
 } from "../src/index.js";
-import { verifyAdvanceSignature } from "./helpers.js";
 
 const SCHEMES = [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS];
 
@@ -56,8 +53,6 @@ const listed = fixture.signers.map((signer: any, i: number) => ({
   // ML-DSA-44's is 20,544 bytes: the fixture gives the public key, and the
   // seed and address below check that it is prepared here as in Rust.
   identity: signer.identity ? bytes(signer.identity) : mldsa44Identity(bytes(signer.publicKey)),
-  // Offline, its check takes the public key.
-  current: signer.publicKey ? bytes(signer.publicKey) : undefined,
   nonce: bytes(signer.nonce),
   nextKey: bytes(signer.nextKey),
   signature: bytes(signer.signature),
@@ -84,10 +79,9 @@ const instructions = createAdvanceInstructions(
 );
 const verifies = instructions.slice(0, -1);
 const advance = instructions[instructions.length - 1];
-const vectors = listed.map(({ scheme, identity, nonce, current }: any) => ({ scheme, identity, nonce, current }));
 
 test("every scheme's account, message and instruction bytes match Rust", () => {
-  expect(listed.map((s: any) => s.json.verifier)).toEqual(SCHEMES.map((s) => s.verifier.toBase58()));
+  expect(listed.map((s: any) => s.json.verifier)).toEqual(SCHEMES.map((s) => s.toBase58()));
   expect(json(passthrough)).toEqual(fixture.passthrough);
   expect(verifies.map(json)).toEqual(fixture.verifies);
   expect(json(advance)).toEqual(fixture.advance);
@@ -105,46 +99,4 @@ test("every scheme's account, message and instruction bytes match Rust", () => {
     const alone = advanceMessage([{ scheme, identity, nextKey, nonce }], [], [passthrough], feePayer);
     expect(hex(alone)).toBe(s.json.aloneMessage);
   }
-});
-
-test("the SDK accepts every signature the programs accept", () => {
-  const verified = verifyAdvanceTransaction({
-    transaction: [...verifies, advance, passthrough],
-    vectors,
-    nonceAccounts: [
-      { address: nonceAccount, nonce: nonceAccountNonce, vector: findVectorPda(ED25519, listed[0].identity)[0] },
-    ],
-    feePayer,
-    slot: validUntil,
-  });
-  expect(hex(verified.message)).toBe(fixture.message);
-  expect(verified.signers.map((s) => s.ok)).toEqual(listed.map(() => true));
-  expect(verified.ok).toBe(true);
-
-  // A one-signer check of each fails: the message takes in every signer.
-  for (const s of listed) {
-    expect(() =>
-      verifyAdvanceSignature(
-        { scheme: s.scheme, identity: s.identity, nextKey: s.nextKey },
-        s.nonce,
-        [],
-        [passthrough],
-        s.signature,
-        feePayer,
-        validUntil
-      )
-    ).toThrow();
-  }
-
-  // Past its expiry, nothing verifies.
-  const expired = verifyAdvanceTransaction({
-    transaction: [...verifies, advance, passthrough],
-    vectors,
-    nonceAccounts: [
-      { address: nonceAccount, nonce: nonceAccountNonce, vector: findVectorPda(ED25519, listed[0].identity)[0] },
-    ],
-    feePayer,
-    slot: validUntil + 1n,
-  });
-  expect(expired.ok).toBe(false);
 });

@@ -1,6 +1,6 @@
 /**
- * What every scheme shares: the {@link Scheme} descriptor, the account
- * header, and PDA derivation.
+ * What every scheme shares: {@link Scheme}, the account header, and PDA
+ * derivation.
  */
 import { Connection, PublicKey } from "@solana/web3.js";
 
@@ -14,6 +14,7 @@ export const INITIALIZE_DISCRIMINATOR = 2;
 export const WITHDRAW_DISCRIMINATOR = 3;
 export const CLOSE_DISCRIMINATOR = 4;
 export const INITIALIZE_NONCE_DISCRIMINATOR = 5;
+export const CLOSE_NONCE_DISCRIMINATOR = 6;
 
 /** The Vector program: one program for every signing scheme. */
 export const PROGRAM_ID = new PublicKey("vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV");
@@ -28,18 +29,16 @@ export enum VectorError {
   NotTopLevel = 0,
   /** `passthrough`: no earlier `advance`, or the first one does not list a signer. */
   NotAdvanced = 1,
-  /** `advance`, `close`: the nonce account belongs to another vector. */
+  /** `advance`, `closeNonce`: the nonce account belongs to another vector. */
   ForeignNonce = 2,
-  /** `advance`: an account whose key changes (Winternitz, XMSS) signs over a nonce account. */
-  KeyRotates = 3,
-  /** `advance`, `close`: the nonce account was created in this slot. */
-  FreshNonce = 4,
+  /** `advance`, `closeNonce`: the nonce account was created in this slot. */
+  FreshNonce = 3,
   /** `close`: the vector account was created in this slot. */
-  FreshVector = 5,
+  FreshVector = 4,
   /** `advance`: the transaction's `validUntil` slot has passed. */
-  Expired = 6,
+  Expired = 5,
   /** `advance`: an account is listed twice. It signs the transaction once. */
-  ListedTwice = 7,
+  ListedTwice = 6,
 }
 
 /**
@@ -57,87 +56,11 @@ export const VECTOR_PDA_SEED = new TextEncoder().encode("vector");
 // ── Schemes ──────────────────────────────────────────────────────────
 
 /**
- * One signer's part of an advance, as its verifier checks it: the message,
- * what the identity becomes (none for a key that stays; the message covers
- * it) and the signature over `"vector:" || message`.
+ * A signing scheme is the verifier program that checks its signatures. An
+ * account's address commits to it. Each scheme's module has its own:
+ * `ED25519` and the others.
  */
-export type Entry = { message: Uint8Array; nextKey?: Uint8Array; signature: Uint8Array };
-
-/**
- * A signing scheme: the verifier program that checks its signatures, and
- * that program's check, for verifying offline.
- */
-export interface Scheme {
-  /** The verifier program. An account's address commits to it. */
-  verifier: PublicKey;
-  /**
-   * Check that `key` signed `entry`'s message and may become its next key:
-   * false or a throw if not. `key` is what the account stores after its
-   * header, and `identity` is what it was created with. Only ML-DSA-44
-   * reads `identity`: its `key` is the public key, which it checks against
-   * it.
-   */
-  verify(key: Uint8Array, entry: Entry, identity: Uint8Array): boolean;
-}
-
-/** Base class for every offline-verification failure. */
-export class VerifyError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = new.target.name;
-  }
-}
-
-/**
- * The signature or the next key is unusable before any curve math runs
- * (wrong length, out-of-range scalar, invalid recovery byte, a next key
- * where the scheme takes none), or the transaction is not laid out as an
- * `advance`'s.
- */
-export class MalformedSignatureError extends VerifyError {}
-
-/**
- * The key and the identity disagree: a key its verifier cannot read, or an
- * EIP-191 recovery yielding a different address.
- */
-export class IdentityMismatchError extends VerifyError {}
-
-/**
- * A program refuses the signature with an error of its own (`code`): the
- * account's verifier (a Winternitz key given as its own next key, an XMSS
- * leaf below the account's counter, the last XMSS leaf keeping its key), or
- * the Vector program (`VectorError.KeyRotates` or `ListedTwice`).
- */
-export class RejectedError extends VerifyError {
-  constructor(readonly code: number, message: string) {
-    super(message);
-  }
-}
-
-/**
- * The lengths every verifier checks first, as its program does: the key and
- * the signature are as long as the scheme's, and there is a next key if and
- * only if the scheme's key `rotates`.
- */
-export function checkEntry(
-  lengths: { key: number; signature: number; rotates?: boolean },
-  key: Uint8Array,
-  entry: Entry
-): void {
-  if ((entry.nextKey !== undefined) !== (lengths.rotates ?? false)) {
-    throw new MalformedSignatureError(
-      lengths.rotates ? "the scheme's key changes: a next key is required" : "the scheme's key never changes: no next key"
-    );
-  }
-  if (key.length !== lengths.key) {
-    throw new IdentityMismatchError(`key must be ${lengths.key} bytes, got ${key.length}`);
-  }
-  if (entry.signature.length !== lengths.signature) {
-    throw new MalformedSignatureError(
-      `signature must be ${lengths.signature} bytes, got ${entry.signature.length}`
-    );
-  }
-}
+export type Scheme = PublicKey;
 
 // ── VectorAccount ────────────────────────────────────────────────────
 
@@ -176,7 +99,7 @@ export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
  * the verifier and the identity.
  */
 export function vectorSeed(scheme: Scheme, identity: Uint8Array): Uint8Array {
-  return sha256(concatBytes(scheme.verifier.toBytes(), identity));
+  return sha256(concatBytes(scheme.toBytes(), identity));
 }
 
 /**
@@ -210,23 +133,24 @@ export function signedNonce(nonce: Uint8Array, vectorNonce: Uint8Array): Uint8Ar
 
 /** A nonce account: `nonce[32] || vector[32] || created slot (u64 LE)`. */
 export const NONCE_ACCOUNT_LEN = 72;
-export class NonceAccount {
-  constructor(
-    /** The current nonce; sign over {@link signedNonce} of it. */
-    readonly nonce: Uint8Array,
-    /** The vector account whose key signs over it. */
-    readonly vector: PublicKey,
-    /** The slot it was created in. It signs and closes from the next. */
-    readonly created: bigint
-  ) {}
+export interface NonceAccount {
+  /** The current nonce; sign over {@link signedNonce} of it. */
+  nonce: Uint8Array;
+  /** The vector account whose key signs over it. */
+  vector: PublicKey;
+  /** The slot it was created in. It signs and closes from the next. */
+  created: bigint;
+}
 
-  /** Read a nonce account's data, as `@solana/web3.js`'s `NonceAccount`. */
-  static fromAccountData(data: Uint8Array): NonceAccount {
-    if (data.length !== NONCE_ACCOUNT_LEN) {
-      throw new Error(`NonceAccount data must be ${NONCE_ACCOUNT_LEN} bytes, got ${data.length}`);
-    }
-    return new NonceAccount(data.slice(0, 32), new PublicKey(data.slice(32, 64)), readU64LE(data, 64));
+export function deserializeNonceAccount(data: Uint8Array): NonceAccount {
+  if (data.length !== NONCE_ACCOUNT_LEN) {
+    throw new Error(`NonceAccount data must be ${NONCE_ACCOUNT_LEN} bytes, got ${data.length}`);
   }
+  return {
+    nonce: data.slice(0, 32),
+    vector: new PublicKey(data.slice(32, 64)),
+    created: readU64LE(data, 64),
+  };
 }
 
 const PDA_MARKER = new TextEncoder().encode("ProgramDerivedAddress");
@@ -292,5 +216,5 @@ export async function fetchNonceAccount(
   if (!info) {
     throw new Error("Nonce account not found");
   }
-  return NonceAccount.fromAccountData(info.data);
+  return deserializeNonceAccount(info.data);
 }

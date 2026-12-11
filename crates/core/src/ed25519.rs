@@ -8,16 +8,10 @@ use crate::{
 use ed25519_dalek::{Signer as Ed25519Signer, SigningKey};
 use solana_address::Address;
 use solana_instruction::Instruction;
-use vector_ed25519::{verify, IDENTITY_LEN};
-
-/// The Ed25519 verifier program.
-pub use vector_ed25519::ID as ED25519_VERIFIER;
+use vector_ed25519::IDENTITY_LEN;
 
 /// Ed25519. The identity is the 32-byte public key.
-pub const ED25519: Scheme = Scheme {
-    verifier: ED25519_VERIFIER,
-    verify,
-};
+pub const ED25519: Scheme = vector_ed25519::ID;
 
 /// 32-byte Ed25519 public key (the identity) for a signing key.
 pub fn ed25519_pubkey(signing_key: &SigningKey) -> [u8; IDENTITY_LEN] {
@@ -45,12 +39,12 @@ pub fn sign_advance_instructions_ed25519(
     let identity = ed25519_pubkey(signing_key);
     let signer = AdvanceSigner::new(&ED25519, &identity);
     let message = advance_message(
-        valid_until,
         &[(signer, *nonce)],
         pre_instructions,
         post_instructions,
         fee_payer,
+        valid_until,
     );
     let signature = signing_key.sign(&signed(&message)).to_bytes();
-    create_advance_instructions(valid_until, &message, &[(signer, &signature)])
+    create_advance_instructions(&message, &[(signer, &signature)], valid_until)
 }

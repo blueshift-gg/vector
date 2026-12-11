@@ -49,7 +49,6 @@ fn initialize_checks_pda() {
         create_passthrough_instruction(&[PassthroughSigner::vector(&XMSS, &identity)], &[withdraw]);
     assert_eq!(
         advance_message(
-            None,
             &[(
                 AdvanceSigner {
                     next_key: &xmss_next_key(&[7; 41], 0),
@@ -59,6 +58,7 @@ fn initialize_checks_pda() {
             )],
             &[],
             &[passthrough],
+            None,
             None
         ),
         [
@@ -91,7 +91,7 @@ fn initialize_checks_pda() {
         .1
         .data;
     assert_eq!(&stored[32..64], &vector_core::vector_seed(&XMSS, &identity));
-    assert_eq!(&stored[64..96], XMSS.verifier.as_ref());
+    assert_eq!(&stored[64..96], XMSS.as_ref());
     let (_, system_bump) = vector_core::find_system_pda(&vector);
     assert_eq!(stored[104..112], [bump, system_bump, 0, 0, 0, 0, 0, 0]);
     assert_eq!(&stored[KEY..], &identity);
@@ -121,7 +121,6 @@ fn advance_rejects_replay_wrong_key_and_malformed_signatures() {
     // that may sign next.
     let next = xmss_next_key(&public_key, signer.next_leaf() + 1);
     let message = advance_message(
-        None,
         &[(
             AdvanceSigner {
                 next_key: &next,
@@ -132,10 +131,10 @@ fn advance_rejects_replay_wrong_key_and_malformed_signatures() {
         &[],
         &[],
         None,
+        None,
     );
     let signature = signer.sign(&crate::common::signed_hash(&message)).unwrap();
     let advance = create_advance_instructions(
-        None,
         &message,
         &[(
             AdvanceSigner {
@@ -144,6 +143,7 @@ fn advance_rejects_replay_wrong_key_and_malformed_signatures() {
             },
             signature.as_bytes(),
         )],
+        None,
     );
     let expected =
         expected_advanced_data(message, &XMSS, &identity, &xmss_next_key(&public_key, 1));
@@ -206,7 +206,6 @@ fn advance_rejects_replay_wrong_key_and_malformed_signatures() {
         ),
     ] {
         let invalid = create_advance_instructions(
-            None,
             &message,
             &[(
                 AdvanceSigner {
@@ -215,6 +214,7 @@ fn advance_rejects_replay_wrong_key_and_malformed_signatures() {
                 },
                 bytes,
             )],
+            None,
         );
         process_transaction(
             &mollusk,
@@ -252,7 +252,6 @@ fn advance_binds_and_authorizes_withdrawal() {
     // The advance names the leaf after the one that signs it.
     let next = xmss_next_key(&public_key, signer.next_leaf() + 1);
     let message = advance_message(
-        None,
         &[(
             AdvanceSigner {
                 next_key: &next,
@@ -263,11 +262,11 @@ fn advance_binds_and_authorizes_withdrawal() {
         &[],
         std::slice::from_ref(&passthrough),
         None,
+        None,
     );
     let signature = signer.sign(&crate::common::signed_hash(&message)).unwrap();
     assert_eq!(signature.leaf(), 1);
     let advance = create_advance_instructions(
-        None,
         &message,
         &[(
             AdvanceSigner {
@@ -276,6 +275,7 @@ fn advance_binds_and_authorizes_withdrawal() {
             },
             signature.as_bytes(),
         )],
+        None,
     );
 
     // The signature must bind the downstream action, not just the nonce.
@@ -324,7 +324,6 @@ fn advance_at(
 ) -> (TransactionProgramResult, Account, [u8; 32]) {
     let next = xmss_next_key(next.0, next.1);
     let message = advance_message(
-        None,
         &[(
             AdvanceSigner {
                 next_key: &next,
@@ -335,6 +334,7 @@ fn advance_at(
         &[],
         &[],
         None,
+        None,
     );
     let signature = key
         .sign_at(
@@ -344,7 +344,6 @@ fn advance_at(
         )
         .unwrap();
     let advance = create_advance_instructions(
-        None,
         &message,
         &[(
             AdvanceSigner {
@@ -353,6 +352,7 @@ fn advance_at(
             },
             signature.as_bytes(),
         )],
+        None,
     );
     // The account is named by the first key, whichever key it holds now.
     let (vector, _) = find_vector_pda(&XMSS, identity);
@@ -446,7 +446,6 @@ fn tampered_signature_fields_are_rejected_and_leave_the_account_unchanged() {
     let account = build_vector_account(NONCE, &XMSS, &identity, rent, &stored);
     let next = xmss_next_key(&public_key, 2);
     let message = advance_message(
-        None,
         &[(
             AdvanceSigner {
                 next_key: &next,
@@ -456,6 +455,7 @@ fn tampered_signature_fields_are_rejected_and_leave_the_account_unchanged() {
         )],
         &[],
         &[],
+        None,
         None,
     );
     let signature = signer
@@ -494,7 +494,6 @@ fn tampered_signature_fields_are_rejected_and_leave_the_account_unchanged() {
             _ => tampered[offset] ^= 1,
         }
         let advance = create_advance_instructions(
-            None,
             &message,
             &[(
                 AdvanceSigner {
@@ -503,6 +502,7 @@ fn tampered_signature_fields_are_rejected_and_leave_the_account_unchanged() {
                 },
                 &tampered,
             )],
+            None,
         );
         process_transaction(
             &mollusk,
@@ -530,7 +530,6 @@ fn wrong_length_next_key_or_signature_is_invalid_instruction_data() {
     let account = build_vector_account(NONCE, &XMSS, &identity, rent(), &identity);
     let next = xmss_next_key(&public_key, 1);
     let message = advance_message(
-        None,
         &[(
             AdvanceSigner {
                 next_key: &next,
@@ -541,10 +540,10 @@ fn wrong_length_next_key_or_signature_is_invalid_instruction_data() {
         &[],
         &[],
         None,
+        None,
     );
     let signature = signer.sign(&crate::common::signed_hash(&message)).unwrap();
     let advance = create_advance_instructions(
-        None,
         &message,
         &[(
             AdvanceSigner {
@@ -553,6 +552,7 @@ fn wrong_length_next_key_or_signature_is_invalid_instruction_data() {
             },
             signature.as_bytes(),
         )],
+        None,
     );
     // A `Verify` is `[1, next_key, signature]`.
     let key_end = 1 + next.len();
@@ -587,10 +587,10 @@ fn a_verify_without_a_next_key_is_refused() {
     let (vector, _) = find_vector_pda(&XMSS, &identity);
     let account = build_vector_account(NONCE, &XMSS, &identity, rent(), &identity);
     let message = advance_message(
-        None,
         &[(AdvanceSigner::new(&XMSS, &identity), NONCE)],
         &[],
         &[],
+        None,
         None,
     );
     let signature = key
@@ -601,9 +601,9 @@ fn a_verify_without_a_next_key_is_refused() {
         )
         .unwrap();
     let advance = create_advance_instructions(
-        None,
         &message,
         &[(AdvanceSigner::new(&XMSS, &identity), signature.as_bytes())],
+        None,
     );
     assert_eq!(advance[0].data[0], 0);
     process_transaction(
@@ -626,7 +626,6 @@ fn an_account_of_a_key_of_another_length_never_signs() {
         let (vector, _) = find_vector_pda(&XMSS, &identity);
         let account = build_vector_account(NONCE, &XMSS, &identity, rent(), &identity);
         let advance = create_advance_instructions(
-            None,
             &[0; 32],
             &[(
                 AdvanceSigner {
@@ -635,6 +634,7 @@ fn an_account_of_a_key_of_another_length_never_signs() {
                 },
                 &[0; xmss::SIGNATURE_LEN],
             )],
+            None,
         );
         process_transaction(
             &mollusk(),

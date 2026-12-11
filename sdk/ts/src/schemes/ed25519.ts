@@ -2,21 +2,12 @@
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519";
 
-import { Scheme, checkEntry } from "../scheme.js";
+import { Scheme } from "../scheme.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { advanceMessage, signed } from "../message.js";
 
-/** The Ed25519 verifier program. */
-export const ED25519_VERIFIER = new PublicKey("7x4nUXXKCHCfg6zCM2eHXcBYFVs7kJWkWqVX5EAR3sNf");
-
 /** Ed25519. The identity is the 32-byte public key. */
-export const ED25519: Scheme = {
-  verifier: ED25519_VERIFIER,
-  verify(key, entry) {
-    checkEntry({ key: 32, signature: 64 }, key, entry);
-    return ed25519.verify(entry.signature, signed(entry.message), key);
-  },
-};
+export const ED25519: Scheme = new PublicKey("7x4nUXXKCHCfg6zCM2eHXcBYFVs7kJWkWqVX5EAR3sNf");
 
 /** Ed25519 identity (32-byte public key) for a private key seed. */
 export function ed25519Identity(signingKey: Uint8Array): Uint8Array {

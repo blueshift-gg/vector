@@ -22,7 +22,7 @@ use vector_core::{
     create_initialize_nonce_instruction, create_passthrough_instruction,
     create_withdraw_subinstruction, ed25519_pubkey, find_system_pda, find_vector_pda,
     sign_advance_instructions_ed25519, vector_seed, PassthroughSigner, Scheme, VectorAccount,
-    VectorError, ED25519, FALCON512_VERIFIER, PROGRAM_ID,
+    VectorError, ED25519, FALCON512, PROGRAM_ID,
 };
 
 use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
@@ -190,7 +190,7 @@ fn a_long_identity_is_copied_from_a_source_and_is_complete_only_after_the_last_c
         let expected = [
             &sha256(&[&seed[..], &latest].concat())[..],
             &seed,
-            SCHEME.verifier.as_ref(),
+            SCHEME.as_ref(),
             &slot.to_le_bytes(),
             &[bump, system_bump, 0, 0, 0, 0, 0, 0],
             &identity,
@@ -249,7 +249,7 @@ fn initialize_refuses_a_later_source_that_holds_anything_else() {
         }
         // The same source, under another verifier.
         let mut other_verifier = upload.calls[0].clone();
-        other_verifier.data[1..].copy_from_slice(FALCON512_VERIFIER.as_ref());
+        other_verifier.data[1..].copy_from_slice(FALCON512.as_ref());
         upload.refuses(&other_verifier, ProgramError::InvalidSeeds);
         // And under none.
         let mut no_verifier = upload.calls[0].clone();
@@ -279,7 +279,7 @@ fn initialize_refuses_a_vector_that_is_not_the_address_of_the_verifier_and_the_s
     upload.refuses_source(identity[..GROWTH].to_vec(), ProgramError::InvalidSeeds);
 
     let mut other_verifier = upload.calls[0].clone();
-    other_verifier.data[1..].copy_from_slice(FALCON512_VERIFIER.as_ref());
+    other_verifier.data[1..].copy_from_slice(FALCON512.as_ref());
     upload.refuses(&other_verifier, ProgramError::InvalidSeeds);
 
     // Another address, with nothing at it.
@@ -321,7 +321,7 @@ fn the_source_may_be_an_account_of_any_owner() {
     let identity = long();
     let built = Upload::after(&identity, usize::MAX);
     let (system_program, _) = keyed_account_for_system_program();
-    for owner in [system_program, PROGRAM_ID, FALCON512_VERIFIER] {
+    for owner in [system_program, PROGRAM_ID, FALCON512] {
         let mut upload = Upload::new(&identity, 0);
         upload.accounts[SOURCE].1.owner = owner;
         for call in upload.calls.clone() {

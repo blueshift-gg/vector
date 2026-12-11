@@ -4,15 +4,10 @@
  * `"vector:" || message`, where `message` is `advanceMessage`'s.
  */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
-import * as winternitz from "@blueshift-gg/solana-winternitz";
 
-import { RejectedError, Scheme, checkEntry } from "../scheme.js";
-import { bytesEqual } from "../bytes.js";
+import { Scheme } from "../scheme.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { advanceMessage, signedHash } from "../message.js";
-
-/** The Winternitz verifier program. */
-export const WINTERNITZ_VERIFIER = new PublicKey("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
 
 /** The verifier program's own errors, as `ProgramError::Custom(code)`. */
 export enum WinternitzError {
@@ -25,21 +20,7 @@ export enum WinternitzError {
  * the key that signs next, and every advance carries the one after it as its
  * next key.
  */
-export const WINTERNITZ: Scheme = {
-  verifier: WINTERNITZ_VERIFIER,
-  verify(key, entry) {
-    checkEntry({ key: 41, signature: 849, rotates: true }, key, entry);
-    // `verify` throws when it fails.
-    winternitz.VerifyingKey.fromBytes(key).verify(
-      signedHash(entry.message),
-      winternitz.Signature.fromBytes(entry.signature)
-    );
-    if (bytesEqual(entry.nextKey!, key)) {
-      throw new RejectedError(WinternitzError.KeyReused, "winternitz: the next key is the key that signed");
-    }
-    return true;
-  },
-};
+export const WINTERNITZ: Scheme = new PublicKey("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
 
 /** Initialize a stable account with its first signing key. */
 export function createInitializeWinternitz(

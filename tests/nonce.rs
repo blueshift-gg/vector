@@ -10,9 +10,10 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use vector_core::{
     advance_message, create_advance_instructions, create_close_nonce_subinstruction,
-    create_initialize_nonce_instruction, create_passthrough_instruction,
-    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, signed_nonce, AdvanceSigner,
-    NonceAccount, PassthroughSigner, VectorError, ED25519, PROGRAM_ID,
+    create_close_subinstruction, create_initialize_nonce_instruction,
+    create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
+    find_vector_pda, signed_nonce, AdvanceSigner, NonceAccount, PassthroughSigner, VectorError,
+    ED25519, PROGRAM_ID,
 };
 
 use crate::common::{at, build_vector_account, process_transaction, NONCE, RENT};
@@ -113,15 +114,15 @@ impl World {
                 (signer, nonce)
             })
             .collect();
-        let message = advance_message(None, &signers, &[], post, None);
+        let message = advance_message(&signers, &[], post, None, None);
         let signature = self.key.sign(&vector_core::signed(&message)).to_bytes();
         let advance = create_advance_instructions(
-            None,
             &message,
             &signers
                 .iter()
                 .map(|&(signer, _)| (signer, &signature[..]))
                 .collect::<Vec<_>>(),
+            None,
         );
         ([advance, post.to_vec()].concat(), message)
     }
@@ -473,4 +474,38 @@ fn close_closes_a_nonce_account() {
     assert_eq!(account(&after, &zero).lamports, 0);
     assert_eq!(account(&after, &world.receiver).lamports, 1_000_000 + RENT);
     assert_eq!(account(&after, &world.vector).lamports, FUNDS);
+}
+
+/// `Close` takes a vector and a receiver, and `CloseNonce` a vector as its
+/// signer. A nonce account's own keypair can sign an instruction, and
+/// closes nothing with it.
+#[test]
+fn close_and_close_nonce_act_for_a_vector_only() {
+    let world = World::new();
+    let [zero, one] = world.nonces;
+
+    // `Close` with a third account: it closes a vector, never that account.
+    let mut close = create_close_subinstruction(&ED25519, &world.identity, &world.receiver);
+    close.accounts.push(AccountMeta::new(zero, false));
+    let (transaction, _) = world.sign(&[(None, NONCE)], &[world.passthrough(close)]);
+    world.refused(
+        &transaction,
+        &world.accounts,
+        2,
+        ProgramError::NotEnoughAccountKeys,
+    );
+
+    // A nonce account signing as the vector: to close itself as one, or to
+    // close another nonce account.
+    let mut close = create_close_subinstruction(&ED25519, &world.identity, &world.receiver);
+    let mut close_nonce =
+        create_close_nonce_subinstruction(&ED25519, &world.identity, &one, &world.receiver);
+    for instruction in [&mut close, &mut close_nonce] {
+        instruction.accounts[0] = AccountMeta::new(zero, true);
+        let result = at(1).process_instruction(instruction, &world.accounts);
+        assert_eq!(
+            result.program_result,
+            mollusk_svm::result::ProgramResult::Failure(ProgramError::InvalidAccountData)
+        );
+    }
 }

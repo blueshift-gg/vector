@@ -10,16 +10,10 @@ use k256::ecdsa::{signature::hazmat::PrehashSigner, SigningKey as Secp256k1Signi
 use sha2::{Digest, Sha256};
 use solana_address::Address;
 use solana_instruction::Instruction;
-use vector_secp256k1::{verify, IDENTITY_LEN};
-
-/// The plain secp256k1 ECDSA verifier program.
-pub use vector_secp256k1::ID as SECP256K1_VERIFIER;
+use vector_secp256k1::IDENTITY_LEN;
 
 /// Plain secp256k1 ECDSA. The identity is the 33-byte compressed pubkey.
-pub const SECP256K1: Scheme = Scheme {
-    verifier: SECP256K1_VERIFIER,
-    verify,
-};
+pub const SECP256K1: Scheme = vector_secp256k1::ID;
 
 /// 33-byte sec1-compressed secp256k1 public key (the identity).
 pub fn secp256k1_compressed_pubkey(signing_key: &Secp256k1SigningKey) -> [u8; IDENTITY_LEN] {
@@ -28,7 +22,7 @@ pub fn secp256k1_compressed_pubkey(signing_key: &Secp256k1SigningKey) -> [u8; ID
 }
 
 /// Initialize a plain-secp256k1 (compressed-pubkey) ECDSA vector account.
-pub fn create_initialize_secp256k1_ecdsa(
+pub fn create_initialize_secp256k1(
     payer: &Address,
     compressed_pubkey: &[u8; IDENTITY_LEN],
 ) -> Instruction {
@@ -40,7 +34,7 @@ pub fn create_initialize_secp256k1_ecdsa(
 /// `pre_instructions` or `post_instructions`, so the signature covers it.
 /// Pass `fee_payer` when it is also an account of one of those instructions.
 /// `valid_until` is the last slot it may land in; `None` for no expiry.
-pub fn sign_advance_instructions_secp256k1_ecdsa(
+pub fn sign_advance_instructions_secp256k1(
     signing_key: &Secp256k1SigningKey,
     nonce: &[u8; 32],
     pre_instructions: &[Instruction],
@@ -51,15 +45,15 @@ pub fn sign_advance_instructions_secp256k1_ecdsa(
     let identity = secp256k1_compressed_pubkey(signing_key);
     let signer = AdvanceSigner::new(&SECP256K1, &identity);
     let message = advance_message(
-        valid_until,
         &[(signer, *nonce)],
         pre_instructions,
         post_instructions,
         fee_payer,
+        valid_until,
     );
     let (signature, _recid) = signing_key
         .sign_prehash(&Sha256::digest(signed(&message)))
         .expect("secp256k1 signing failed");
     let signature = signature.to_bytes();
-    create_advance_instructions(valid_until, &message, &[(signer, &signature)])
+    create_advance_instructions(&message, &[(signer, &signature)], valid_until)
 }

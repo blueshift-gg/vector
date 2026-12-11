@@ -3,8 +3,6 @@ import { PublicKey } from "@solana/web3.js";
 import {
   WINTERNITZ,
   VECTOR_HEADER_LEN,
-  RejectedError,
-  VectorError,
   createInitializeWinternitz,
   createPassthroughInstruction,
   createCloseSubinstruction,
@@ -12,7 +10,6 @@ import {
   createAdvanceInstructions,
   advanceMessage,
 } from "../src/index.js";
-import { verifyAdvanceSignature } from "./helpers.js";
 
 test("Winternitz account and rotation message match Rust", () => {
   // Shared with tests/winternitz.rs.
@@ -26,7 +23,7 @@ test("Winternitz account and rotation message match Rust", () => {
 
   const initialize = createInitializeWinternitz(receiver, publicKey);
   expect(initialize.keys[1].pubkey.toString()).toBe(pda.toString());
-  expect(Array.from(initialize.data)).toEqual([2, ...WINTERNITZ.verifier.toBytes(), ...identity]);
+  expect(Array.from(initialize.data)).toEqual([2, ...WINTERNITZ.toBytes(), ...identity]);
 
   const nextKey = new Uint8Array(41).fill(7);
   const passthrough = createPassthroughInstruction([{ scheme: WINTERNITZ, identity }], [
@@ -42,7 +39,7 @@ test("Winternitz account and rotation message match Rust", () => {
   // signature; the advance only the expiry (u64 LE, here never).
   const signature = new Uint8Array(849).fill(5);
   const [verify, advance] = createAdvanceInstructions(message, [{ scheme: WINTERNITZ, identity, nextKey, signature }]);
-  expect(verify.programId.equals(WINTERNITZ.verifier)).toBe(true);
+  expect(verify.programId.equals(WINTERNITZ)).toBe(true);
   expect(verify.keys.map((key) => key.pubkey)).toEqual([pda, new PublicKey(message)]);
   expect(verify.keys.some((key) => key.isSigner || key.isWritable)).toBe(false);
   expect(Array.from(verify.data)).toEqual([1, ...nextKey, ...signature]);
@@ -52,15 +49,4 @@ test("Winternitz account and rotation message match Rust", () => {
     createAdvanceInstructions(message, [{ scheme: WINTERNITZ, identity, nextKey, signature }], 77n)[1].data.subarray(1)
   ).toEqual(Uint8Array.of(77, 0, 0, 0, 0, 0, 0, 0));
 
-  // A key that changes signs over its own nonce only, as on chain.
-  const overNonceAccount = () =>
-    verifyAdvanceSignature(
-      { scheme: WINTERNITZ, identity, nextKey, nonceAccount: receiver },
-      { account: nonce, vector: nonce },
-      [],
-      [],
-      signature
-    );
-  expect(overNonceAccount).toThrow(RejectedError);
-  expect(overNonceAccount).toThrow(expect.objectContaining({ code: VectorError.KeyRotates }));
 });

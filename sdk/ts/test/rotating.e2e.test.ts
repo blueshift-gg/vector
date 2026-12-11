@@ -1,7 +1,6 @@
 /**
  * Winternitz and XMSS against a validator: rotation, the XMSS leaf counter,
- * and the program's refusals. Each message is checked with the offline
- * verifier before it is sent.
+ * and the programs' refusals.
  *
  * Signing here uses the `/hazmat` keys of `@blueshift-gg/solana-winternitz`
  * and `@blueshift-gg/solana-xmss`, which pick the leaf by hand and record
@@ -29,9 +28,9 @@ import {
   xmssNextKey,
   signAdvanceInstructionsWinternitz,
   signAdvanceInstructionsXmss,
-  RejectedError,
+  advanceMessage,
 } from "../src/index.js";
-import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx, verifyAdvanceSignature } from "./helpers.js";
+import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
 
 const fill = (bytes: Uint8Array) => {
   crypto.getRandomValues(bytes);
@@ -100,14 +99,10 @@ describe("vector-rotating", () => {
         post,
         feePayer.publicKey
       );
-      // The Verify: the message, the tag, the next key, then the signature.
-      const signature = advance[0].data.subarray(1 + pub[0].length);
-      const message = verifyAdvanceSignature(
-        { scheme: WINTERNITZ, identity, nextKey: pub[signer + 1], current: await onChain(connection, pda) },
-        nonce,
+      const message = advanceMessage(
+        [{ scheme: WINTERNITZ, identity, nextKey: pub[signer + 1], nonce }],
         [],
         post,
-        signature,
         feePayer.publicKey
       );
       await sendTx(connection, [...advance, ...post], [feePayer]);
@@ -158,7 +153,7 @@ describe("vector-rotating", () => {
       [feePayer]
     );
 
-    /** Sign `leaf` of `key`, leaving the account at `nextKey`, and check it offline. */
+    /** Sign `leaf` of `key`, leaving the account at `nextKey`: the transaction and its message. */
     const advance = async (
       key: typeof first,
       leaf: number,
@@ -167,45 +162,31 @@ describe("vector-rotating", () => {
     ) => {
       const { nonce } = await fetchVectorAccount(connection, XMSS, identity);
       const ixs = signAdvanceInstructionsXmss(at(key, leaf), identity, nonce, nextKey, [], post, feePayer.publicKey);
-      const current = await onChain(connection, pda);
-      const check = () =>
-        verifyAdvanceSignature(
-          { scheme: XMSS, identity, nextKey, current },
-          nonce,
-          [],
-          post,
-          ixs[0].data.subarray(1 + identity.length),
-          feePayer.publicKey
-        );
-      return { transaction: [...ixs, ...post], check };
+      const message = advanceMessage([{ scheme: XMSS, identity, nextKey, nonce }], [], post, feePayer.publicKey);
+      return { transaction: [...ixs, ...post], message };
     };
 
     // Leaf 0 keeps the key; the counter moves to 1.
     let a = await advance(first, 0, xmssNextKey(firstKey, 1));
-    a.check();
     await sendTx(connection, a.transaction, [feePayer]);
     expect(await onChain(connection, pda)).toEqual(xmssNextKey(firstKey, 1));
 
     // Leaves may be skipped: 3 signs, and 1 and 2 are spent with it.
     a = await advance(first, 3, xmssNextKey(firstKey, 4));
-    a.check();
     await sendTx(connection, a.transaction, [feePayer]);
     expect(await onChain(connection, pda)).toEqual(xmssNextKey(firstKey, 4));
 
-    // Leaf 2 is below the counter: the offline verifier and the program's
-    // verifier both refuse it, before any hashing.
+    // Leaf 2 is below the counter: its verifier refuses it, before any
+    // hashing.
     a = await advance(first, 2, xmssNextKey(firstKey, 3));
-    expect(a.check).toThrow(RejectedError);
     await expect(sendTx(connection, a.transaction, [feePayer])).rejects.toThrow(custom(XmssError.LeafUsed));
 
     // The counter moves to the leaf after the one that signed, no other.
     a = await advance(first, 5, xmssNextKey(firstKey, 5));
-    expect(a.check).toThrow();
     await expect(sendTx(connection, a.transaction, [feePayer])).rejects.toThrow();
 
     // The last leaf cannot keep the key.
     a = await advance(first, 255, xmssNextKey(firstKey, 256));
-    expect(a.check).toThrow(RejectedError);
     await expect(sendTx(connection, a.transaction, [feePayer])).rejects.toThrow(
       custom(XmssError.TreeExhausted)
     );
@@ -216,14 +197,12 @@ describe("vector-rotating", () => {
       createWithdrawSubinstruction(XMSS, identity, feePayer.publicKey, 1_000n),
     ]);
     a = await advance(first, 4, xmssNextKey(secondKey, 0), [withdraw]);
-    const message = a.check();
     await sendTx(connection, a.transaction, [feePayer]);
     expect(await onChain(connection, pda)).toEqual(xmssNextKey(secondKey, 0));
-    expect((await fetchVectorAccount(connection, XMSS, identity)).nonce).toEqual(message);
+    expect((await fetchVectorAccount(connection, XMSS, identity)).nonce).toEqual(a.message);
 
     // The account is still named by the first key; the second signs now.
     a = await advance(second, 0, xmssNextKey(secondKey, 1));
-    a.check();
     await sendTx(connection, a.transaction, [feePayer]);
     expect(await onChain(connection, pda)).toEqual(xmssNextKey(secondKey, 1));
   });

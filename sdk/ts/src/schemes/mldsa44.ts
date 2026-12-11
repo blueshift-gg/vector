@@ -11,10 +11,9 @@ import { shake256 } from "@noble/hashes/sha3";
 import { genCrystals, XOF128 } from "@noble/post-quantum/_crystals.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 
-import { Scheme, checkEntry } from "../scheme.js";
+import { Scheme } from "../scheme.js";
 import { createInitializeFromInstructions, createAdvanceInstructions } from "../instructions.js";
 import { advanceMessage, signed } from "../message.js";
-import { bytesEqual } from "../bytes.js";
 
 /** ML-DSA-44 public key length. */
 export const MLDSA44_PUBLIC_KEY_LEN = 1312;
@@ -23,25 +22,8 @@ export const MLDSA44_IDENTITY_LEN = 20544;
 /** Length of a signature. */
 export const MLDSA44_SIGNATURE_LEN = 2420;
 
-/** The ML-DSA-44 verifier program. */
-export const MLDSA44_VERIFIER = new PublicKey("8pDjwAqThtE93dqcF4oa9ijsnQyiZV7qBcTuqJ6Hh59x");
-
-/**
- * ML-DSA-44. The identity is {@link mldsa44Identity} of the public key.
- * Offline, its check takes the public key itself, a signer's `current`:
- * a prepared key does not give the public key back.
- */
-export const MLDSA44: Scheme = {
-  verifier: MLDSA44_VERIFIER,
-  verify(publicKey, entry, identity) {
-    checkEntry({ key: MLDSA44_PUBLIC_KEY_LEN, signature: MLDSA44_SIGNATURE_LEN }, publicKey, entry);
-    // The empty context, as on chain.
-    return (
-      bytesEqual(mldsa44Identity(publicKey), identity) &&
-      ml_dsa44.verify(entry.signature, signed(entry.message), publicKey)
-    );
-  },
-};
+/** ML-DSA-44. The identity is {@link mldsa44Identity} of the public key. */
+export const MLDSA44: Scheme = new PublicKey("8pDjwAqThtE93dqcF4oa9ijsnQyiZV7qBcTuqJ6Hh59x");
 
 // ── The prepared key ─────────────────────────────────────────────────
 //
@@ -49,7 +31,7 @@ export const MLDSA44: Scheme = {
 // each of the N coefficients, five u32 LE, `A[i][0..4]` (FIPS 204 ExpandA)
 // and `NTT(t1[i] * 2^D)`, each times `-f`, a factor its verifier's inverse
 // transform leaves out; then `tr`, the 64-byte hash of the public key.
-// Checked against it by `test/verify.test.ts` and `fixtures/vectors.json`.
+// Checked against it by `fixtures/vectors.json`.
 
 const N = 256;
 const Q = 8380417;
@@ -152,14 +134,14 @@ export function createInitializeMlDsa44(
       newAccountPubkey: scratch,
       lamports,
       space: MLDSA44_IDENTITY_LEN,
-      programId: MLDSA44_VERIFIER,
+      programId: MLDSA44,
     }),
     // `Prepare`: the public key.
-    new TransactionInstruction({ programId: MLDSA44_VERIFIER, keys: [scratchSigns], data: Buffer.from(publicKey) }),
+    new TransactionInstruction({ programId: MLDSA44, keys: [scratchSigns], data: Buffer.from(publicKey) }),
     ...createInitializeFromInstructions(payer, MLDSA44, mldsa44Identity(publicKey), scratch),
     // `Close`: no data.
     new TransactionInstruction({
-      programId: MLDSA44_VERIFIER,
+      programId: MLDSA44,
       keys: [scratchSigns, { pubkey: payer, isSigner: false, isWritable: true }],
       data: Buffer.alloc(0),
     }),

@@ -5,25 +5,13 @@
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
-import { Scheme, checkEntry } from "../scheme.js";
+import { Scheme } from "../scheme.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { sha256 } from "../bytes.js";
 import { advanceMessage, signed } from "../message.js";
 
-/** The plain secp256k1 ECDSA verifier program. */
-export const SECP256K1_VERIFIER = new PublicKey("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
-
 /** Plain secp256k1 ECDSA. The identity is the 33-byte compressed pubkey. */
-export const SECP256K1: Scheme = {
-  verifier: SECP256K1_VERIFIER,
-  verify(key, entry) {
-    checkEntry({ key: 33, signature: 64 }, key, entry);
-    // A high-S signature is accepted, as it is on chain.
-    return secp256k1.verify(entry.signature, sha256(signed(entry.message)), key, {
-      lowS: false,
-    });
-  },
-};
+export const SECP256K1: Scheme = new PublicKey("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
 
 /** The 33-byte compressed public key (the identity) of a private key. */
 export function secp256k1CompressedPubkey(privateKey: Uint8Array): Uint8Array {

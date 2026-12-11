@@ -9,13 +9,10 @@
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { falcon512 as nobleFalcon } from "@noble/post-quantum/falcon.js";
 
-import { Scheme, checkEntry } from "../scheme.js";
+import { Scheme } from "../scheme.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { advanceMessage, signed } from "../message.js";
-import { readU16LE, writeU16LE } from "../bytes.js";
-
-/** The Falcon-512 verifier program. */
-export const FALCON512_VERIFIER = new PublicKey("EziKVYLrMyDsHi8TLtKD6LQEkwAEa8eyCrywGJAL2CfJ");
+import { writeU16LE } from "../bytes.js";
 
 /** Length of the wire public key: a header byte, then 512 coefficients of 14 bits. */
 export const FALCON512_PUBLIC_KEY_LEN = 897;
@@ -25,27 +22,14 @@ export const FALCON512_IDENTITY_LEN = 1024;
 export const FALCON512_SIGNATURE_LEN = 666;
 
 /** Falcon-512. The identity is {@link falcon512Identity} of the wire public key. */
-export const FALCON512: Scheme = {
-  verifier: FALCON512_VERIFIER,
-  verify(prepared, entry) {
-    checkEntry({ key: FALCON512_IDENTITY_LEN, signature: FALCON512_SIGNATURE_LEN }, prepared, entry);
-    // The compressed stream never ends in a zero byte, so trailing zeros are
-    // padding.
-    let end = entry.signature.length;
-    while (end > 0 && entry.signature[end - 1] === 0) end--;
-    return nobleFalcon.verify(
-      entry.signature.subarray(0, end),
-      signed(entry.message),
-      falcon512WirePubkey(prepared)
-    );
-  },
-};
+export const FALCON512: Scheme = new PublicKey("EziKVYLrMyDsHi8TLtKD6LQEkwAEa8eyCrywGJAL2CfJ");
 
 // ── The prepared key ─────────────────────────────────────────────────
 //
 // As `solana-falcon512`'s `prepare_pubkey`: the key's polynomial `h` in
 // Z_q[x]/(x^N + 1), evaluated at the N odd powers of `PSI` in bit-reversed
-// order, each times 1/N. Checked against it by `fixtures/vectors.json`.
+// order, each times 1/N. Checked against it on chain by
+// `test/falcon512.e2e.test.ts`.
 
 const N = 512;
 const Q = 12289;
@@ -90,31 +74,6 @@ export function falcon512Identity(wirePubkey: Uint8Array): Uint8Array {
   const prepared = new Uint8Array(FALCON512_IDENTITY_LEN);
   ROOTS.forEach((root, i) => writeU16LE(prepared, (evaluate(h, root) * N_INV) % Q, 2 * i));
   return prepared;
-}
-
-/** The wire public key of a prepared one: {@link falcon512Identity}, undone. */
-export function falcon512WirePubkey(prepared: Uint8Array): Uint8Array {
-  if (prepared.length !== FALCON512_IDENTITY_LEN) {
-    throw new Error("Not a prepared Falcon-512 public key");
-  }
-  const values = indices.map((i) => readU16LE(prepared, 2 * i));
-  if (values.some((value) => value >= Q)) {
-    throw new Error("Not a prepared Falcon-512 public key");
-  }
-  // h[j] = sum(prepared[i] * ROOTS[i]^-j): the 1/N is already in.
-  const inverses = ROOTS.map((root) => pow(root, Q - 2));
-  const powers = inverses.map(() => 1);
-  const bits = indices
-    .map(() => {
-      const coefficient = values.reduce((sum, value, i) => (sum + value * powers[i]) % Q, 0);
-      inverses.forEach((inverse, i) => (powers[i] = (powers[i] * inverse) % Q));
-      return coefficient.toString(2).padStart(14, "0");
-    })
-    .join("");
-  const wire = new Uint8Array(FALCON512_PUBLIC_KEY_LEN);
-  wire[0] = PUBLIC_KEY_HEADER;
-  for (let i = 1; i < wire.length; i++) wire[i] = parseInt(bits.slice(8 * (i - 1), 8 * i), 2);
-  return wire;
 }
 
 // ── Keys, accounts and signatures ────────────────────────────────────

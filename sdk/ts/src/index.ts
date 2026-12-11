@@ -19,7 +19,6 @@
 export * from "./scheme.js";
 export * from "./instructions.js";
 export * from "./message.js";
-export * from "./verify.js";
 export * from "./transaction.js";
 
 export * from "./schemes/ed25519.js";
