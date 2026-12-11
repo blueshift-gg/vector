@@ -5,21 +5,21 @@
 //! checks no signature: an account names the verifier program of its scheme.
 //! An account is named by its verifier and its identity, the key it was
 //! created with: the PDA seeds are `["vector", sha256(verifier ||
-//! identity)]`. A [`Scheme`] is its verifier program.
+//! identity)]`. A scheme is its verifier program's address.
 //!
 //! This crate depends on the program crates, so the program IDs, the
 //! account header, the discriminators and the lengths are the programs' own.
 //!
 //! # Layout
 //!
-//! - `scheme`: [`Scheme`], the [`VectorAccount`] header, and canonical PDA
+//! - `scheme`: the [`VectorAccount`] header, and canonical PDA
 //!   derivation ([`find_vector_pda`]).
 //! - `instructions`: builders for every scheme
 //!   ([`create_initialize_instruction`], [`create_advance_instructions`],
 //!   [`create_passthrough_instruction`], close/withdraw sub-instructions).
 //! - `message`: [`advance_message`], what every key of an advance signs,
 //!   and each account's next nonce.
-//! - one module for each verifier, with its [`Scheme`], its identity, its
+//! - one module for each verifier, with its address, its identity, its
 //!   `initialize` builder, and a signer where this crate has one.
 //!
 //! Everything is exported at the crate root.

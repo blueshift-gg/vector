@@ -7,7 +7,7 @@
 //! [`signed`]: crate::signed
 //! [`create_advance_instructions`]: crate::create_advance_instructions
 
-use crate::{create_initialize_instruction, Scheme};
+use crate::create_initialize_instruction;
 use pinocchio::error::ProgramError;
 use solana_address::Address;
 use solana_instruction::Instruction;
@@ -20,7 +20,7 @@ pub use vector_falcon512::{
 
 /// Falcon-512. The identity is [`falcon512_identity`] of the wire public
 /// key.
-pub const FALCON512: Scheme = vector_falcon512::ID;
+pub const FALCON512: Address = vector_falcon512::ID;
 
 /// The identity of the account of a Falcon-512 key: the prepared key. Fails
 /// for a key that is not one.

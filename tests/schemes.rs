@@ -12,8 +12,8 @@ use solana_system_interface::instruction::transfer;
 use vector_core::{
     create_advance_instructions, create_initialize_instruction, create_passthrough_instruction,
     find_system_pda, find_vector_pda, vector_seed, AdvanceSigner, NonceAccount, PassthroughSigner,
-    Scheme, VectorAccount, VectorError, CLOSE_DISCRIMINATOR, CLOSE_NONCE_DISCRIMINATOR, ED25519,
-    EIP191, FALCON512, FALCON512_PUBLIC_KEY_LEN, FALCON512_SIGNATURE_LEN, INITIALIZE_DISCRIMINATOR,
+    VectorAccount, VectorError, CLOSE_DISCRIMINATOR, CLOSE_NONCE_DISCRIMINATOR, ED25519, EIP191,
+    FALCON512, FALCON512_PUBLIC_KEY_LEN, FALCON512_SIGNATURE_LEN, INITIALIZE_DISCRIMINATOR,
     INITIALIZE_NONCE_DISCRIMINATOR, MAX_PASSTHROUGH_SIGNERS, MAX_PERMITTED_DATA_INCREASE, MLDSA44,
     MLDSA44_IDENTITY_LEN, PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS, XMSS_PUBLIC_KEY_LEN,
 };
@@ -23,7 +23,7 @@ use crate::common::{account_len, build_vector_account, mollusk, process_transact
 const KEY: [u8; 32] = [7; 32];
 
 /// Every scheme, by the name the fixture gives its verifier.
-const SCHEMES: [(&str, Scheme); 7] = [
+const SCHEMES: [(&str, Address); 7] = [
     ("ed25519", ED25519),
     ("mldsa44", MLDSA44),
     ("falcon512", FALCON512),
@@ -34,7 +34,10 @@ const SCHEMES: [(&str, Scheme); 7] = [
 ];
 
 /// `Initialize` of `KEY` under `scheme`, on the account at `address`.
-fn initialize(scheme: &Scheme, address: Option<Address>) -> mollusk_svm::result::InstructionResult {
+fn initialize(
+    scheme: &Address,
+    address: Option<Address>,
+) -> mollusk_svm::result::InstructionResult {
     let (system_program, system_program_account) = keyed_account_for_system_program();
     let payer = Address::new_unique();
     let mut initialize = create_initialize_instruction(&payer, scheme, &KEY);

@@ -11,7 +11,6 @@ import { shake256 } from "@noble/hashes/sha3";
 import { genCrystals, XOF128 } from "@noble/post-quantum/_crystals.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 
-import { Scheme } from "../scheme.js";
 import { createInitializeFromInstructions, createAdvanceInstructions } from "../instructions.js";
 import { advanceMessage, signed } from "../message.js";
 
@@ -23,7 +22,7 @@ export const MLDSA44_IDENTITY_LEN = 20544;
 export const MLDSA44_SIGNATURE_LEN = 2420;
 
 /** ML-DSA-44. The identity is {@link mldsa44Identity} of the public key. */
-export const MLDSA44: Scheme = new PublicKey("8pDjwAqThtE93dqcF4oa9ijsnQyiZV7qBcTuqJ6Hh59x");
+export const MLDSA44 = new PublicKey("8pDjwAqThtE93dqcF4oa9ijsnQyiZV7qBcTuqJ6Hh59x");
 
 // ── The prepared key ─────────────────────────────────────────────────
 //

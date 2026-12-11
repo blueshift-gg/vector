@@ -4,7 +4,7 @@
 
 use crate::{
     advance_message, create_advance_instructions, create_initialize_instruction, signed,
-    AdvanceSigner, Scheme,
+    AdvanceSigner,
 };
 use k256::ecdsa::{signature::hazmat::PrehashSigner, SigningKey as Secp256k1SigningKey};
 use sha2::{Digest, Sha256};
@@ -13,7 +13,7 @@ use solana_instruction::Instruction;
 use vector_secp256k1::IDENTITY_LEN;
 
 /// Plain secp256k1 ECDSA. The identity is the 33-byte compressed pubkey.
-pub const SECP256K1: Scheme = vector_secp256k1::ID;
+pub const SECP256K1: Address = vector_secp256k1::ID;
 
 /// 33-byte sec1-compressed secp256k1 public key (the identity).
 pub fn secp256k1_compressed_pubkey(signing_key: &Secp256k1SigningKey) -> [u8; IDENTITY_LEN] {

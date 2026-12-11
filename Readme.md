@@ -92,7 +92,7 @@ Vector is one program, `vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV`, for every 
 
 A verifier's instruction is `Verify`, with no discriminator (see [What a `Verify` carries](#what-a-verify-carries)). It reads the key at offset 112 of its first account, after the header. Only [ML-DSA-44](#ml-dsa-44) has two more, to prepare its key.
 
-[`crates/verifier`](crates/verifier/) is the contract the two programs share (that offset, the `Verify`'s accounts and data, the `vector:` prefix) and the `Verify` handler every verifier runs: a new verifier program is its ID and one `verify(identity, entry)` function. [`crates/core`](crates/core/) (`vector-core`) is the client side: the builders and the message, and one module per verifier with its `Scheme`, its identity and its `initialize` builder.
+[`crates/verifier`](crates/verifier/) is the contract the two programs share (that offset, the `Verify`'s accounts and data, the `vector:` prefix) and the `Verify` handler every verifier runs: a new verifier program is its ID and one `verify(identity, entry)` function. [`crates/core`](crates/core/) (`vector-core`) is the client side: the builders and the message, and one module per verifier with its address, its identity and its `initialize` builder.
 
 | Verifier | Identity (the stored key) | Signature | Next key | What the key signs |
 |----------|---------------------------|-----------|----------|--------------------|
@@ -444,7 +444,7 @@ Because the signed message commits to the entire transaction, the recipient and 
 
 ## Client SDKs
 
-Both SDKs are the same few functions. They build instructions and the message a key signs; they do not judge a transaction: the programs do. A `Scheme` (`ED25519`, `SECP256K1`, `EIP191`, `FALCON512`, `MLDSA44`, `WINTERNITZ`, `XMSS`) is the address of its verifier program. A signer of an advance is an `AdvanceSigner`: its scheme and identity, a nonce account if it signs over one, and a next key if its key rotates. The message takes each with the nonce it signs over. `valid_until` is optional and the last argument everywhere, and none means no expiry.
+Both SDKs are the same few functions. They build instructions and the message a key signs; they do not judge a transaction: the programs do. A scheme (`ED25519`, `SECP256K1`, `EIP191`, `FALCON512`, `MLDSA44`, `WINTERNITZ`, `XMSS`) is the address of its verifier program. A signer of an advance is an `AdvanceSigner`: its scheme and identity, a nonce account if it signs over one, and a next key if its key rotates. The message takes each with the nonce it signs over. `valid_until` is optional and the last argument everywhere, and none means no expiry.
 
 | | Rust (`vector-core`) | TypeScript (`@blueshift-gg/vector`) |
 |---|---|---|
@@ -533,7 +533,7 @@ The message computed at sign time **is** the nonce after that advance lands, so 
 
 ## Build
 
-Build each program with `cargo build-sbf --arch v0 --manifest-path programs/<name>/Cargo.toml`: `vector`, and the verifiers `ed25519`, `secp256k1`, `eip191`, `falcon512`, `mldsa44`, `winternitz` and `xmss`. The Vector program is 38,856 bytes. The `--arch v0` matters from `cargo-build-sbf` 4.4 on, which builds SBPF v3 by default: dependencies call `sol_sha256`, `sol_keccak256`, `sol_curve_multiscalar_mul` and `sol_secp256k1_recover` as dynamic syscalls, which a v3 build does not link. None is deployed.
+Build each program with `cargo build-sbf --arch v0 --manifest-path programs/<name>/Cargo.toml`: `vector`, and the verifiers `ed25519`, `secp256k1`, `eip191`, `falcon512`, `mldsa44`, `winternitz` and `xmss`. The Vector program is 38,880 bytes. The `--arch v0` matters from `cargo-build-sbf` 4.4 on, which builds SBPF v3 by default: dependencies call `sol_sha256`, `sol_keccak256`, `sol_curve_multiscalar_mul` and `sol_secp256k1_recover` as dynamic syscalls, which a v3 build does not link. None is deployed.
 
 ## License
 MIT

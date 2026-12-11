@@ -6,7 +6,7 @@
 //! bytes, which the verifier expands on chain as the account is created
 //! ([`create_initialize_mldsa44`]).
 
-use crate::{create_initialize_from_instructions, Scheme, SYSTEM_PROGRAM_ID};
+use crate::{create_initialize_from_instructions, SYSTEM_PROGRAM_ID};
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 
@@ -16,7 +16,7 @@ pub use vector_mldsa44::{
 };
 
 /// ML-DSA-44. The identity is [`mldsa44_identity`] of the public key.
-pub const MLDSA44: Scheme = vector_mldsa44::ID;
+pub const MLDSA44: Address = vector_mldsa44::ID;
 
 /// The identity of the account of an ML-DSA-44 key: the public key
 /// prepared.

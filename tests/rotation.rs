@@ -10,8 +10,8 @@ use solana_xmss as xmss;
 use vector_core::{
     advance_message, create_advance_instructions, create_close_subinstruction,
     create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda, signed_nonce,
-    xmss_identity, xmss_next_key, AdvanceSigner, PassthroughSigner, Scheme, VectorAccount,
-    VectorError, PROGRAM_ID, WINTERNITZ, XMSS,
+    xmss_identity, xmss_next_key, AdvanceSigner, PassthroughSigner, VectorAccount, VectorError,
+    PROGRAM_ID, WINTERNITZ, XMSS,
 };
 use vector_winternitz::WinternitzError;
 use vector_xmss::XmssError;
@@ -49,7 +49,7 @@ fn xmss_rotates_without_moving_the_account() {
     round_trip::<xmss::hazmat::SecretKey>(&XMSS, xmss, |signature| signature.as_bytes().to_vec());
 }
 
-fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signature) -> Vec<u8>) {
+fn round_trip<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Signature) -> Vec<u8>) {
     let directory = tempfile::tempdir().unwrap();
     let mut first = SigningKey::<K>::create(directory.path().join("first.key")).unwrap();
     let mut second = SigningKey::<K>::create(directory.path().join("second.key")).unwrap();
@@ -565,7 +565,7 @@ fn xmss_account_closes() {
 /// `Close` empties the account like any other. Created again, it starts over at its first key (and, for XMSS,
 /// leaf 0) with a fresh nonce, so no advance signed before verifies: only a
 /// signer that kept its record of used keys and leaves may sign for it.
-fn closes<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signature) -> Vec<u8>) {
+fn closes<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Signature) -> Vec<u8>) {
     let store = identity;
     let directory = tempfile::tempdir().unwrap();
     let mollusk = mollusk();
@@ -580,7 +580,7 @@ fn closes<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signature
 
     // Each attempt signs with a key of its own, over an account of its own,
     // so no one-time key signs twice.
-    let attempt = |name: &str, action: fn(&Scheme, &[u8], &Address, u64) -> Instruction| {
+    let attempt = |name: &str, action: fn(&Address, &[u8], &Address, u64) -> Instruction| {
         let mut key = SigningKey::<K>::create(directory.path().join(name)).unwrap();
         let identity = store(key.verifying_key().as_ref());
         let (vector, _) = find_vector_pda(scheme, &identity);

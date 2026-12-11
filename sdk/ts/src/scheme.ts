@@ -1,5 +1,5 @@
 /**
- * What every scheme shares: {@link Scheme}, the account header, and PDA
+ * What every scheme shares: the account header and PDA
  * derivation.
  */
 import { Connection, PublicKey } from "@solana/web3.js";
@@ -53,15 +53,6 @@ export const VECTOR_HEADER_LEN = 112;
 
 export const VECTOR_PDA_SEED = new TextEncoder().encode("vector");
 
-// ── Schemes ──────────────────────────────────────────────────────────
-
-/**
- * A signing scheme is the verifier program that checks its signatures. An
- * account's address commits to it. Each scheme's module has its own:
- * `ED25519` and the others.
- */
-export type Scheme = PublicKey;
-
 // ── VectorAccount ────────────────────────────────────────────────────
 
 /** Header of a vector account. The identity follows at offset 112. */
@@ -98,7 +89,7 @@ export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
  * The PDA seed of the account of `scheme` and `identity`: the SHA-256 of
  * the verifier and the identity.
  */
-export function vectorSeed(scheme: Scheme, identity: Uint8Array): Uint8Array {
+export function vectorSeed(scheme: PublicKey, identity: Uint8Array): Uint8Array {
   return sha256(concatBytes(scheme.toBytes(), identity));
 }
 
@@ -108,7 +99,7 @@ export function vectorSeed(scheme: Scheme, identity: Uint8Array): Uint8Array {
  * `["vector", sha256(verifier || identity)]`.
  */
 export function findVectorPda(
-  scheme: Scheme,
+  scheme: PublicKey,
   identity: Uint8Array
 ): [PublicKey, number] {
   return findProgramAddressSync([VECTOR_PDA_SEED, vectorSeed(scheme, identity)], PROGRAM_ID);
@@ -197,7 +188,7 @@ function findProgramAddressSync(
  */
 export async function fetchVectorAccount(
   connection: Connection,
-  scheme: Scheme,
+  scheme: PublicKey,
   identity: Uint8Array
 ): Promise<VectorAccount> {
   const [pda] = findVectorPda(scheme, identity);

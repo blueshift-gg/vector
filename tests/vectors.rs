@@ -30,13 +30,13 @@ use vector_core::{
     create_withdraw_subinstruction, ed25519_pubkey, eip191_envelope_hash, eip191_eth_address,
     falcon512_identity, find_system_pda, find_vector_pda, mldsa44_identity,
     secp256k1_compressed_pubkey, signed, signed_nonce, vector_seed, xmss_identity, xmss_next_key,
-    AdvanceSigner, PassthroughSigner, Scheme, Signed, ED25519, EIP191, FALCON512,
-    FALCON512_SIGNATURE_LEN, MLDSA44, PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS,
+    AdvanceSigner, PassthroughSigner, Signed, ED25519, EIP191, FALCON512, FALCON512_SIGNATURE_LEN,
+    MLDSA44, PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS,
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
 const VALID_UNTIL: u64 = 1_234_567;
-const SCHEMES: [Scheme; 7] = [
+const SCHEMES: [Address; 7] = [
     ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS,
 ];
 
@@ -70,7 +70,7 @@ fn instruction_json(instruction: &Instruction) -> Value {
 
 /// Everything about one signer that follows from its key and nonce.
 struct Signer {
-    scheme: Scheme,
+    scheme: Address,
     identity: Vec<u8>,
     nonce: [u8; 32],
     next_key: Vec<u8>,

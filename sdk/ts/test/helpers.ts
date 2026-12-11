@@ -29,7 +29,6 @@ import {
 } from "@solana/spl-token";
 
 import {
-  Scheme,
   V1Limits,
   advanceMessage,
   createV1Transaction,
@@ -138,7 +137,7 @@ export async function sendTx(
 export async function splMintAuthorityRoundTrip(
   connection: Connection,
   feePayer: Keypair,
-  scheme: Scheme,
+  scheme: PublicKey,
   identity: Uint8Array,
   vectorPda: PublicKey,
   currentNonce: Uint8Array,

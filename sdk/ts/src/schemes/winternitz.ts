@@ -5,7 +5,6 @@
  */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 
-import { Scheme } from "../scheme.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { advanceMessage, signedHash } from "../message.js";
 
@@ -20,7 +19,7 @@ export enum WinternitzError {
  * the key that signs next, and every advance carries the one after it as its
  * next key.
  */
-export const WINTERNITZ: Scheme = new PublicKey("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
+export const WINTERNITZ = new PublicKey("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
 
 /** Initialize a stable account with its first signing key. */
 export function createInitializeWinternitz(

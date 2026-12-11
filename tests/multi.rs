@@ -10,8 +10,7 @@ use solana_program_error::ProgramError;
 use vector_core::{
     advance_message, create_advance_instructions, create_passthrough_instruction,
     create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda,
-    sign_advance_instructions_ed25519, AdvanceSigner, PassthroughSigner, Scheme, VectorError,
-    ED25519,
+    sign_advance_instructions_ed25519, AdvanceSigner, PassthroughSigner, VectorError, ED25519,
 };
 
 use crate::common::{
@@ -56,7 +55,7 @@ impl World {
     }
 
     /// A `Passthrough` withdrawing `lamports` from the account to the receiver.
-    fn withdraw(&self, scheme: &Scheme, identity: &[u8], lamports: u64) -> Instruction {
+    fn withdraw(&self, scheme: &Address, identity: &[u8], lamports: u64) -> Instruction {
         let withdraw = create_withdraw_subinstruction(scheme, identity, &self.receiver, lamports);
         create_passthrough_instruction(&[PassthroughSigner::vector(scheme, identity)], &[withdraw])
     }

@@ -3,7 +3,7 @@
 
 use crate::{
     advance_message, create_advance_instructions, create_initialize_instruction, signed,
-    AdvanceSigner, Scheme,
+    AdvanceSigner,
 };
 use ed25519_dalek::{Signer as Ed25519Signer, SigningKey};
 use solana_address::Address;
@@ -11,7 +11,7 @@ use solana_instruction::Instruction;
 use vector_ed25519::IDENTITY_LEN;
 
 /// Ed25519. The identity is the 32-byte public key.
-pub const ED25519: Scheme = vector_ed25519::ID;
+pub const ED25519: Address = vector_ed25519::ID;
 
 /// 32-byte Ed25519 public key (the identity) for a signing key.
 pub fn ed25519_pubkey(signing_key: &SigningKey) -> [u8; IDENTITY_LEN] {

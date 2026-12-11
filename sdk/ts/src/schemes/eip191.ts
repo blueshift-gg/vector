@@ -7,13 +7,12 @@ import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { keccak_256 } from "@noble/hashes/sha3";
 
-import { Scheme } from "../scheme.js";
 import { concatBytes } from "../bytes.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { advanceMessage, signed } from "../message.js";
 
 /** secp256k1 ECDSA in an EIP-191 envelope. The identity is the 20-byte ETH address. */
-export const EIP191: Scheme = new PublicKey("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3");
+export const EIP191 = new PublicKey("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3");
 
 /** The 20-byte Ethereum address (the identity) of a private key. */
 export function eip191EthAddress(privateKey: Uint8Array): Uint8Array {

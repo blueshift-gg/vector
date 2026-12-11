@@ -5,13 +5,12 @@
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
-import { Scheme } from "../scheme.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { sha256 } from "../bytes.js";
 import { advanceMessage, signed } from "../message.js";
 
 /** Plain secp256k1 ECDSA. The identity is the 33-byte compressed pubkey. */
-export const SECP256K1: Scheme = new PublicKey("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
+export const SECP256K1 = new PublicKey("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
 
 /** The 33-byte compressed public key (the identity) of a private key. */
 export function secp256k1CompressedPubkey(privateKey: Uint8Array): Uint8Array {

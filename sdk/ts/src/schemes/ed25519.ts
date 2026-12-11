@@ -2,12 +2,11 @@
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519";
 
-import { Scheme } from "../scheme.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { advanceMessage, signed } from "../message.js";
 
 /** Ed25519. The identity is the 32-byte public key. */
-export const ED25519: Scheme = new PublicKey("7x4nUXXKCHCfg6zCM2eHXcBYFVs7kJWkWqVX5EAR3sNf");
+export const ED25519 = new PublicKey("7x4nUXXKCHCfg6zCM2eHXcBYFVs7kJWkWqVX5EAR3sNf");
 
 /** Ed25519 identity (32-byte public key) for a private key seed. */
 export function ed25519Identity(signingKey: Uint8Array): Uint8Array {

@@ -3,7 +3,7 @@
 
 use crate::{
     advance_message, create_advance_instructions, create_initialize_instruction, signed,
-    AdvanceSigner, Scheme,
+    AdvanceSigner,
 };
 use k256::ecdsa::{signature::hazmat::PrehashSigner, SigningKey as Secp256k1SigningKey};
 use sha3::{Digest, Keccak256};
@@ -12,7 +12,7 @@ use solana_instruction::Instruction;
 use vector_eip191::IDENTITY_LEN;
 
 /// EIP-191. The identity is the 20-byte Ethereum address.
-pub const EIP191: Scheme = vector_eip191::ID;
+pub const EIP191: Address = vector_eip191::ID;
 
 /// 20-byte Ethereum address of an EIP-191 secp256k1 key: the end of the
 /// Keccak-256 of its point, `x || y`.

@@ -5,7 +5,6 @@
  */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 
-import { Scheme } from "../scheme.js";
 import { concatBytes } from "../bytes.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { advanceMessage, signedHash } from "../message.js";
@@ -27,7 +26,7 @@ export enum XmssError {
  * and every advance carries what they become ({@link xmssNextKey}) as its
  * next key.
  */
-export const XMSS: Scheme = new PublicKey("DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P");
+export const XMSS = new PublicKey("DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P");
 
 /**
  * What an XMSS account stores: `publicKey`, and `nextLeaf`, the lowest leaf

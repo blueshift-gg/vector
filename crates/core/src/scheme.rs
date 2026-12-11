@@ -1,4 +1,4 @@
-//! What every scheme shares: [`Scheme`], the program's [`VectorAccount`]
+//! What every scheme shares: [`Address`], the program's [`VectorAccount`]
 //! header, and canonical PDA derivation.
 
 use sha2::{Digest as Sha2Digest, Sha256};
@@ -29,14 +29,9 @@ pub const WITHDRAW_DISCRIMINATOR: u8 = *vector::Withdraw::DISCRIMINATOR;
 pub const PASSTHROUGH_DISCRIMINATOR: u8 = *vector::Passthrough::DISCRIMINATOR;
 pub const INITIALIZE_NONCE_DISCRIMINATOR: u8 = *vector::InitializeNonce::DISCRIMINATOR;
 
-/// A signing scheme is the verifier program that checks its signatures. An
-/// account's address commits to it. Each verifier's module has its own:
-/// [`ED25519`](crate::ED25519) and the others.
-pub type Scheme = Address;
-
 /// The PDA seed of the account of `scheme` and `identity`: the SHA-256 of
 /// the verifier and the identity.
-pub fn vector_seed(scheme: &Scheme, identity: &[u8]) -> [u8; 32] {
+pub fn vector_seed(scheme: &Address, identity: &[u8]) -> [u8; 32] {
     Sha256::new()
         .chain_update(scheme)
         .chain_update(identity)
@@ -47,7 +42,7 @@ pub fn vector_seed(scheme: &Scheme, identity: &[u8]) -> [u8; 32] {
 /// Derive the canonical `(vector_pda, bump)` for a scheme and the identity
 /// its account is created with: what the account first stores after its
 /// header. Seeds: `["vector", sha256(verifier || identity)]`.
-pub fn find_vector_pda(scheme: &Scheme, identity: &[u8]) -> (Address, u8) {
+pub fn find_vector_pda(scheme: &Address, identity: &[u8]) -> (Address, u8) {
     Address::find_program_address(&[VECTOR_SEED, &vector_seed(scheme, identity)], &PROGRAM_ID)
 }
 

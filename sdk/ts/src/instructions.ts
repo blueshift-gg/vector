@@ -11,7 +11,6 @@ import {
 
 import { concatBytes, NEVER_EXPIRES, VALID_UNTIL_LEN, writeU16LE, writeU64LE } from "./bytes.js";
 import {
-  Scheme,
   findSystemPda,
   findVectorPda,
   VECTOR_HEADER_LEN,
@@ -39,7 +38,7 @@ export const MAX_PERMITTED_DATA_INCREASE = 10240;
  */
 export function createInitializeInstruction(
   payer: PublicKey,
-  scheme: Scheme,
+  scheme: PublicKey,
   identity: Uint8Array
 ): TransactionInstruction {
   const [vectorPda] = findVectorPda(scheme, identity);
@@ -65,7 +64,7 @@ export function createInitializeInstruction(
  */
 export function createInitializeFromInstructions(
   payer: PublicKey,
-  scheme: Scheme,
+  scheme: PublicKey,
   identity: Uint8Array,
   source: PublicKey
 ): TransactionInstruction[] {
@@ -84,7 +83,7 @@ export function createInitializeFromInstructions(
  * what the account stores next. The expiry is the advance's, not a signer's.
  */
 export type AdvanceSigner = {
-  scheme: Scheme;
+  scheme: PublicKey;
   /** The identity the account was created with. */
   identity: Uint8Array;
   nonceAccount?: PublicKey;
@@ -160,7 +159,7 @@ export const MAX_PASSTHROUGH_SIGNERS = 16;
  * PDA ({@link findSystemPda}) for what only a system account can do, such as
  * a System `Transfer`.
  */
-export type PassthroughSigner = { scheme: Scheme; identity: Uint8Array; system?: boolean };
+export type PassthroughSigner = { scheme: PublicKey; identity: Uint8Array; system?: boolean };
 
 /**
  * Build a `passthrough`: run `subInstructions` as `signers`, each a vector
@@ -282,7 +281,7 @@ export function createInitializeNonceInstruction(
  * its own it fails: only a passthrough makes the vector account a signer.
  */
 export function createCloseSubinstruction(
-  scheme: Scheme,
+  scheme: PublicKey,
   identity: Uint8Array,
   closeTo: PublicKey
 ): TransactionInstruction {
@@ -303,7 +302,7 @@ export function createCloseSubinstruction(
  * accounts go to `closeTo`, and it is removed.
  */
 export function createCloseNonceSubinstruction(
-  scheme: Scheme,
+  scheme: PublicKey,
   identity: Uint8Array,
   nonceAccount: PublicKey,
   closeTo: PublicKey
@@ -325,7 +324,7 @@ export function createCloseNonceSubinstruction(
  * createCloseSubinstruction}.
  */
 export function createWithdrawSubinstruction(
-  scheme: Scheme,
+  scheme: PublicKey,
   identity: Uint8Array,
   receiver: PublicKey,
   lamports: bigint

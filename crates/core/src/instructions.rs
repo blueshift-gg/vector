@@ -7,10 +7,10 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 
 use crate::scheme::{
-    find_system_pda, find_vector_pda, Scheme, VectorAccount, ADVANCE_DISCRIMINATOR,
-    CLOSE_DISCRIMINATOR, CLOSE_NONCE_DISCRIMINATOR, INITIALIZE_DISCRIMINATOR,
-    INITIALIZE_NONCE_DISCRIMINATOR, INSTRUCTIONS_SYSVAR_ID, MAX_PASSTHROUGH_SIGNERS,
-    PASSTHROUGH_DISCRIMINATOR, PROGRAM_ID, SYSTEM_PROGRAM_ID, WITHDRAW_DISCRIMINATOR,
+    find_system_pda, find_vector_pda, VectorAccount, ADVANCE_DISCRIMINATOR, CLOSE_DISCRIMINATOR,
+    CLOSE_NONCE_DISCRIMINATOR, INITIALIZE_DISCRIMINATOR, INITIALIZE_NONCE_DISCRIMINATOR,
+    INSTRUCTIONS_SYSVAR_ID, MAX_PASSTHROUGH_SIGNERS, PASSTHROUGH_DISCRIMINATOR, PROGRAM_ID,
+    SYSTEM_PROGRAM_ID, WITHDRAW_DISCRIMINATOR,
 };
 
 /// Build an `initialize` instruction for `identity`: the key the account is
@@ -22,7 +22,7 @@ use crate::scheme::{
 /// Data: `[INITIALIZE_DISCRIMINATOR, ...verifier, ...identity]`.
 pub fn create_initialize_instruction(
     payer: &Address,
-    scheme: &Scheme,
+    scheme: &Address,
     identity: &[u8],
 ) -> Instruction {
     let (vector, _bump) = find_vector_pda(scheme, identity);
@@ -47,7 +47,7 @@ pub fn create_initialize_instruction(
 /// Data: `[INITIALIZE_DISCRIMINATOR, ...verifier]`.
 pub fn create_initialize_from_instructions(
     payer: &Address,
-    scheme: &Scheme,
+    scheme: &Address,
     identity: &[u8],
     source: &Address,
 ) -> Vec<Instruction> {
@@ -65,7 +65,7 @@ pub fn create_initialize_from_instructions(
 /// XMSS), the key that signs next.
 #[derive(Clone, Copy, Debug)]
 pub struct AdvanceSigner<'a> {
-    pub scheme: &'a Scheme,
+    pub scheme: &'a Address,
     /// The identity the account was created with.
     pub identity: &'a [u8],
     /// A nonce account of the vector, whose nonce this
@@ -77,7 +77,7 @@ pub struct AdvanceSigner<'a> {
 
 impl<'a> AdvanceSigner<'a> {
     /// A signer whose key never changes.
-    pub fn new(scheme: &'a Scheme, identity: &'a [u8]) -> Self {
+    pub fn new(scheme: &'a Address, identity: &'a [u8]) -> Self {
         Self {
             scheme,
             identity,
@@ -168,7 +168,7 @@ pub(crate) fn advance_instruction(
 /// System `Transfer`.
 #[derive(Clone, Copy, Debug)]
 pub struct PassthroughSigner<'a> {
-    pub scheme: &'a Scheme,
+    pub scheme: &'a Address,
     /// The key the account was created with.
     pub identity: &'a [u8],
     /// Sign as the account's system PDA instead of the account.
@@ -177,7 +177,7 @@ pub struct PassthroughSigner<'a> {
 
 impl<'a> PassthroughSigner<'a> {
     /// The vector account signs.
-    pub fn vector(scheme: &'a Scheme, identity: &'a [u8]) -> Self {
+    pub fn vector(scheme: &'a Address, identity: &'a [u8]) -> Self {
         Self {
             scheme,
             identity,
@@ -186,7 +186,7 @@ impl<'a> PassthroughSigner<'a> {
     }
 
     /// The account's system PDA signs.
-    pub fn system(scheme: &'a Scheme, identity: &'a [u8]) -> Self {
+    pub fn system(scheme: &'a Address, identity: &'a [u8]) -> Self {
         Self {
             scheme,
             identity,
@@ -293,7 +293,7 @@ pub fn create_initialize_nonce_instruction(
 /// [`create_passthrough_instruction`]. On its own it fails: only a
 /// passthrough makes the vector account a signer.
 pub fn create_close_subinstruction(
-    scheme: &Scheme,
+    scheme: &Address,
     identity: &[u8],
     close_to: &Address,
 ) -> Instruction {
@@ -313,7 +313,7 @@ pub fn create_close_subinstruction(
 /// the lamports of one of the vector's nonce accounts go to `close_to`, and
 /// it is removed.
 pub fn create_close_nonce_subinstruction(
-    scheme: &Scheme,
+    scheme: &Address,
     identity: &[u8],
     nonce_account: &Address,
     close_to: &Address,
@@ -333,7 +333,7 @@ pub fn create_close_nonce_subinstruction(
 /// Build a `withdraw` instruction to run inside a
 /// [`create_passthrough_instruction`], like [`create_close_subinstruction`].
 pub fn create_withdraw_subinstruction(
-    scheme: &Scheme,
+    scheme: &Address,
     identity: &[u8],
     receiver: &Address,
     lamports: u64,

@@ -21,13 +21,13 @@ use vector_core::{
     create_initialize_from_instructions, create_initialize_instruction,
     create_initialize_nonce_instruction, create_passthrough_instruction,
     create_withdraw_subinstruction, ed25519_pubkey, find_system_pda, find_vector_pda,
-    sign_advance_instructions_ed25519, vector_seed, PassthroughSigner, Scheme, VectorAccount,
-    VectorError, ED25519, FALCON512, PROGRAM_ID,
+    sign_advance_instructions_ed25519, vector_seed, PassthroughSigner, VectorAccount, VectorError,
+    ED25519, FALCON512, PROGRAM_ID,
 };
 
 use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
 
-const SCHEME: Scheme = ED25519;
+const SCHEME: Address = ED25519;
 
 /// The most an account grows in one instruction.
 const GROWTH: usize = 10_240;

@@ -16,7 +16,7 @@ use spl_token_interface::{
 };
 use vector_core::{
     advance_message, create_passthrough_instruction, find_system_pda, find_vector_pda, vector_seed,
-    AdvanceSigner, PassthroughSigner, Scheme, VectorAccount, ED25519, EIP191, FALCON512, MLDSA44,
+    AdvanceSigner, PassthroughSigner, VectorAccount, ED25519, EIP191, FALCON512, MLDSA44,
     PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS,
 };
 
@@ -106,7 +106,7 @@ pub fn process_transaction(
 }
 
 /// The account header for `identity` at `nonce`.
-fn header(nonce: [u8; 32], scheme: &Scheme, identity: &[u8]) -> Vec<u8> {
+fn header(nonce: [u8; 32], scheme: &Address, identity: &[u8]) -> Vec<u8> {
     let (vector, bump) = find_vector_pda(scheme, identity);
     let (_, system_bump) = find_system_pda(&vector);
     [
@@ -124,7 +124,7 @@ fn header(nonce: [u8; 32], scheme: &Scheme, identity: &[u8]) -> Vec<u8> {
 /// changed since.
 pub fn build_vector_account(
     nonce: [u8; 32],
-    scheme: &Scheme,
+    scheme: &Address,
     identity: &[u8],
     lamports: u64,
     stored_identity: &[u8],
@@ -142,7 +142,7 @@ pub fn build_vector_account(
 /// with `nonce = next_nonce` followed by the unchanged identity.
 pub fn expected_advanced_data(
     next_nonce: [u8; 32],
-    scheme: &Scheme,
+    scheme: &Address,
     identity: &[u8],
     stored_identity: &[u8],
 ) -> Vec<u8> {
@@ -161,7 +161,7 @@ pub fn expected_advanced_data(
 /// `Verify`, then the `advance`. The helper builds the `passthrough` that
 /// hands the mint authority over and passes it in `post`, so the closure
 /// only signs.
-pub fn run_round_trip_spl<F>(scheme: &Scheme, identity: &[u8], sign_advance: F)
+pub fn run_round_trip_spl<F>(scheme: &Address, identity: &[u8], sign_advance: F)
 where
     F: Fn(&[u8; 32], &[Instruction], &[Instruction]) -> Vec<Instruction>,
 {

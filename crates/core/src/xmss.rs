@@ -2,7 +2,7 @@
 //! `solana_xmss::SigningKey`: each key permits 256 signing attempts,
 //! including failed salt sampling.
 
-use crate::{create_initialize_instruction, Scheme};
+use crate::create_initialize_instruction;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use vector_xmss::IDENTITY_LEN;
@@ -13,7 +13,7 @@ pub const XMSS_PUBLIC_KEY_LEN: usize = IDENTITY_LEN - 4;
 /// XMSS. The identity is [`xmss_identity`] of the first key, for good. The
 /// account stores the key and the lowest leaf that may sign next, and every
 /// advance carries what they become ([`xmss_next_key`]) as its next key.
-pub const XMSS: Scheme = vector_xmss::ID;
+pub const XMSS: Address = vector_xmss::ID;
 
 /// What an XMSS account stores: `public_key`, and `next_leaf`, the lowest
 /// leaf of it that may sign next. An advance signed with leaf `n` carries

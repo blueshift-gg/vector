@@ -9,7 +9,6 @@
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { falcon512 as nobleFalcon } from "@noble/post-quantum/falcon.js";
 
-import { Scheme } from "../scheme.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { advanceMessage, signed } from "../message.js";
 import { writeU16LE } from "../bytes.js";
@@ -22,7 +21,7 @@ export const FALCON512_IDENTITY_LEN = 1024;
 export const FALCON512_SIGNATURE_LEN = 666;
 
 /** Falcon-512. The identity is {@link falcon512Identity} of the wire public key. */
-export const FALCON512: Scheme = new PublicKey("EziKVYLrMyDsHi8TLtKD6LQEkwAEa8eyCrywGJAL2CfJ");
+export const FALCON512 = new PublicKey("EziKVYLrMyDsHi8TLtKD6LQEkwAEa8eyCrywGJAL2CfJ");
 
 // ── The prepared key ─────────────────────────────────────────────────
 //
