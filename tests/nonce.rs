@@ -509,3 +509,150 @@ fn close_and_close_nonce_act_for_a_vector_only() {
         );
     }
 }
+
+/// One instruction run alone in slot 1. Mollusk takes the signer flags as
+/// given, so a vector signs here without a `Passthrough`.
+fn alone(
+    instruction: &Instruction,
+    accounts: &[(Address, Account)],
+) -> (mollusk_svm::result::ProgramResult, Vec<(Address, Account)>) {
+    let result = at(1).process_instruction(instruction, accounts);
+    (result.program_result, result.resulting_accounts)
+}
+
+/// The runtime gives the program one account for every position that names
+/// it, and the program borrows account data without the borrow checks. So
+/// each instruction is run with one account in two of the positions it
+/// reads or writes. Each is refused, or does what it does with two
+/// accounts, and never writes through both.
+#[test]
+fn one_account_in_two_positions_is_refused_or_harmless() {
+    use mollusk_svm::result::ProgramResult::{Failure, Success, UnknownError};
+    use solana_instruction::error::InstructionError::UnbalancedInstruction;
+
+    let world = World::new();
+    let [zero, one] = world.nonces;
+    let vector = world.vector;
+    let signer = |address| AccountMeta::new(address, true);
+    let writable = |address| AccountMeta::new(address, false);
+    let instruction = |discriminator: u8, data: &[u8], accounts: Vec<AccountMeta>| {
+        Instruction::new_with_bytes(PROGRAM_ID, &[&[discriminator], data].concat(), accounts)
+    };
+    // The second nonce account as the caller creates it, before
+    // `InitializeNonce`.
+    let mut created = world.accounts.clone();
+    created.retain(|(key, _)| *key != one);
+    created.push((one, Account::new(RENT, NonceAccount::LEN, &PROGRAM_ID)));
+
+    let invalid = Failure(ProgramError::InvalidAccountData);
+    for (instruction, accounts, expected) in [
+        // Withdraw to the vector itself: moves nothing.
+        (
+            instruction(
+                3,
+                &1u64.to_le_bytes(),
+                vec![signer(vector), writable(vector)],
+            ),
+            &world.accounts,
+            Success,
+        ),
+        // Close to the vector itself, or a nonce account to itself: the
+        // lamports would be gone, and the runtime refuses that.
+        (
+            instruction(4, &[], vec![signer(vector), writable(vector)]),
+            &world.accounts,
+            UnknownError(UnbalancedInstruction),
+        ),
+        (
+            instruction(6, &[], vec![signer(vector), writable(zero), writable(zero)]),
+            &world.accounts,
+            UnknownError(UnbalancedInstruction),
+        ),
+        // The vector as its own nonce account.
+        (
+            instruction(
+                6,
+                &[],
+                vec![signer(vector), writable(vector), writable(world.receiver)],
+            ),
+            &world.accounts,
+            invalid.clone(),
+        ),
+        // InitializeNonce with one account as the nonce account and the vector.
+        (
+            instruction(5, &[], vec![signer(one), writable(one)]),
+            &created,
+            invalid.clone(),
+        ),
+        (
+            instruction(5, &[], vec![signer(vector), writable(vector)]),
+            &created,
+            invalid.clone(),
+        ),
+        // Initialize with the vector as its own payer. Neither of the last
+        // two accounts is read before the vector is found complete.
+        (
+            instruction(
+                2,
+                &[],
+                vec![
+                    signer(vector),
+                    writable(vector),
+                    AccountMeta::new_readonly(world.receiver, false),
+                    AccountMeta::new_readonly(world.receiver, false),
+                ],
+            ),
+            &world.accounts,
+            Failure(ProgramError::AccountAlreadyInitialized),
+        ),
+    ] {
+        let (result, after) = alone(&instruction, accounts);
+        assert_eq!(result, expected);
+        assert_eq!(after, *accounts);
+    }
+
+    // A nonce account closed to its vector: the vector is credited.
+    let close = instruction(
+        6,
+        &[],
+        vec![signer(vector), writable(zero), writable(vector)],
+    );
+    let (result, after) = alone(&close, &world.accounts);
+    assert_eq!(result, Success);
+    assert_eq!(account(&after, &zero).lamports, 0);
+    assert_eq!(account(&after, &vector).lamports, FUNDS + RENT);
+
+    // Advance with the vector as its own nonce account: it counts as a second
+    // signer, which has no `Verify`. With one, it is listed twice (see
+    // `advance_refuses_a_vector_listed_twice`).
+    let (mut advance, _) = world.sign(&[(Some(vector), NONCE)], &[]);
+    world.refused(
+        &advance,
+        &world.accounts,
+        1,
+        ProgramError::MissingRequiredSignature,
+    );
+
+    // Advance with a nonce account listed twice, after its vector or as the
+    // vector too.
+    let (mut twice, _) = world.sign(&[World::over(zero)], &[]);
+    twice[1].accounts.insert(2, AccountMeta::new(zero, false));
+    world.refused(&twice, &world.accounts, 1, VectorError::ListedTwice.into());
+    advance[1].accounts[0] = AccountMeta::new(zero, false);
+    advance[1].accounts[1] = AccountMeta::new(zero, false);
+    world.refused(
+        &advance,
+        &world.accounts,
+        1,
+        VectorError::ListedTwice.into(),
+    );
+
+    // Passthrough with one vector as two signers: it signs once, as itself.
+    let signers = [PassthroughSigner::vector(&ED25519, &world.identity); 2];
+    let withdraw = create_withdraw_subinstruction(&ED25519, &world.identity, &world.receiver, 1);
+    let passthrough = create_passthrough_instruction(&signers, &[withdraw]);
+    let (transaction, _) = world.sign(&[(None, NONCE)], &[passthrough]);
+    let (result, after) = world.run(&transaction, &world.accounts);
+    assert_eq!(result, TransactionProgramResult::Success);
+    assert_eq!(account(&after, &world.receiver).lamports, 1_000_001);
+}
