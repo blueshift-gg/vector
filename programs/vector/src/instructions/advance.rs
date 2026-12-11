@@ -108,7 +108,12 @@ impl<'a> Advance<'a> {
         let instructions = Instructions::try_from(self.instructions_sysvar)?;
         let index = usize::from(instructions.load_current_index());
         let advance = instructions.load_instruction_at(index)?;
-        let signers = self.vectors.iter().filter(|a| !is_nonce_account(a)).count();
+        let mut signers = 0;
+        for account in self.vectors.iter() {
+            if !is_nonce_account(account) {
+                signers += 1;
+            }
+        }
         if signers > index {
             return Err(ProgramError::MissingRequiredSignature);
         }
@@ -146,9 +151,12 @@ impl<'a> Advance<'a> {
             // Validates that the vector is listed once: its one signature is
             // for the whole transaction.
 
-            let listed = (0..advance.num_account_metas())
-                .filter(|&index| is_account(&advance, index, &address))
-                .count();
+            let mut listed = 0;
+            for index in 0..advance.num_account_metas() {
+                if is_account(&advance, index, &address) {
+                    listed += 1;
+                }
+            }
             if listed != 1 {
                 return Err(VectorError::ListedTwice.into());
             }
@@ -172,25 +180,35 @@ impl<'a> Advance<'a> {
             let (header, identity) =
                 unsafe { VectorAccount::load_mut(vector.borrow_unchecked_mut())? };
 
-            // Validates this signer's `Verify`: of its verifier, on this account
-            // and on the message. The `Verify`s are not part of what is hashed, so
-            // each part of one is either checked here or hashed below. The message
-            // account's writable flag would be neither, so it must be off.
-            // Accounts after the first two are the verifier's own business.
+            // Validates this signer's `Verify`. The `Verify`s are not part of
+            // what is hashed, so each part of one is either checked here or
+            // hashed below. Accounts after the first two are the verifier's own
+            // business.
 
             let verified = instructions.load_instruction_at(verify)?;
             verify += 1;
-            if verified.get_program_id() != &header.verifier
-                || !is_account(&verified, 0, &address)
-                || !verified
-                    .get_instruction_account_at(1)
-                    .is_ok_and(|message| message.key.as_array() == &named && !message.is_writable())
-            {
+
+            // It is an instruction of this account's verifier.
+            if verified.get_program_id() != &header.verifier {
                 return Err(ProgramError::MissingRequiredSignature);
             }
+            // Its first account is this vector account.
+            if !is_account(&verified, 0, &address) {
+                return Err(ProgramError::MissingRequiredSignature);
+            }
+            // Its second account is the message. The writable flag is not
+            // hashed, so it must be off.
+            let Ok(account) = verified.get_instruction_account_at(1) else {
+                return Err(ProgramError::MissingRequiredSignature);
+            };
+            if account.key.as_array() != &named || account.is_writable() {
+                return Err(ProgramError::MissingRequiredSignature);
+            }
+
             let data = verified.get_instruction_data();
-            let entry = Entry::parse(&named, data, identity.len())
-                .ok_or(ProgramError::InvalidInstructionData)?;
+            let Some(entry) = Entry::parse(&named, data, identity.len()) else {
+                return Err(ProgramError::InvalidInstructionData);
+            };
 
             // Finds the nonce this signature is over, and where the next one is
             // stored.
