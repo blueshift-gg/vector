@@ -2,13 +2,7 @@
 
 use core::mem::{align_of, size_of, MaybeUninit};
 
-use pinocchio::{
-    account::RefMut,
-    error::ProgramError,
-    sysvars::{clock::Clock, slot_hashes, Sysvar},
-    AccountView,
-};
-use solana_nostd_sha256::hashv;
+use pinocchio::{account::RefMut, error::ProgramError, sysvars::slot_hashes, AccountView};
 
 use crate::error::VectorError;
 
@@ -31,9 +25,9 @@ pub const VECTOR_SEED: &[u8] = b"vector";
 ///
 /// The identity follows: the key, as its verifier reads it.
 ///
-/// `Close` refuses the account in its creation slot, so an account closed
-/// and created again starts from a slot hash it never had: its first nonce
-/// is never one it held before.
+/// Only `Close` empties the account, and not in its creation slot: so an
+/// account closed and created again starts from a slot hash it never had,
+/// and its first nonce is never one it held before.
 ///
 /// The system PDA, `[vector address, system_bump]`, belongs to the System
 /// program: `Passthrough` can sign as it, for what only a system account can
@@ -44,7 +38,7 @@ pub struct VectorAccount {
     pub nonce: [u8; 32],
     pub seed: [u8; 32],
     pub verifier: [u8; 32],
-    created: [u8; 8],
+    pub created: [u8; 8],
     pub bump: u8,
     pub system_bump: u8,
     _pad: [u8; 6],
@@ -58,16 +52,6 @@ const _: () = assert!(VectorAccount::HEADER_LEN > NonceAccount::LEN);
 impl VectorAccount {
     /// Length of the header. The identity follows it.
     pub const HEADER_LEN: usize = size_of::<Self>();
-
-    /// The slot the account was created in.
-    pub fn created(&self) -> u64 {
-        u64::from_le_bytes(self.created)
-    }
-
-    /// Record the slot the account is created in.
-    pub fn set_created(&mut self, slot: u64) {
-        self.created = slot.to_le_bytes();
-    }
 
     /// Check that `account` is a vector account, and return a copy of its
     /// header. Every instruction that acts for a vector account loads it
@@ -95,14 +79,6 @@ impl VectorAccount {
             return Err(ProgramError::InvalidAccountData);
         }
         Ok(header)
-    }
-
-    /// Borrow the data of a vector account, to [`split`](Self::split).
-    pub fn borrow(account: &mut AccountView) -> Result<RefMut<'_, [u8]>, ProgramError> {
-        if !account.owned_by(&crate::ID) {
-            return Err(ProgramError::InvalidAccountOwner);
-        }
-        account.try_borrow_mut()
     }
 
     /// Split a vector account's data into its header and its identity.
@@ -167,8 +143,8 @@ pub const NONCE_TAG: &[u8] = b"nonce";
 /// another; the vector account still signs. Its address is any the caller
 /// creates, as for System nonce accounts; `Close` closes it.
 ///
-/// A signature over it is over [`signed`](Self::signed), which takes in the
-/// vector's own nonce too: moving that nonce cancels every signature
+/// A signature over it is over `SHA256(its nonce || the vector's)`, which
+/// takes in the vector's own nonce too: moving that nonce cancels every signature
 /// outstanding over every one of the vector's nonce accounts.
 ///
 /// Its first nonce takes in the slot hash of the slot it is created in, and
@@ -187,20 +163,11 @@ pub const NONCE_TAG: &[u8] = b"nonce";
 pub struct NonceAccount {
     pub nonce: [u8; 32],
     pub vector: [u8; 32],
-    created: [u8; 8],
+    pub created: [u8; 8],
 }
 
 impl NonceAccount {
     pub const LEN: usize = size_of::<Self>();
-
-    /// A nonce account at `address` of the vector at `vector`, created now.
-    pub fn new(address: &[u8; 32], vector: [u8; 32]) -> Result<Self, ProgramError> {
-        Ok(Self {
-            nonce: hashv(&[NONCE_TAG, address, &latest_slot_hash()?]),
-            vector,
-            created: Clock::get()?.slot.to_le_bytes(),
-        })
-    }
 
     /// Whether `account` is a nonce account: the program's, and [`LEN`](Self::LEN) bytes.
     pub fn is(account: &AccountView) -> bool {
@@ -231,10 +198,5 @@ impl NonceAccount {
             return Err(VectorError::FreshNonce.into());
         }
         Ok(nonce)
-    }
-
-    /// What the vector's key signs over: `SHA256(nonce || vector's nonce)`.
-    pub fn signed(&self, vector_nonce: &[u8; 32]) -> [u8; 32] {
-        hashv(&[&self.nonce, vector_nonce])
     }
 }

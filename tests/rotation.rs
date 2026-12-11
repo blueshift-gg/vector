@@ -562,8 +562,7 @@ fn xmss_account_closes() {
     closes::<xmss::hazmat::SecretKey>(&XMSS, xmss, |signature| signature.as_bytes().to_vec());
 }
 
-/// `Close` and a `Withdraw` of every lamport empty the account like any
-/// other. Created again, it starts over at its first key (and, for XMSS,
+/// `Close` empties the account like any other. Created again, it starts over at its first key (and, for XMSS,
 /// leaf 0) with a fresh nonce, so no advance signed before verifies: only a
 /// signer that kept its record of used keys and leaves may sign for it.
 fn closes<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signature) -> Vec<u8>) {
@@ -642,10 +641,6 @@ fn closes<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signature
         attempt("close.key", |scheme, identity, receiver, _| {
             create_close_subinstruction(scheme, identity, receiver)
         });
-    assert_eq!((emptied, received), (0, 1_000_000 + lamports));
-    let (_, _, emptied, received) = attempt("all.key", |scheme, identity, receiver, lamports| {
-        create_withdraw_subinstruction(scheme, identity, receiver, lamports)
-    });
     assert_eq!((emptied, received), (0, 1_000_000 + lamports));
 
     // Created again: the first key, leaf 0 and a nonce it never held.

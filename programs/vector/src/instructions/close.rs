@@ -10,6 +10,7 @@ use crate::{error::VectorError, state::VectorAccount};
 ///
 /// Send all of a vector account's lamports to the receiver. The runtime
 /// removes an account with no lamports at the end of the transaction.
+/// Nothing else empties a vector account: `Withdraw` leaves it some.
 ///
 /// It only runs inside a `Passthrough`, which is what makes the vector a
 /// signer. The owner's signature on the `Advance` covers it.
@@ -47,7 +48,8 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Close<'a> {
         // can sign too, and it is not one. An account closed and created
         // again in the slot it was created in would start from a nonce it
         // held before.
-        if VectorAccount::load(vector)?.created() >= Clock::get()?.slot {
+        let created = VectorAccount::load(vector)?.created;
+        if u64::from_le_bytes(created) >= Clock::get()?.slot {
             return Err(VectorError::FreshVector.into());
         }
         Ok(Self { vector, receiver })

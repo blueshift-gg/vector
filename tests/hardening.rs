@@ -21,10 +21,10 @@ use solana_system_interface::instruction::transfer;
 use vector_core::{
     advance_message, create_advance_instructions, create_close_subinstruction,
     create_initialize_instruction, create_initialize_nonce_instruction,
-    create_passthrough_instruction, ed25519_pubkey, eip191_eth_address, find_vector_pda,
-    sign_advance_instructions_ed25519, sign_advance_instructions_eip191, signed, AdvanceSigner,
-    NonceAccount, PassthroughSigner, VectorAccount, VectorError, ED25519, EIP191, PROGRAM_ID,
-    SECP256K1,
+    create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
+    eip191_eth_address, find_vector_pda, sign_advance_instructions_ed25519,
+    sign_advance_instructions_eip191, signed, AdvanceSigner, NonceAccount, PassthroughSigner,
+    VectorAccount, VectorError, ED25519, EIP191, PROGRAM_ID, SECP256K1,
 };
 
 use crate::common::{at, build_vector_account, mollusk, process_transaction, NONCE, RENT};
@@ -222,6 +222,32 @@ fn a_vector_closes_after_the_slot_it_was_created_in() {
         &[Check::err(VectorError::FreshVector.into())],
     );
     process_transaction(&at(1), &transaction, &world.accounts, &[Check::success()]);
+}
+
+/// A `Withdraw` of every lamport would remove the account as `Close` does,
+/// in its creation slot too: `Withdraw` leaves it some, in any slot.
+#[test]
+fn withdraw_refuses_to_empty_the_account() {
+    let world = World::new();
+    let lamports = world.accounts[0].1.lamports;
+    for (lamports, check) in [
+        (lamports, Check::err(ProgramError::InsufficientFunds)),
+        (lamports - 10_000_000, Check::success()),
+    ] {
+        let withdraw = create_passthrough_instruction(
+            &[PassthroughSigner::vector(&ED25519, &world.identity)],
+            &[create_withdraw_subinstruction(
+                &ED25519,
+                &world.identity,
+                &world.receiver,
+                lamports,
+            )],
+        );
+        let transaction = world.advance(u64::MAX, &[withdraw], |d| world.signs(d));
+        let transaction: Vec<_> = transaction.iter().collect();
+        // Slot 0 is the slot the account was created in.
+        process_transaction(&at(0), &transaction, &world.accounts, &[check]);
+    }
 }
 
 #[test]

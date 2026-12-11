@@ -133,7 +133,21 @@ impl<'a> Advance<'a> {
             .get_instruction_account_at(1)?
             .key
             .to_bytes();
-        let mut message = transaction(self.instructions_sysvar, verify, index)?;
+        // The transaction as the sysvar holds it, without the `Verify`s:
+        // from the first instruction up to them, and from this one to the
+        // end, which is this one's index. The sysvar starts with the number
+        // of instructions and where each starts in it (u16 LE each).
+        let sysvar = self.instructions_sysvar.try_borrow()?;
+        let start = |index: u16| {
+            let offset = sysvar.get(2 + 2 * usize::from(index)..)?.first_chunk()?;
+            Some(usize::from(u16::from_le_bytes(*offset)))
+        };
+        let before = || sysvar.get(start(0)?..start(verify)?);
+        let after = || sysvar.get(start(index)?..);
+        let mut message = before()
+            .zip(after())
+            .map(|(before, after)| hashv(&[before, after]))
+            .ok_or(ProgramError::InvalidInstructionData)?;
 
         let mut accounts = &mut *self.vectors;
         while let [vector, rest @ ..] = core::mem::take(&mut accounts) {
@@ -153,7 +167,10 @@ impl<'a> Advance<'a> {
                 .first_mut()
                 .map(|nonce| NonceAccount::borrow(nonce, &address, slot))
                 .transpose()?;
-            let mut account = VectorAccount::borrow(vector)?;
+            if !vector.owned_by(&crate::ID) {
+                return Err(ProgramError::InvalidAccountOwner);
+            }
+            let mut account = vector.try_borrow_mut()?;
             let (header, identity) = VectorAccount::split(&mut account)?;
 
             // This signer's `Verify`: of its verifier, on this account and
@@ -178,7 +195,7 @@ impl<'a> Advance<'a> {
             // The message takes in the nonce this signature is over, and
             // what the `Verify` holds but the signature: the next key.
             let nonce = match &mut external {
-                Some(external) => external.signed(&header.nonce),
+                Some(external) => hashv(&[&external.nonce, &header.nonce]),
                 None => header.nonce,
             };
             let signed = &data[..data.len() - entry.signature.len()];
@@ -206,27 +223,4 @@ fn is_account(instruction: &IntrospectedInstruction, index: usize, address: &[u8
     instruction
         .get_instruction_account_at(index)
         .is_ok_and(|account| account.key.as_array() == address)
-}
-
-/// The SHA-256 of every instruction of the transaction as the sysvar holds
-/// them, without those from `verify` up to `advance`, and then the index of
-/// the executing instruction, which ends the sysvar.
-fn transaction(
-    instructions_sysvar: &AccountView,
-    verify: u16,
-    advance: u16,
-) -> Result<[u8; 32], ProgramError> {
-    let data = instructions_sysvar.try_borrow()?;
-    // The sysvar starts with the number of instructions and where each
-    // starts in it (u16 LE each).
-    let start = |index: u16| {
-        let offset = data.get(2 + 2 * usize::from(index)..)?.first_chunk()?;
-        Some(usize::from(u16::from_le_bytes(*offset)))
-    };
-    let before = || data.get(start(0)?..start(verify)?);
-    let after = || data.get(start(advance)?..);
-    before()
-        .zip(after())
-        .map(|(before, after)| hashv(&[before, after]))
-        .ok_or(ProgramError::InvalidInstructionData)
 }

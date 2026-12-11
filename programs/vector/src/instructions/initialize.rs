@@ -130,7 +130,7 @@ impl<'a> Initialize<'a> {
         if rest.is_empty() {
             account.verifier = *self.verifier;
             account.nonce = hashv(&[&seed, &latest_slot_hash()?]);
-            account.set_created(Clock::get()?.slot);
+            account.created = Clock::get()?.slot.to_le_bytes();
         }
         Ok(())
     }

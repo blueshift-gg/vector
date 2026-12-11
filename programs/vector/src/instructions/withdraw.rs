@@ -4,8 +4,9 @@ use crate::state::VectorAccount;
 
 /// # Withdraw
 ///
-/// Send lamports from the account to the receiver. The runtime refuses to
-/// leave it with less than rent-exemption but more than nothing.
+/// Send lamports from the account to the receiver, but not all of them:
+/// an account with none is removed, and only `Close` does that. The runtime
+/// refuses to leave it with less than rent-exemption.
 ///
 /// It only runs inside a `Passthrough`, which is what makes the account a
 /// signer. The owner's signature on the `Advance` covers it.
@@ -67,6 +68,8 @@ impl<'a> Withdraw<'a> {
             .vector
             .lamports()
             .checked_sub(self.lamports)
+            // Emptying it would close it, without `Close`'s check.
+            .filter(|remaining| *remaining != 0)
             .ok_or(ProgramError::InsufficientFunds)?;
         let received = self
             .receiver

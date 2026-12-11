@@ -132,9 +132,7 @@ impl<'a> Passthrough<'a> {
             fill(
                 &mut authorities,
                 self.signers.iter().zip(self.signs).zip(headers).map(
-                    |((signer, signs), header)| {
-                        Authority::new(signer.address(), Signs::try_from(*signs)?, header)
-                    },
+                    |((signer, signs), header)| Authority::new(signer.address(), *signs, header),
                 ),
             )?;
 
@@ -166,26 +164,6 @@ impl<'a> Passthrough<'a> {
     }
 }
 
-/// What one signer of a `Passthrough` signs as: a byte of its data.
-enum Signs {
-    /// 0: the vector account.
-    Vector,
-    /// 1: the account's system PDA.
-    System,
-}
-
-impl TryFrom<u8> for Signs {
-    type Error = ProgramError;
-
-    fn try_from(byte: u8) -> Result<Self, Self::Error> {
-        match byte {
-            0 => Ok(Self::Vector),
-            1 => Ok(Self::System),
-            _ => Err(ProgramError::InvalidInstructionData),
-        }
-    }
-}
-
 /// An address the passthrough signs as, with its seeds, which point into a
 /// copy of the account's header.
 enum Authority<'a> {
@@ -206,11 +184,11 @@ impl<'a> Authority<'a> {
     /// The vector at `vector` with `header`, signing as `signs` says.
     fn new(
         vector: &'a Address,
-        signs: Signs,
+        signs: u8,
         header: &'a VectorAccount,
     ) -> Result<Self, ProgramError> {
         Ok(match signs {
-            Signs::Vector => Self::Vector {
+            0 => Self::Vector {
                 address: vector,
                 seeds: [
                     Seed::from(VECTOR_SEED),
@@ -218,13 +196,14 @@ impl<'a> Authority<'a> {
                     Seed::from(from_ref(&header.bump)),
                 ],
             },
-            Signs::System => {
+            1 => {
                 let bump = from_ref(&header.system_bump);
                 Self::System {
                     address: Address::create_program_address(&[vector.as_ref(), bump], &crate::ID)?,
                     seeds: [Seed::from(vector.as_ref()), Seed::from(bump)],
                 }
             }
+            _ => return Err(ProgramError::InvalidInstructionData),
         })
     }
 
