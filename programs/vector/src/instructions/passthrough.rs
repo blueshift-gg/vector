@@ -1,4 +1,7 @@
-use core::{mem::MaybeUninit, slice::from_ref};
+use core::{
+    mem::MaybeUninit,
+    slice::{from_raw_parts, from_raw_parts_mut, from_ref},
+};
 
 use pinocchio::{
     cpi::{invoke_signed_with_bounds, Seed, Signer, MAX_STATIC_CPI_ACCOUNTS},
@@ -74,12 +77,12 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Passthrough<'a> {
         let [num_signers, data @ ..] = data else {
             return Err(ProgramError::InvalidInstructionData);
         };
-        let (signs, instructions) = data
-            .split_at_checked((*num_signers).into())
-            .ok_or(ProgramError::InvalidInstructionData)?;
-        let (signers, remaining) = accounts
-            .split_at_checked(signs.len())
-            .ok_or(ProgramError::NotEnoughAccountKeys)?;
+        let Some((signs, instructions)) = data.split_at_checked((*num_signers).into()) else {
+            return Err(ProgramError::InvalidInstructionData);
+        };
+        let Some((signers, remaining)) = accounts.split_at_checked(signs.len()) else {
+            return Err(ProgramError::NotEnoughAccountKeys);
+        };
         if signers.is_empty() {
             return Err(ProgramError::NotEnoughAccountKeys);
         }
@@ -101,44 +104,86 @@ impl<'a> Passthrough<'a> {
         // Finds the transaction's first `Advance`.
 
         let instructions = Instructions::try_from(self.instructions_sysvar)?;
-        let advance = (0..instructions.load_current_index())
-            .filter_map(|index| instructions.load_instruction_at(index.into()).ok())
-            .find(|instruction| {
-                instruction.get_program_id() == &crate::ID
-                    && instruction.get_instruction_data().first() == Some(Advance::DISCRIMINATOR)
-            })
-            .ok_or(VectorError::NotAdvanced)?;
+        let mut advance = None;
+        for index in 0..instructions.load_current_index() {
+            let instruction = instructions.load_instruction_at(index.into())?;
+            if instruction.get_program_id() == &crate::ID
+                && instruction.get_instruction_data().first() == Some(Advance::DISCRIMINATOR)
+            {
+                advance = Some(instruction);
+                break;
+            }
+        }
+        let Some(advance) = advance else {
+            return Err(VectorError::NotAdvanced.into());
+        };
 
         // Validates each signer against that `Advance`, and copies its header:
         // the signing seeds then point at bytes no invoked program can change.
 
         let mut headers = [const { MaybeUninit::uninit() }; MAX_SIGNERS];
-        let headers = fill(
-            &mut headers,
-            self.signers.iter().map(|signer| {
-                // Only a vector account signs: `load` refuses anything else, a
-                // nonce account included.
-                check_account_owner(signer)?;
-                // SAFETY: Scoped immutable borrow of the signer's account data,
-                // which is copied. The only other borrow alive is the
-                // instructions sysvar's, and it is immutable.
-                let header = unsafe { *VectorAccount::load(signer.borrow_unchecked())? };
-                let listed = (0..advance.num_account_metas())
-                    .any(|index| is_account(&advance, index, signer.address()));
-                if !listed {
-                    return Err(VectorError::NotAdvanced.into());
-                }
-                Ok(header)
-            }),
-        )?;
+        for (index, signer) in self.signers.iter().enumerate() {
+            let Some(header) = headers.get_mut(index) else {
+                return Err(ProgramError::InvalidArgument);
+            };
+
+            // Only a vector account signs: `load` refuses anything else, a
+            // nonce account included.
+            check_account_owner(signer)?;
+            // SAFETY: Scoped immutable borrow of the signer's account data,
+            // which is copied. The only other borrow alive is the
+            // instructions sysvar's, and it is immutable.
+            header.write(unsafe { *VectorAccount::load(signer.borrow_unchecked())? });
+
+            let listed = (0..advance.num_account_metas())
+                .any(|index| is_account(&advance, index, signer.address()));
+            if !listed {
+                return Err(VectorError::NotAdvanced.into());
+            }
+        }
+        // SAFETY: The loop wrote one header for each signer.
+        let headers: &[VectorAccount] =
+            unsafe { from_raw_parts(headers.as_ptr().cast(), self.signers.len()) };
+
+        // Derives what each signer signs as.
+
         let mut authorities = [const { MaybeUninit::uninit() }; MAX_SIGNERS];
-        let authorities =
-            fill(
-                &mut authorities,
-                self.signers.iter().zip(self.signs).zip(headers).map(
-                    |((signer, signs), header)| Authority::new(signer.address(), *signs, header),
-                ),
-            )?;
+        for (index, header) in headers.iter().enumerate() {
+            let vector = self.signers[index].address();
+
+            let authority = match self.signs[index] {
+                // 0 - The vector account.
+                0 => Authority {
+                    address: *vector,
+                    seeds: [
+                        Seed::from(VECTOR_SEED),
+                        Seed::from(&header.seed),
+                        Seed::from(from_ref(&header.bump)),
+                    ],
+                },
+                // 1 - Its system PDA. The empty seed adds nothing to the
+                // address, and gives both kinds as many seeds.
+                1 => {
+                    let bump = from_ref(&header.system_bump);
+                    Authority {
+                        address: Address::create_program_address(
+                            &[vector.as_ref(), bump],
+                            &crate::ID,
+                        )?,
+                        seeds: [
+                            Seed::from(&[]),
+                            Seed::from(vector.as_ref()),
+                            Seed::from(bump),
+                        ],
+                    }
+                }
+                _ => return Err(ProgramError::InvalidInstructionData),
+            };
+            authorities[index].write(authority);
+        }
+        // SAFETY: The loop wrote one authority for each signer.
+        let authorities: &[Authority] =
+            unsafe { from_raw_parts(authorities.as_ptr().cast(), self.signers.len()) };
 
         // Invokes each instruction.
 
@@ -151,9 +196,9 @@ impl<'a> Passthrough<'a> {
                 return Err(ProgramError::InvalidInstructionData);
             };
             let data_len = u16::from_le_bytes([len_low, len_high]);
-            let (instruction_data, rest) = rest
-                .split_at_checked(data_len.into())
-                .ok_or(ProgramError::InvalidInstructionData)?;
+            let Some((instruction_data, rest)) = rest.split_at_checked(data_len.into()) else {
+                return Err(ProgramError::InvalidInstructionData);
+            };
             data = rest;
 
             let Some(([program, instruction_accounts @ ..], rest)) =
@@ -178,59 +223,9 @@ impl<'a> Passthrough<'a> {
 
 /// An address the passthrough signs as, with its seeds, which point into a
 /// copy of the account's header.
-enum Authority<'a> {
-    /// The vector account: `["vector", seed, [bump]]`.
-    Vector {
-        address: Address,
-        seeds: [Seed<'a>; 3],
-    },
-    /// Its system PDA, which the program derives: `[vector address,
-    /// system_bump]`.
-    System {
-        address: Address,
-        seeds: [Seed<'a>; 2],
-    },
-}
-
-impl<'a> Authority<'a> {
-    /// The vector at `vector` with `header`, signing as `signs` says.
-    fn new(
-        vector: &'a Address,
-        signs: u8,
-        header: &'a VectorAccount,
-    ) -> Result<Self, ProgramError> {
-        Ok(match signs {
-            0 => Self::Vector {
-                address: *vector,
-                seeds: [
-                    Seed::from(VECTOR_SEED),
-                    Seed::from(&header.seed),
-                    Seed::from(from_ref(&header.bump)),
-                ],
-            },
-            1 => {
-                let bump = from_ref(&header.system_bump);
-                Self::System {
-                    address: Address::create_program_address(&[vector.as_ref(), bump], &crate::ID)?,
-                    seeds: [Seed::from(vector.as_ref()), Seed::from(bump)],
-                }
-            }
-            _ => return Err(ProgramError::InvalidInstructionData),
-        })
-    }
-
-    fn address(&self) -> &Address {
-        match self {
-            Self::Vector { address, .. } | Self::System { address, .. } => address,
-        }
-    }
-
-    fn signer(&self) -> Signer<'_, '_> {
-        match self {
-            Self::Vector { seeds, .. } => Signer::from(seeds),
-            Self::System { seeds, .. } => Signer::from(seeds),
-        }
-    }
+struct Authority<'a> {
+    address: Address,
+    seeds: [Seed<'a>; 3],
 }
 
 /// Invokes one instruction, each authority signing wherever it appears: at
@@ -242,28 +237,39 @@ fn invoke(
     data: &[u8],
     authorities: &[Authority],
 ) -> ProgramResult {
-    let is =
-        |authority: &Authority, account: &AccountView| account.address() == authority.address();
+    if accounts.len() > MAX_STATIC_CPI_ACCOUNTS {
+        return Err(ProgramError::InvalidArgument);
+    }
 
     let mut metas = [const { MaybeUninit::uninit() }; MAX_STATIC_CPI_ACCOUNTS];
-    let metas = fill(
-        &mut metas,
-        accounts.iter().map(|account| {
-            let mut meta = InstructionAccount::from(account);
-            meta.is_signer |= authorities.iter().any(|authority| is(authority, account));
-            Ok(meta)
-        }),
-    )?;
-    // Only the authorities the instruction names sign it: each costs the
-    // runtime a derivation.
+    for (meta, account) in metas.iter_mut().zip(accounts) {
+        meta.write(InstructionAccount::from(account));
+    }
+    // SAFETY: The loop wrote one meta for each account.
+    let metas: &mut [InstructionAccount] =
+        unsafe { from_raw_parts_mut(metas.as_mut_ptr().cast(), accounts.len()) };
+
+    // Marks the accounts the authorities sign for. Only the authorities the
+    // instruction names sign it: each costs the runtime a derivation.
+
     let mut signers = [const { MaybeUninit::uninit() }; MAX_SIGNERS];
-    let signers = fill(
-        &mut signers,
-        authorities
-            .iter()
-            .filter(|authority| accounts.iter().any(|account| is(authority, account)))
-            .map(|authority| Ok(authority.signer())),
-    )?;
+    let mut num_signers = 0;
+    for authority in authorities {
+        let mut named = false;
+        for (meta, account) in metas.iter_mut().zip(accounts) {
+            if account.address() == &authority.address {
+                meta.is_signer = true;
+                named = true;
+            }
+        }
+        if named {
+            // Note: There are at most `MAX_SIGNERS` authorities.
+            signers[num_signers].write(Signer::from(&authority.seeds));
+            num_signers += 1;
+        }
+    }
+    // SAFETY: The loop wrote the first `num_signers` signers.
+    let signers: &[Signer] = unsafe { from_raw_parts(signers.as_ptr().cast(), num_signers) };
 
     call(
         &InstructionView {
@@ -285,22 +291,4 @@ fn call(
     signers: &[Signer],
 ) -> ProgramResult {
     invoke_signed_with_bounds::<MAX_STATIC_CPI_ACCOUNTS, _>(instruction, accounts, signers)
-}
-
-/// Writes `items` to the front of `buffer` and returns them, or the first
-/// error. More items than `buffer` holds is `InvalidArgument`.
-fn fill<T>(
-    buffer: &mut [MaybeUninit<T>],
-    items: impl Iterator<Item = Result<T, ProgramError>>,
-) -> Result<&[T], ProgramError> {
-    let mut len = 0;
-    for item in items {
-        buffer
-            .get_mut(len)
-            .ok_or(ProgramError::InvalidArgument)?
-            .write(item?);
-        len += 1;
-    }
-    // SAFETY: the first `len` slots were written.
-    Ok(unsafe { core::slice::from_raw_parts(buffer.as_ptr().cast(), len) })
 }
