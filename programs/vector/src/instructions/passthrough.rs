@@ -77,9 +77,6 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Passthrough<'a> {
         let (signs, instructions) = data
             .split_at_checked((*num_signers).into())
             .ok_or(ProgramError::InvalidInstructionData)?;
-        if let Some(error) = signs.iter().find_map(|byte| Signs::try_from(*byte).err()) {
-            return Err(error);
-        }
         let (signers, remaining) = accounts
             .split_at_checked(signs.len())
             .ok_or(ProgramError::NotEnoughAccountKeys)?;
@@ -101,8 +98,35 @@ impl<'a> Passthrough<'a> {
     pub const DISCRIMINATOR: &'a u8 = &1;
 
     pub fn process(&self) -> ProgramResult {
+        let instructions = Instructions::try_from(self.instructions_sysvar)?;
+        let advance = (0..instructions.load_current_index())
+            .filter_map(|index| instructions.load_instruction_at(index.into()).ok())
+            .find(|instruction| {
+                instruction.get_program_id() == &crate::ID
+                    && instruction.get_instruction_data().first() == Some(Advance::DISCRIMINATOR)
+            })
+            .ok_or(VectorError::NotAdvanced)?;
+
+        // Each signer's header, checked against that `Advance`. The headers
+        // are copied, so the seeds point at bytes no call can change.
         let mut headers = [const { MaybeUninit::uninit() }; MAX_SIGNERS];
-        let headers = self.headers(&mut headers)?;
+        let headers = fill(
+            &mut headers,
+            self.signers.iter().map(|signer| {
+                // A vector account of the program: not a nonce account,
+                // which no key signs as.
+                let header = VectorAccount::load(signer)?;
+                let listed = (0..advance.num_account_metas()).any(|index| {
+                    advance
+                        .get_instruction_account_at(index)
+                        .is_ok_and(|meta| &meta.key == signer.address())
+                });
+                if !listed {
+                    return Err(VectorError::NotAdvanced.into());
+                }
+                Ok(header)
+            }),
+        )?;
         let mut authorities = [const { MaybeUninit::uninit() }; MAX_SIGNERS];
         let authorities =
             fill(
@@ -139,40 +163,6 @@ impl<'a> Passthrough<'a> {
             return Err(ProgramError::InvalidInstructionData);
         }
         Ok(())
-    }
-
-    /// Each signer's header, checked against the first `Advance`. The
-    /// headers are copied, so the seeds point at bytes no call can change.
-    fn headers<'b>(
-        &self,
-        buffer: &'b mut [MaybeUninit<VectorAccount>],
-    ) -> Result<&'b [VectorAccount], ProgramError> {
-        let instructions = Instructions::try_from(self.instructions_sysvar)?;
-        let advance = (0..instructions.load_current_index())
-            .filter_map(|index| instructions.load_instruction_at(index.into()).ok())
-            .find(|instruction| {
-                instruction.get_program_id() == &crate::ID
-                    && instruction.get_instruction_data().first() == Some(Advance::DISCRIMINATOR)
-            })
-            .ok_or(VectorError::NotAdvanced)?;
-
-        fill(
-            buffer,
-            self.signers.iter().map(|signer| {
-                // A vector account of the program: not a nonce account,
-                // which no key signs as.
-                let header = VectorAccount::load(signer)?;
-                let listed = (0..advance.num_account_metas()).any(|index| {
-                    advance
-                        .get_instruction_account_at(index)
-                        .is_ok_and(|meta| &meta.key == signer.address())
-                });
-                if !listed {
-                    return Err(VectorError::NotAdvanced.into());
-                }
-                Ok(header)
-            }),
-        )
     }
 }
 

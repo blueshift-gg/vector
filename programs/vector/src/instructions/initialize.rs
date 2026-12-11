@@ -100,17 +100,23 @@ impl<'a> Initialize<'a> {
     pub const DISCRIMINATOR: &'a u8 = &2;
 
     pub fn process(&mut self) -> ProgramResult {
-        match self.source {
-            Some(source) => self.write(&source.try_borrow()?),
-            None => self.write(self.identity),
-        }
-    }
-
-    fn write(&mut self, identity: &[u8]) -> ProgramResult {
+        let source = self.source.map(AccountView::try_borrow).transpose()?;
+        let identity = source.as_deref().unwrap_or(self.identity);
         let seed = hashv(&[self.verifier, identity]);
         let len = VectorAccount::HEADER_LEN + identity.len();
+
         if self.vector.owned_by(&crate::ID) {
-            self.grow(&seed, len)?;
+            // It waits for the rest of an identity: this one, of the same
+            // verifier, as the call that created it.
+            let waiting = *VectorAccount::unfinished(&mut self.vector.try_borrow_mut()?)?.0;
+            if waiting.verifier != [0; 32] {
+                return Err(ProgramError::AccountAlreadyInitialized);
+            }
+            if waiting.seed != seed {
+                return Err(ProgramError::InvalidSeeds);
+            }
+            self.vector
+                .resize(len.min(self.vector.data_len() + MAX_PERMITTED_DATA_INCREASE))?;
         } else {
             self.create(&seed, len)?;
         }
@@ -174,23 +180,5 @@ impl<'a> Initialize<'a> {
         account.bump = bump;
         account.system_bump = system_bump;
         Ok(())
-    }
-
-    /// Grow an account that still waits for the rest of the identity of
-    /// `seed`, towards `len` bytes.
-    fn grow(&mut self, seed: &[u8; 32], len: usize) -> ProgramResult {
-        {
-            let mut data = self.vector.try_borrow_mut()?;
-            let (account, _) = VectorAccount::unfinished(&mut data)?;
-            if account.verifier != [0; 32] {
-                return Err(ProgramError::AccountAlreadyInitialized);
-            }
-            // The same verifier and identity as the call that created it.
-            if &account.seed != seed {
-                return Err(ProgramError::InvalidSeeds);
-            }
-        }
-        self.vector
-            .resize(len.min(self.vector.data_len() + MAX_PERMITTED_DATA_INCREASE))
     }
 }
