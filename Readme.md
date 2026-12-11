@@ -417,14 +417,14 @@ funds only the shortfall.
 
 It then asks the verifier what follows the key, by CPI (its `Expand`, see [Writing a verifier](#writing-a-verifier)), and appends each answer, until the verifier returns nothing: the identity is the key and all the verifier added. Six of the seven verifiers add nothing, so their account is complete in this one call.
 
-**An identity longer than one call can store** (ML-DSA-44's) takes the instruction again, without a key:
+**An identity longer than one call can store** (ML-DSA-44's) takes the instruction again, with no key or the same one:
 
 ```
 accounts: [payer, vector, system_program, verifier]
 data:     [2]
 ```
 
-The runtime lets an account grow by 10,240 bytes an instruction, so a call stops asking when the account cannot take another 1,024, and the next goes on from the account's length. Each leaves the account holding the rent of its length then, from that call's payer. The calls can share a transaction or not, and anyone can send the later ones: they can only add what the verifier returns. The verifier is the one the account was created with, on every call; return data counts only if that verifier set it.
+The runtime lets an account grow by 10,240 bytes an instruction, so a call stops asking when the account cannot take another 1,024, and the next goes on from the account's length. Each leaves the account holding the rent of its length then, from that call's payer. The calls can share a transaction or not, and anyone can send any of them: they can only add what the verifier returns. So someone who opens the account of a key they know, or finishes it, changes nothing: the owner's own calls still land, and one on a complete account leaves it as it is. The verifier is the one the account was created with, on every call; return data counts only if that verifier set it.
 
 Until the verifier has returned nothing the account has no nonce (the field is zero), so it is not a vector account yet: nothing advances, acts for or closes it. A nonce is always a SHA-256, so no account that is whole has a zero one.
 

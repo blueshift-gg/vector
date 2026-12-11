@@ -192,17 +192,27 @@ fn initialize_refuses_a_payer_that_does_not_sign() {
     assert!(world.send(&unsigned).is_err());
 }
 
-/// A complete account takes no more: not its own key again, nor a later
-/// call's nothing.
+/// A complete account takes no more. Its own key again, or a later call's
+/// nothing, leaves it as it is, so a registration someone else finished
+/// still lands; another key is refused.
 #[test]
-fn initialize_refuses_a_complete_account() {
+fn initialize_leaves_a_complete_account_as_it_is() {
     let mut world = World::new(0);
     let initialize = world.initialize.clone();
     assert_eq!(world.send(&initialize), ProgramResult::Success);
-    world.refuses(|_| (), ProgramError::AccountAlreadyInitialized);
+    let complete = world.accounts.clone();
+    for change in [
+        |_: &mut Instruction| (),
+        |i: &mut Instruction| i.data.truncate(1),
+    ] {
+        let mut again = world.initialize.clone();
+        change(&mut again);
+        assert_eq!(world.send(&again), ProgramResult::Success);
+        assert_eq!(world.accounts, complete);
+    }
     world.refuses(
-        |initialize| initialize.data.truncate(1),
-        ProgramError::AccountAlreadyInitialized,
+        |initialize| *initialize.data.last_mut().unwrap() ^= 1,
+        ProgramError::InvalidInstructionData,
     );
 }
 

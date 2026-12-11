@@ -186,7 +186,7 @@ fn register_in_one_transaction_then_advance() {
 /// later two another payer's. The account grows by whole polynomials and
 /// holds the rent of its length after each, paid by that call's payer. It
 /// has no nonce, and nothing acts for it, until the third. The account is
-/// the one a single transaction makes. A fourth is refused.
+/// the one a single transaction makes. Calls after it change nothing.
 #[test]
 fn an_account_is_unfinished_until_the_last_initialize() {
     let mut registration = Registration::new();
@@ -247,12 +247,11 @@ fn an_account_is_unfinished_until_the_last_initialize() {
         mldsa44_stored(&registration.pk)
     );
 
+    let complete = registration.accounts.clone();
     for call in [&calls[0], &calls[2]] {
-        assert_eq!(
-            registration.send(call),
-            ProgramResult::Failure(ProgramError::AccountAlreadyInitialized)
-        );
+        assert_eq!(registration.send(call), ProgramResult::Success);
     }
+    assert_eq!(registration.accounts, complete);
     assert_eq!(
         registration.advance().program_result,
         TransactionProgramResult::Success
@@ -262,7 +261,7 @@ fn an_account_is_unfinished_until_the_last_initialize() {
 /// The verifier is the one the account was created with, on every call:
 /// the address commits to it, and it alone says what the identity is. A
 /// later call that names another program is refused, whoever sends it. So
-/// is one that brings a key.
+/// is one that brings another key; one that brings the same key goes on.
 #[test]
 fn a_later_initialize_refuses_another_verifier_and_another_key() {
     for landed in [1, 2] {
@@ -280,8 +279,8 @@ fn a_later_initialize_refuses_another_verifier_and_another_key() {
                 ProgramResult::Failure(ProgramError::IncorrectProgramId)
             );
         }
-        let pk = registration.pk;
-        for key in [&pk[..], &[7; 32]] {
+        let (other, _) = keypair();
+        for key in [&other[..], &[7; 32]] {
             let mut with_key = calls[landed].clone();
             with_key.data.extend_from_slice(key);
             assert_eq!(
@@ -289,6 +288,9 @@ fn a_later_initialize_refuses_another_verifier_and_another_key() {
                 ProgramResult::Failure(ProgramError::InvalidInstructionData)
             );
         }
+        let mut same_key = calls[landed].clone();
+        same_key.data.extend_from_slice(&registration.pk);
+        assert_eq!(registration.send(&same_key), ProgramResult::Success);
 
         // It still takes the rest.
         for call in &calls[landed..] {
@@ -833,8 +835,8 @@ fn an_account_created_with_more_than_the_public_key_never_completes() {
 /// Anyone can open the account for a known public key: `Initialize` needs
 /// no signature. Whoever sends which calls, the account ends with the key
 /// prepared as its owner would have, and only the owner's key advances it.
-/// The owner's own registration then fails, as it carries the key to an
-/// account that exists; the remaining calls, without it, complete it.
+/// The owner's own registration still lands, unchanged: its calls go on
+/// from where the stranger stopped, and those after the end change nothing.
 #[test]
 fn an_account_opened_by_someone_else_holds_its_owners_key() {
     for calls in [1, 2, 3] {
@@ -846,16 +848,24 @@ fn an_account_opened_by_someone_else_holds_its_owners_key() {
             assert_eq!(registration.send(&call), ProgramResult::Success);
         }
 
+        // Another key is no continuation of this account.
+        let (other, _) = keypair();
+        let mut foreign = registration.instructions[0].clone();
+        foreign.data = [&foreign.data[..1], &other[..]].concat();
+        if calls < 3 {
+            assert_eq!(
+                registration.send(&foreign),
+                ProgramResult::Failure(ProgramError::InvalidInstructionData)
+            );
+        }
+
         let owners = registration.mollusk.process_transaction_instructions(
             &registration.instructions,
             &registration.accounts,
             None,
         );
-        assert!(owners.program_result.is_err());
-        while registration.vector().data[..32] == [0; 32] {
-            let next = registration.instructions[1].clone();
-            assert_eq!(registration.send(&next), ProgramResult::Success);
-        }
+        assert_eq!(owners.program_result, TransactionProgramResult::Success);
+        registration.accounts = owners.resulting_accounts;
 
         let prepared = VerifyingKey::<false>::from_bytes(&registration.pk).prepare();
         assert_eq!(

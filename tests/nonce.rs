@@ -614,7 +614,7 @@ fn one_account_in_two_positions_is_refused_or_harmless() {
                 ],
             ),
             &world.accounts,
-            Failure(ProgramError::AccountAlreadyInitialized),
+            Failure(ProgramError::IncorrectProgramId),
         ),
     ] {
         let (result, after) = alone(&instruction, accounts);

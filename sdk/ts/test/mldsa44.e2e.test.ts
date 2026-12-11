@@ -110,10 +110,12 @@ describe("vector-mldsa44", () => {
     expect(account.verifier.equals(MLDSA44)).toBe(true);
     currentNonce = new Uint8Array(account.nonce);
 
-    // The account is whole: it is not initialized again.
-    await expect(
-      sendTx(connection, initialize, [feePayer], { computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT })
-    ).rejects.toThrow();
+    // The account is whole: the same registration again lands and changes
+    // nothing, so a client need not know whether someone else sent it.
+    await sendTx(connection, initialize, [feePayer], { computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT });
+    const again = await connection.getAccountInfo(vectorPda);
+    expect(again!.data).toEqual(info!.data);
+    expect(again!.lamports).toBe(info!.lamports);
   });
 
   // The same calls over two transactions make the same account: it is no

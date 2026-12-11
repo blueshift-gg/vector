@@ -26,8 +26,8 @@ use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
 /// the verifier cannot read only strands the account of whoever created it.
 ///
 /// An account grows [`MAX_PERMITTED_DATA_INCREASE`] bytes an instruction. A
-/// longer identity takes this instruction again, without a key, until the
-/// verifier returns nothing. Until then the account's nonce is zero, so
+/// longer identity takes this instruction again, until the verifier returns
+/// nothing. Until then the account's nonce is zero, so
 /// nothing acts for it (see [`VectorAccount::is_initialized`]).
 ///
 /// > Create the account at the address derived from the verifier and the
@@ -46,11 +46,13 @@ use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
 ///
 /// Parameters:
 ///
-/// - key: as the verifier reads it; none on a later call
+/// - key: as the verifier reads it. On a later call, none or the same key:
+///   so the calls that register a key all land, whoever sent some first
 ///
 /// Account Checks:
 /// - Vector: at the address derived from the verifier and the key, or
-///   incomplete and created with this verifier
+///   created with this verifier and, if one is given, this key. A complete
+///   one is left as it is
 /// - Verifier: not the zero address
 /// - Payer, SystemProgram: not checked, since the CPIs fail on wrong ones
 pub struct Initialize<'a> {
@@ -96,21 +98,25 @@ impl<'a> Initialize<'a> {
         let limit = self.vector.data_len() + MAX_PERMITTED_DATA_INCREASE;
 
         if self.vector.owned_by(&crate::ID) {
-            // Validates the vector account. It exists, so it must be incomplete,
-            // and is continued only with the verifier it was created with, and
-            // without a key.
+            // Validates the vector account. It exists, so it is continued only
+            // with the verifier it was created with, and with no key or the
+            // one it was created with: a registration someone else started
+            // still lands.
 
             // SAFETY: Scoped immutable borrow of the vector account data. No
             // other borrow of account data is alive.
             let waiting = unsafe { VectorAccount::load_unchecked(self.vector.borrow_unchecked())? };
-            if waiting.is_initialized() {
-                return Err(ProgramError::AccountAlreadyInitialized);
-            }
             if waiting.verifier != self.verifier {
                 return Err(ProgramError::IncorrectProgramId);
             }
-            if !self.key.is_empty() {
+            if !self.key.is_empty() && hashv(&[self.verifier.as_ref(), self.key]) != waiting.seed {
                 return Err(ProgramError::InvalidInstructionData);
+            }
+
+            // A complete account is left as it is: a registration someone
+            // else finished still lands, and changes nothing.
+            if waiting.is_initialized() {
+                return Ok(());
             }
         } else {
             // Creates the vector account.

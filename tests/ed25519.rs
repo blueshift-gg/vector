@@ -224,7 +224,7 @@ fn initialize_a_funded_address() {
         let again = mollusk.process_instruction(&init_ix, &result.resulting_accounts);
         assert_eq!(
             again.program_result,
-            mollusk_svm::result::ProgramResult::Failure(ProgramError::AccountAlreadyInitialized)
+            mollusk_svm::result::ProgramResult::Success
         );
         assert_eq!(again.resulting_accounts, result.resulting_accounts);
     }
