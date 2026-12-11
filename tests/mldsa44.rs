@@ -170,12 +170,10 @@ fn register_in_one_transaction_then_advance() {
     assert_eq!(registered.owner, vector_core::PROGRAM_ID);
     assert_eq!(registered.lamports, rent);
     assert_eq!(registered.data[64..96], *MLDSA44.as_ref());
-    let prepared = VerifyingKey::<false>::from_bytes(&registration.pk)
-        .prepare()
-        .to_bytes();
+    let prepared = VerifyingKey::<false>::from_bytes(&registration.pk).prepare();
     assert_eq!(
         registered.data[VectorAccount::HEADER_LEN..],
-        [&registration.pk[..], &prepared].concat()
+        [&registration.pk[..], prepared.as_bytes()].concat()
     );
     assert_eq!(registration.accounts[PAYER].1.lamports, FUNDS - rent);
 

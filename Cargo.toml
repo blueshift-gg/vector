@@ -46,7 +46,7 @@ solana-nostd-keccak = "0.2.0"
 pinocchio-system = "0.6.1"
 brine-ed25519 = { version = "0.7.0", features = ["fast-sha512"] }
 solana-falcon512 = "0.2.1"
-solana-ml-dsa = "0.1.0"
+solana-ml-dsa = "0.2.0"
 solana-winternitz = { version = "0.3.0", default-features = false }
 solana-xmss = { version = "0.1.0", default-features = false }
 solana-secp256k1 = "0.2.1"

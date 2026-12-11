@@ -81,18 +81,11 @@ fn expand(vector: &AccountView) -> ProgramResult {
         set_return_data(&public_key.public_key_hash());
         return Ok(());
     }
-    let index = prepared.len() / EXPAND_LEN;
-    let mut polynomial: PreparedPoly = [0; EXPAND_LEN / size_of::<u32>()];
+    let mut polynomial = PreparedPoly::ZERO;
     public_key
-        .prepare_poly_into(
-            index / PreparedKey::ROW,
-            index % PreparedKey::ROW,
-            &mut polynomial,
-        )
+        .prepare_poly_into(prepared.len() / EXPAND_LEN, &mut polynomial)
         .map_err(|_| ProgramError::InvalidAccountData)?;
-    // SAFETY: 256 `u32`s are 1,024 initialized bytes, in the byte order the
-    // prepared key is read back in.
-    set_return_data(unsafe { &*(&raw const polynomial).cast::<[u8; EXPAND_LEN]>() });
+    set_return_data(polynomial.as_bytes());
     Ok(())
 }
 
