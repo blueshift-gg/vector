@@ -19,7 +19,7 @@ import {
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   signAdvanceInstructionsSecp256k1,
-  advanceVectorDigest,
+  advanceMessage,
 } from "../src/index.js";
 import {
   RPC_URL,
@@ -82,7 +82,7 @@ describe("vector-secp256k1", () => {
     const tx = advanceIx;
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest({ scheme: SECP256K1, identity: SECP256K1_IDENTITY }, currentNonce, [], [], feePayer.publicKey).digest;
+    currentNonce = advanceMessage([{ scheme: SECP256K1, identity: SECP256K1_IDENTITY, nonce: currentNonce }], [], [], feePayer.publicKey);
 
     const account = await fetchVectorAccount(
       connection,
@@ -146,7 +146,7 @@ describe("vector-secp256k1", () => {
     const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest({ scheme: SECP256K1, identity: SECP256K1_IDENTITY }, currentNonce, [], [passthroughIx], feePayer.publicKey).digest;
+    currentNonce = advanceMessage([{ scheme: SECP256K1, identity: SECP256K1_IDENTITY, nonce: currentNonce }], [], [passthroughIx], feePayer.publicKey);
 
     const after = await connection.getAccountInfo(vectorPda);
     expect(after).not.toBeNull();

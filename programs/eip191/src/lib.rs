@@ -46,7 +46,7 @@ pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
         .signature
         .try_into()
         .map_err(|_| ProgramError::InvalidInstructionData)?;
-    let envelope = hashv(&[b"\x19Ethereum Signed Message:\n39", &signed(entry.digest)]);
+    let envelope = hashv(&[b"\x19Ethereum Signed Message:\n39", &signed(entry.message)]);
     // The recovery id, 0 to 3, or as wallets return it, 27 more.
     let recovery_id = match *v {
         0..=3 => *v,

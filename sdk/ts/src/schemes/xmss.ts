@@ -1,7 +1,7 @@
 /** DKKW25 generalized XMSS, through its verifier program. Signing state belongs to the caller's persistent signer.
  *
- * A one-time key signs 32 bytes: `signedDigest(digest)`, the SHA-256 of
- * `"vector:" || digest`, where `digest` is `advanceVectorDigest`'s.
+ * A one-time key signs 32 bytes: `signedHash(message)`, the SHA-256 of
+ * `"vector:" || message`, where `message` is `advanceMessage`'s.
  */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import * as xmss from "@blueshift-gg/solana-xmss";
@@ -9,7 +9,7 @@ import * as xmss from "@blueshift-gg/solana-xmss";
 import { RejectedError, Scheme, checkEntry } from "../scheme.js";
 import { bytesEqual, concatBytes } from "../bytes.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
-import { advanceVectorDigest, signedDigest } from "../digest.js";
+import { advanceMessage, signedHash } from "../message.js";
 
 /** The XMSS verifier program. */
 export const XMSS_VERIFIER = new PublicKey("DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P");
@@ -50,7 +50,7 @@ export const XMSS: Scheme = {
     }
     // `verify` throws when it fails.
     xmss.VerifyingKey.fromBytes(key).verify(
-      signedDigest(entry.digest),
+      signedHash(entry.message),
       xmss.Signature.fromBytes(entry.signature)
     );
 
@@ -100,17 +100,17 @@ export function createInitializeXmss(
  * signature. Never sign with a copy of its key file, or a restored one.
  */
 export interface XmssSigner {
-  sign(message: Uint8Array): { toBytes(): Uint8Array };
+  sign(digest: Uint8Array): { toBytes(): Uint8Array };
 }
 
 /**
- * Sign one signer's digest (`signerDigest`): `signedDigest(digest)`.
+ * Sign an advance's message (`advanceMessage`): `signedHash(message)`.
  * For an advance with several signers. The signature spends its leaf even if
  * the transaction never lands: rebroadcast it unchanged, never sign another
- * digest with the same leaf. Sync it with the account's leaf counter first: `signer.requireNextLeafAtLeast(nextLeaf)`.
+ * message with the same leaf. Sync it with the account's leaf counter first: `signer.requireNextLeafAtLeast(nextLeaf)`.
  */
-export function signDigestXmss(signer: XmssSigner, digest: Uint8Array): Uint8Array {
-  return signer.sign(signedDigest(digest)).toBytes();
+export function signMessageXmss(signer: XmssSigner, message: Uint8Array): Uint8Array {
+  return signer.sign(signedHash(message)).toBytes();
 }
 
 /**
@@ -118,7 +118,7 @@ export function signDigestXmss(signer: XmssSigner, digest: Uint8Array): Uint8Arr
  * of its first key): its `Verify`, then the advance, to put together after
  * `preInstructions`. `nextKey` is what the account stores after it
  * ({@link xmssNextKey}): the same key with the leaf after the one `signer`
- * signs with next, or another key with leaf 0; the digest covers it. Sync it
+ * signs with next, or another key with leaf 0; the message covers it. Sync it
  * with the account's leaf counter first: `signer.requireNextLeafAtLeast(nextLeaf)`.
  */
 export function signAdvanceInstructionsXmss(
@@ -131,15 +131,14 @@ export function signAdvanceInstructionsXmss(
   feePayer?: PublicKey,
   validUntil?: bigint | number
 ): TransactionInstruction[] {
-  const { message, digest } = advanceVectorDigest(
-    { scheme: XMSS, identity, nextKey },
-    nonce,
+  const message = advanceMessage(
+    [{ scheme: XMSS, identity, nextKey, nonce }],
     preInstructions,
     postInstructions,
     feePayer,
     validUntil
   );
-  const signature = signDigestXmss(signer, digest);
+  const signature = signMessageXmss(signer, message);
   return createAdvanceInstructions(
     message,
     [{ scheme: XMSS, identity, nextKey, signature }],

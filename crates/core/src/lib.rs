@@ -1,5 +1,5 @@
 //! Off-chain helpers for the Vector program and its verifier programs:
-//! build its instructions, compute the digests keys sign, and check
+//! build its instructions, compute the message keys sign, and check
 //! signatures offline.
 //!
 //! One on-chain program, [`PROGRAM_ID`], serves every signing scheme, and
@@ -19,17 +19,17 @@
 //! - [`instructions`] — builders for every scheme
 //!   ([`create_initialize_instruction`], [`create_advance_instructions`],
 //!   [`create_passthrough_instruction`], close/withdraw sub-instructions).
-//! - [`digest`] — [`advance_message`] and [`signer_digest`]: what goes in
-//!   the instructions, and what a key signs.
+//! - [`message`] — [`advance_message`]: what every key of an advance
+//!   signs, and each account's next nonce.
 //! - [`verify`] — [`verify_advance`], the offline check of an advance's
-//!   signatures. It returns each digest, an account's next nonce.
+//!   signatures. It returns the message.
 //! - one module for each verifier, with its [`Scheme`], its identity, its
 //!   `initialize` builder, and a signer where this crate has one.
 //!
 //! Everything is re-exported flat at the crate root.
 
-pub mod digest;
 pub mod instructions;
+pub mod message;
 pub mod scheme;
 pub mod verify;
 
@@ -41,11 +41,11 @@ pub mod secp256k1;
 pub mod winternitz;
 pub mod xmss;
 
-pub use digest::*;
 pub use ed25519::*;
 pub use eip191::*;
 pub use falcon512::*;
 pub use instructions::*;
+pub use message::*;
 pub use mldsa44::*;
 pub use scheme::*;
 pub use secp256k1::*;

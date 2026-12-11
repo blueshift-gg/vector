@@ -10,8 +10,8 @@ use solana_program_error::ProgramError;
 use vector_core::{
     advance_message, create_advance_instructions, create_passthrough_instruction,
     create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda,
-    sign_advance_instructions_ed25519, signer_digest, AdvanceSigner, PassthroughSigner, Scheme,
-    VectorError, ED25519,
+    sign_advance_instructions_ed25519, AdvanceSigner, PassthroughSigner, Scheme, VectorError,
+    ED25519,
 };
 
 use crate::common::{
@@ -63,13 +63,13 @@ impl World {
 
     /// Alice and Bob sign one `Advance`; each then withdraws from their own
     /// account. Returns the transaction, `[Alice's Verify, Bob's Verify,
-    /// Advance, withdraw, withdraw]`, and their two digests.
-    fn alice_and_bob(&self) -> (Vec<Instruction>, [u8; 32], [u8; 32]) {
+    /// Advance, withdraw, withdraw]`, and its message.
+    fn alice_and_bob(&self) -> (Vec<Instruction>, [u8; 32]) {
         self.alice_and_bob_until(u64::MAX)
     }
 
     /// [`Self::alice_and_bob`], good through slot `valid_until`.
-    fn alice_and_bob_until(&self, valid_until: u64) -> (Vec<Instruction>, [u8; 32], [u8; 32]) {
+    fn alice_and_bob_until(&self, valid_until: u64) -> (Vec<Instruction>, [u8; 32]) {
         let alice = ed25519_pubkey(&self.alice);
         let bob = ed25519_pubkey(&self.bob);
         let post = [
@@ -79,21 +79,15 @@ impl World {
         let message = advance_message(
             Some(valid_until),
             &[
-                AdvanceSigner::new(&ED25519, &alice),
-                AdvanceSigner::new(&ED25519, &bob),
+                (AdvanceSigner::new(&ED25519, &alice), NONCE),
+                (AdvanceSigner::new(&ED25519, &bob), NONCE),
             ],
             &[],
             &post,
             None,
         );
-        let alice_digest =
-            signer_digest(&message, &NONCE, &find_vector_pda(&ED25519, &alice).0, &[]);
-        let bob_digest = signer_digest(&message, &NONCE, &find_vector_pda(&ED25519, &bob).0, &[]);
-        let alice_signature = self
-            .alice
-            .sign(&vector_core::signed(&alice_digest))
-            .to_bytes();
-        let bob_signature = self.bob.sign(&vector_core::signed(&bob_digest)).to_bytes();
+        let alice_signature = self.alice.sign(&vector_core::signed(&message)).to_bytes();
+        let bob_signature = self.bob.sign(&vector_core::signed(&message)).to_bytes();
         let mut transaction = create_advance_instructions(
             Some(valid_until),
             &message,
@@ -103,7 +97,7 @@ impl World {
             ],
         );
         transaction.extend(post);
-        (transaction, alice_digest, bob_digest)
+        (transaction, message)
     }
 
     fn run(
@@ -140,7 +134,7 @@ impl World {
 #[test]
 fn two_schemes_sign_one_advance() {
     let world = World::new();
-    let (transaction, alice_digest, bob_digest) = world.alice_and_bob();
+    let (transaction, message) = world.alice_and_bob();
     let (result, after) = world.run(&transaction, &world.accounts);
     assert_eq!(result, TransactionProgramResult::Success);
 
@@ -149,32 +143,52 @@ fn two_schemes_sign_one_advance() {
     let bob = ed25519_pubkey(&world.bob);
     let (alice_vector, _) = find_vector_pda(&ED25519, &alice);
     let (bob_vector, _) = find_vector_pda(&ED25519, &bob);
-    // Each account's next nonce is its own digest of the shared message.
-    assert_ne!(alice_digest, bob_digest);
+    // Both accounts' next nonce is the one message both signed.
     assert_eq!(
         account(&alice_vector).data,
-        expected_advanced_data(alice_digest, &ED25519, &alice, &alice)
+        expected_advanced_data(message, &ED25519, &alice, &alice)
     );
     assert_eq!(
         account(&bob_vector).data,
-        expected_advanced_data(bob_digest, &ED25519, &bob, &bob)
+        expected_advanced_data(message, &ED25519, &bob, &bob)
     );
     assert_eq!(account(&alice_vector).lamports, FUNDS - 1_000_000_000);
     assert_eq!(account(&bob_vector).lamports, FUNDS - 2_000_000_000);
     assert_eq!(account(&world.receiver).lamports, 1_000_000 + 3_000_000_000);
 
     // Both nonces moved, so the same transaction cannot land twice: the
-    // signatures are over digests of the nonces the accounts held.
+    // signatures are over a message of the nonces the accounts held.
     let (replay, _) = world.run(&transaction, &after);
     assert_eq!(
         replay,
-        TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
+        TransactionProgramResult::Failure(2, ProgramError::MissingRequiredSignature)
     );
 }
 
-/// The message covers every instruction but the `Verify`s; a `Verify` is on
-/// that message and its signer's account, and holds a signature that only
-/// verifies as it is. So no single change to the transaction survives.
+/// The message takes in every signer's nonce. Once Alice's moves, in a
+/// transaction of her own, the one she and Bob signed is void for both:
+/// Bob's nonce has not moved, and his signature is over a message that is
+/// no longer this transaction's.
+#[test]
+fn one_signers_nonce_moving_voids_the_transaction_for_every_signer() {
+    let world = World::new();
+    let (transaction, _) = world.alice_and_bob();
+    let alone = sign_advance_instructions_ed25519(&world.alice, &NONCE, &[], &[], None, None);
+    let (result, moved) = world.run(&alone, &world.accounts);
+    assert_eq!(result, TransactionProgramResult::Success);
+
+    let (result, after) = world.run(&transaction, &moved);
+    assert_eq!(
+        result,
+        TransactionProgramResult::Failure(2, ProgramError::MissingRequiredSignature)
+    );
+    assert_eq!(after, moved);
+}
+
+/// The message covers every instruction but the `Verify`s, and of each
+/// `Verify` all but its signature; a `Verify` is on that message and its
+/// signer's account, and its signature only verifies as it is. So no
+/// single change to the transaction survives.
 #[test]
 fn every_change_to_the_transaction_is_rejected() {
     let world = World::new();

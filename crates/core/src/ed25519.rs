@@ -1,8 +1,8 @@
 //! Ed25519, through its verifier program: the identity is the 32-byte
-//! public key, and a signature is over `"vector:" || digest`.
+//! public key, and a signature is over `"vector:" || message`.
 
 use crate::{
-    advance_vector_digest, create_advance_instructions, create_initialize_instruction, signed,
+    advance_message, create_advance_instructions, create_initialize_instruction, signed,
     AdvanceSigner, Scheme,
 };
 use ed25519_dalek::{Signer as Ed25519Signer, SigningKey};
@@ -44,14 +44,13 @@ pub fn sign_advance_instructions_ed25519(
 ) -> Vec<Instruction> {
     let identity = ed25519_pubkey(signing_key);
     let signer = AdvanceSigner::new(&ED25519, &identity);
-    let (message, digest) = advance_vector_digest(
+    let message = advance_message(
         valid_until,
-        &signer,
-        nonce,
+        &[(signer, *nonce)],
         pre_instructions,
         post_instructions,
         fee_payer,
     );
-    let signature = signing_key.sign(&signed(&digest)).to_bytes();
+    let signature = signing_key.sign(&signed(&message)).to_bytes();
     create_advance_instructions(valid_until, &message, &[(signer, &signature)])
 }

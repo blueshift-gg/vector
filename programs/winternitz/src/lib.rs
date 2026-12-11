@@ -56,7 +56,7 @@ pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
         VerifyingKey::ref_from_bytes(identity).map_err(|_| ProgramError::InvalidAccountData)?;
     let signature = Signature::ref_from_bytes(entry.signature)
         .map_err(|_| ProgramError::InvalidInstructionData)?;
-    key.verify(&hash(&signed(entry.digest)), signature)
+    key.verify(&hash(&signed(entry.message)), signature)
         .map_err(|_| ProgramError::MissingRequiredSignature)?;
     match entry.next_key {
         Some(next_key) if next_key != identity => Ok(()),

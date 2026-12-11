@@ -142,6 +142,6 @@ pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
         PreparedKey::ref_from_bytes(identity).map_err(|_| ProgramError::InvalidAccountData)?;
     let signature = Signature::ref_from_bytes(entry.signature)
         .map_err(|_| ProgramError::InvalidInstructionData)?;
-    key.verify(&signed(entry.digest), signature)
+    key.verify(&signed(entry.message), signature)
         .map_err(|_| ProgramError::MissingRequiredSignature)
 }

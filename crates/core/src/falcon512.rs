@@ -1,7 +1,7 @@
 //! Falcon-512, through its verifier program. The account stores the
 //! prepared form of the 897-byte wire public key. Signing is left to the
 //! caller, with `pqcrypto-falcon` or another Falcon signer: sign [`signed`]
-//! of the digest, zero-pad it to [`FALCON512_SIGNATURE_LEN`] bytes, and pass
+//! of the message, zero-pad it to [`FALCON512_SIGNATURE_LEN`] bytes, and pass
 //! it to [`create_advance_instructions`].
 //!
 //! [`signed`]: crate::signed

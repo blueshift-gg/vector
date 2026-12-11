@@ -18,12 +18,11 @@ use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
 use vector_core::{
-    advance_message, advance_vector_digest, create_advance_instructions,
-    create_close_subinstruction, create_initialize_falcon512, create_passthrough_instruction,
-    create_withdraw_subinstruction, ed25519_pubkey, falcon512_identity, find_vector_pda,
-    signer_digest, verify_advance, AdvanceEntry, AdvanceSigner, PassthroughSigner, Scheme, Signed,
-    SignerNonce, VectorAccount, VerifyError, ED25519, FALCON512, FALCON512_SIGNATURE_LEN,
-    FALCON512_VERIFIER, PROGRAM_ID,
+    advance_message, create_advance_instructions, create_close_subinstruction,
+    create_initialize_falcon512, create_passthrough_instruction, create_withdraw_subinstruction,
+    ed25519_pubkey, falcon512_identity, find_vector_pda, verify_advance, AdvanceEntry,
+    AdvanceSigner, PassthroughSigner, Scheme, Signed, VectorAccount, VerifyError, ED25519,
+    FALCON512, FALCON512_SIGNATURE_LEN, FALCON512_VERIFIER, PROGRAM_ID,
 };
 
 use crate::common::{
@@ -33,8 +32,8 @@ use crate::common::{
 
 /// Sign via PQClean and zero-pad the variable-length detached signature to
 /// the wire-format 666 bytes the verifier expects.
-fn sign(digest: &[u8; 32], sk: &falcon512::SecretKey) -> Vec<u8> {
-    let mut signature = falcon512::detached_sign(&vector_core::signed(digest), sk)
+fn sign(message: &[u8; 32], sk: &falcon512::SecretKey) -> Vec<u8> {
+    let mut signature = falcon512::detached_sign(&vector_core::signed(message), sk)
         .as_bytes()
         .to_vec();
     assert!(signature.len() <= FALCON512_SIGNATURE_LEN);
@@ -65,22 +64,24 @@ fn advance_ixs(identity: &[u8], message: &[u8; 32], signature: &[u8]) -> [Instru
 }
 
 /// `[verify, advance]` for `identity` at `nonce`, signed over the
-/// transaction they make with `post`, and the digest.
+/// transaction they make with `post`, and its message.
 fn signed_advance(
     identity: &[u8],
     sk: &falcon512::SecretKey,
     nonce: &[u8; 32],
     post: &[Instruction],
 ) -> ([Instruction; 2], [u8; 32]) {
-    let (message, digest) = advance_vector_digest(
+    let message = advance_message(
         None,
-        &AdvanceSigner::new(&FALCON512, identity),
-        nonce,
+        &[(AdvanceSigner::new(&FALCON512, identity), *nonce)],
         &[],
         post,
         None,
     );
-    (advance_ixs(identity, &message, &sign(&digest, sk)), digest)
+    (
+        advance_ixs(identity, &message, &sign(&message, sk)),
+        message,
+    )
 }
 
 #[test]
@@ -189,9 +190,9 @@ impl World {
 #[test]
 fn advance_empty() {
     let world = World::new();
-    let ([verify, advance], digest) = signed_advance(&world.identity, &world.sk, &NONCE, &[]);
+    let ([verify, advance], message) = signed_advance(&world.identity, &world.sk, &NONCE, &[]);
 
-    let expected = expected_advanced_data(digest, &FALCON512, &world.identity, &world.identity);
+    let expected = expected_advanced_data(message, &FALCON512, &world.identity, &world.identity);
     let result = process_transaction(
         &world.mollusk,
         &[&verify, &advance],
@@ -208,10 +209,9 @@ fn advance_empty() {
 fn advance_round_trips_spl_mint_authority() {
     let (sk, identity) = keypair();
     run_round_trip_spl(&FALCON512, &identity, |nonce, pre, post| {
-        let (message, digest) = advance_vector_digest(
+        let message = advance_message(
             None,
-            &AdvanceSigner::new(&FALCON512, &identity),
-            nonce,
+            &[(AdvanceSigner::new(&FALCON512, &identity), *nonce)],
             pre,
             post,
             None,
@@ -221,7 +221,7 @@ fn advance_round_trips_spl_mint_authority() {
             &message,
             &[(
                 AdvanceSigner::new(&FALCON512, &identity),
-                &sign(&digest, &sk),
+                &sign(&message, &sk),
             )],
         )
     });
@@ -313,26 +313,24 @@ fn withdraw_via_advance() {
 #[test]
 fn verify_refuses_a_signature_of_another_key() {
     let world = World::new();
-    let (message, digest) = advance_vector_digest(
+    let message = advance_message(
         None,
-        &AdvanceSigner::new(&FALCON512, &world.identity),
-        &NONCE,
+        &[(AdvanceSigner::new(&FALCON512, &world.identity), NONCE)],
         &[],
         &[],
         None,
     );
     let (other, _) = keypair();
-    let [verify, advance] = advance_ixs(&world.identity, &message, &sign(&digest, &other));
+    let [verify, advance] = advance_ixs(&world.identity, &message, &sign(&message, &other));
     world.assert_refused(&[&verify, &advance], 0);
 }
 
 #[test]
 fn verify_refuses_an_all_zero_signature() {
     let world = World::new();
-    let (message, _) = advance_vector_digest(
+    let message = advance_message(
         None,
-        &AdvanceSigner::new(&FALCON512, &world.identity),
-        &NONCE,
+        &[(AdvanceSigner::new(&FALCON512, &world.identity), NONCE)],
         &[],
         &[],
         None,
@@ -362,18 +360,20 @@ fn verify_refuses_a_signature_of_another_length() {
 }
 
 /// The key never changes: a `Verify` that carries a next key is refused,
-/// though the key signed the digest that covers it.
+/// though the key signed the message that covers it.
 #[test]
 fn verify_refuses_a_next_key() {
     let world = World::new();
     let (_, next_key) = keypair();
-    let (message, digest) = advance_vector_digest(
+    let message = advance_message(
         None,
-        &AdvanceSigner {
-            next_key: &next_key,
-            ..AdvanceSigner::new(&FALCON512, &world.identity)
-        },
-        &NONCE,
+        &[(
+            AdvanceSigner {
+                next_key: &next_key,
+                ..AdvanceSigner::new(&FALCON512, &world.identity)
+            },
+            NONCE,
+        )],
         &[],
         &[],
         None,
@@ -386,7 +386,7 @@ fn verify_refuses_a_next_key() {
                 next_key: &next_key,
                 ..AdvanceSigner::new(&FALCON512, &world.identity)
             },
-            &sign(&digest, &world.sk),
+            &sign(&message, &world.sk),
         )],
     )
     .try_into()
@@ -428,8 +428,7 @@ fn verify_refuses_an_account_whose_key_is_not_a_key() {
 fn advance_refuses_a_verify_of_another_message() {
     let world = World::new();
     let old = [7; 32];
-    let digest = signer_digest(&old, &NONCE, &world.vector, &[]);
-    let [verify, advance] = advance_ixs(&world.identity, &old, &sign(&digest, &world.sk));
+    let [verify, advance] = advance_ixs(&world.identity, &old, &sign(&old, &world.sk));
     world.assert_refused(&[&verify, &advance], 1);
 }
 
@@ -453,10 +452,9 @@ fn advance_refuses_the_verify_of_a_program_the_account_does_not_name() {
         build_vector_account(NONCE, &scheme, &world.identity, 10_000_000, &world.identity);
 
     // The Falcon verifier's `Verify`, on this account.
-    let (message, digest) = advance_vector_digest(
+    let message = advance_message(
         None,
-        &AdvanceSigner::new(&scheme, &world.identity),
-        &NONCE,
+        &[(AdvanceSigner::new(&scheme, &world.identity), NONCE)],
         &[],
         &[],
         None,
@@ -466,7 +464,7 @@ fn advance_refuses_the_verify_of_a_program_the_account_does_not_name() {
         &message,
         &[(
             AdvanceSigner::new(&scheme, &world.identity),
-            &sign(&digest, &world.sk),
+            &sign(&message, &world.sk),
         )],
     )
     .try_into()
@@ -488,15 +486,14 @@ fn advance_refuses_a_verify_that_is_not_right_before_it() {
     ];
 
     // Signed as it will run, the transfer before the advance.
-    let (message, digest) = advance_vector_digest(
+    let message = advance_message(
         None,
-        &AdvanceSigner::new(&FALCON512, &world.identity),
-        &NONCE,
+        &[(AdvanceSigner::new(&FALCON512, &world.identity), NONCE)],
         std::slice::from_ref(&between),
         &[],
         None,
     );
-    let [verify, advance] = advance_ixs(&world.identity, &message, &sign(&digest, &world.sk));
+    let [verify, advance] = advance_ixs(&world.identity, &message, &sign(&message, &world.sk));
     world.assert_fails(
         &[&verify, &between, &advance],
         2,
@@ -511,18 +508,16 @@ fn advance_refuses_a_verify_of_another_account() {
     let world = World::new();
     let (_, other) = keypair();
     let twin_address = find_vector_pda(&FALCON512, &other).0;
-    // The other account holds the same key, which signed this message for
-    // it: the signature verifies there.
-    let (message, _) = advance_vector_digest(
+    // The other account holds the same key, which signed this message: the
+    // signature verifies there.
+    let message = advance_message(
         None,
-        &AdvanceSigner::new(&FALCON512, &world.identity),
-        &NONCE,
+        &[(AdvanceSigner::new(&FALCON512, &world.identity), NONCE)],
         &[],
         &[],
         None,
     );
-    let digest = signer_digest(&message, &NONCE, &twin_address, &[]);
-    let [mut verify, advance] = advance_ixs(&world.identity, &message, &sign(&digest, &world.sk));
+    let [mut verify, advance] = advance_ixs(&world.identity, &message, &sign(&message, &world.sk));
     verify.accounts[0].pubkey = twin_address;
     let twin = build_vector_account(NONCE, &FALCON512, &other, 10_000_000, &world.identity);
     world.assert_fails(
@@ -567,18 +562,14 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
         })
         .collect();
 
-    let message = advance_message(None, &signers, &[], &[], None);
-    let digests: Vec<[u8; 32]> = accounts
-        .iter()
-        .map(|(vector, _)| signer_digest(&message, &NONCE, vector, &[]))
-        .collect();
+    let message = advance_message(None, &signers.map(|s| (s, NONCE)), &[], &[], None);
     let signatures = [
         alice
-            .sign(&vector_core::signed(&digests[0]))
+            .sign(&vector_core::signed(&message))
             .to_bytes()
             .to_vec(),
-        sign(&digests[1], &bob),
-        sign(&digests[2], &carol),
+        sign(&message, &bob),
+        sign(&message, &carol),
     ];
     let signed: Vec<Signed> = signers
         .iter()
@@ -591,11 +582,11 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
     };
 
     let mut checks = vec![Check::success()];
+    // Every account moves to the one message.
     checks.extend(
         accounts
             .iter()
-            .zip(&digests)
-            .map(|((vector, _), digest)| Check::account(vector).data_slice(0, digest).build()),
+            .map(|(vector, _)| Check::account(vector).data_slice(0, &message).build()),
     );
     process_transaction(
         &mollusk,
@@ -618,32 +609,14 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
 fn the_offline_check_is_the_verifiers() {
     let world = World::new();
     let signer = AdvanceSigner::new(&FALCON512, &world.identity);
-    let (_, digest) = advance_vector_digest(
-        None,
-        &AdvanceSigner::new(&FALCON512, &world.identity),
-        &NONCE,
-        &[],
-        &[],
-        None,
-    );
-    let signature = sign(&digest, &world.sk);
+    let message = advance_message(None, &[(signer, NONCE)], &[], &[], None);
+    let signature = sign(&message, &world.sk);
     let check = |nonce: &[u8; 32], signature: &[u8]| {
-        verify_advance(
-            None,
-            &[AdvanceEntry::new(
-                signer,
-                SignerNonce::Vector(*nonce),
-                signature,
-            )],
-            &[],
-            &[],
-            None,
-            None,
-        )
-        .map(|digests| digests[0])
+        let entry = AdvanceEntry::new(signer, *nonce, signature);
+        verify_advance(None, &[entry], &[], &[], None, None)
     };
 
-    assert_eq!(check(&NONCE, &signature), Ok(digest));
+    assert_eq!(check(&NONCE, &signature), Ok(message));
     assert_eq!(
         check(&NONCE, &vec![0; signature.len()]),
         Err(VerifyError::SignatureInvalid)

@@ -2,7 +2,7 @@
 //! Signed Message" envelope. The identity is the 20-byte Ethereum address.
 
 use crate::{
-    advance_vector_digest, create_advance_instructions, create_initialize_instruction, signed,
+    advance_message, create_advance_instructions, create_initialize_instruction, signed,
     AdvanceSigner, Scheme,
 };
 use k256::ecdsa::{signature::hazmat::PrehashSigner, SigningKey as Secp256k1SigningKey};
@@ -38,13 +38,13 @@ pub fn create_initialize_secp256k1_eip191(
     create_initialize_instruction(payer, &EIP191, eth_address)
 }
 
-/// `keccak256("\x19Ethereum Signed Message:\n39" || "vector:" || digest)`: what
+/// `keccak256("\x19Ethereum Signed Message:\n39" || "vector:" || message)`: what
 /// an EIP-191 signer actually signs, for a wallet's `personal_sign` of the 39
-/// bytes `"vector:" || digest`. Public for signers that take a prehash.
-pub fn eip191_envelope_hash(digest: &[u8; 32]) -> [u8; 32] {
+/// bytes `"vector:" || message`. Public for signers that take a prehash.
+pub fn eip191_envelope_hash(message: &[u8; 32]) -> [u8; 32] {
     let mut hasher = Keccak256::new();
     hasher.update(b"\x19Ethereum Signed Message:\n39");
-    hasher.update(signed(digest));
+    hasher.update(signed(message));
     hasher.finalize().into()
 }
 
@@ -63,16 +63,15 @@ pub fn sign_advance_instructions_secp256k1_eip191(
 ) -> Vec<Instruction> {
     let identity = secp256k1_eip191_eth_address(signing_key);
     let signer = AdvanceSigner::new(&EIP191, &identity);
-    let (message, digest) = advance_vector_digest(
+    let message = advance_message(
         valid_until,
-        &signer,
-        nonce,
+        &[(signer, *nonce)],
         pre_instructions,
         post_instructions,
         fee_payer,
     );
     let (rs, recid) = signing_key
-        .sign_prehash(&eip191_envelope_hash(&digest))
+        .sign_prehash(&eip191_envelope_hash(&message))
         .expect("secp256k1 signing failed");
     let mut signature = [0u8; 65];
     signature[..64].copy_from_slice(&rs.to_bytes());

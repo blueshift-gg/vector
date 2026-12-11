@@ -20,7 +20,6 @@ import {
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   signAdvanceInstructionsMlDsa44,
-  advanceVectorDigest,
   FALCON512,
   MLDSA44_IDENTITY_LEN,
   MLDSA44_VERIFIER,
@@ -32,13 +31,12 @@ import {
   falcon512Identity,
   falcon512Keygen,
   mldsa44Identity,
-  signDigestFalcon512,
-  signDigestMlDsa44,
-  signerDigest,
+  signMessageFalcon512,
+  signMessageMlDsa44,
   ED25519,
   createInitializeEd25519,
   ed25519Identity,
-  signDigestEd25519,
+  signMessageEd25519,
 } from "../src/index.js";
 import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
 
@@ -117,7 +115,7 @@ describe("vector-mldsa44", () => {
   test("advance with empty payload", async () => {
     const advance = signAdvanceInstructionsMlDsa44(KP, currentNonce, [], [], feePayer.publicKey);
     await sendTx(connection, advance, [feePayer]);
-    currentNonce = advanceVectorDigest({ scheme: MLDSA44, identity: IDENTITY }, currentNonce, [], [], feePayer.publicKey).digest;
+    currentNonce = advanceMessage([{ scheme: MLDSA44, identity: IDENTITY, nonce: currentNonce }], [], [], feePayer.publicKey);
     const account = await fetchVectorAccount(connection, MLDSA44, IDENTITY);
     expect(account.nonce).toEqual(currentNonce);
   });
@@ -159,7 +157,7 @@ describe("vector-mldsa44", () => {
       feePayer.publicKey
     );
     await sendTx(connection, [...advance, passthrough], [feePayer]);
-    currentNonce = advanceVectorDigest({ scheme: MLDSA44, identity: IDENTITY }, currentNonce, [], [passthrough], feePayer.publicKey).digest;
+    currentNonce = advanceMessage([{ scheme: MLDSA44, identity: IDENTITY, nonce: currentNonce }], [], [passthrough], feePayer.publicKey);
     const after = (await connection.getAccountInfo(vectorPda))!.lamports;
     expect(Number(after)).toBe(Number(before) - 1_000);
   });
@@ -170,52 +168,43 @@ describe("vector-mldsa44", () => {
       [createInitializeFalcon512(feePayer.publicKey, FALCON_KP.publicKey)],
       [feePayer]
     );
-    const [falconPda] = findVectorPda(FALCON512, FALCON_IDENTITY);
     const falcon = await fetchVectorAccount(connection, FALCON512, FALCON_IDENTITY);
     const signers = [
-      { scheme: FALCON512, identity: FALCON_IDENTITY },
-      { scheme: MLDSA44, identity: IDENTITY },
+      { scheme: FALCON512, identity: FALCON_IDENTITY, nonce: falcon.nonce },
+      { scheme: MLDSA44, identity: IDENTITY, nonce: currentNonce },
     ];
     const message = advanceMessage(signers, [], [], feePayer.publicKey);
-    const digests = [
-      signerDigest(message, falcon.nonce, falconPda),
-      signerDigest(message, currentNonce, vectorPda),
-    ];
     await sendTx(
       connection,
       createAdvanceInstructions(message, [
-        { ...signers[0], signature: signDigestFalcon512(FALCON_KP, digests[0]) },
-        { ...signers[1], signature: signDigestMlDsa44(KP, digests[1]) },
+        { ...signers[0], signature: signMessageFalcon512(FALCON_KP, message) },
+        { ...signers[1], signature: signMessageMlDsa44(KP, message) },
       ]),
       [feePayer]
     );
-    expect((await fetchVectorAccount(connection, FALCON512, FALCON_IDENTITY)).nonce).toEqual(digests[0]);
-    currentNonce = digests[1];
+    expect((await fetchVectorAccount(connection, FALCON512, FALCON_IDENTITY)).nonce).toEqual(message);
+    currentNonce = message;
     expect((await fetchVectorAccount(connection, MLDSA44, IDENTITY)).nonce).toEqual(currentNonce);
   });
 
   // Two verifier programs, one message: each Verify names it, and one
-  // passthrough spends from both accounts. Returns the transaction and the
-  // two digests, ML-DSA-44's first.
+  // passthrough spends from both accounts. Returns the transaction and its
+  // message, which both keys sign.
   const withEd25519 = (edNonce: Uint8Array) => {
     const signers = [
-      { scheme: MLDSA44, identity: IDENTITY },
-      { scheme: ED25519, identity: ED_IDENTITY },
+      { scheme: MLDSA44, identity: IDENTITY, nonce: currentNonce },
+      { scheme: ED25519, identity: ED_IDENTITY, nonce: edNonce },
     ];
     const passthrough = createPassthroughInstruction(signers, [
       createWithdrawSubinstruction(MLDSA44, IDENTITY, feePayer.publicKey, 1_000n),
       createWithdrawSubinstruction(ED25519, ED_IDENTITY, feePayer.publicKey, 2_000n),
     ]);
     const message = advanceMessage(signers, [], [passthrough], feePayer.publicKey);
-    const digests = [
-      signerDigest(message, currentNonce, vectorPda),
-      signerDigest(message, edNonce, findVectorPda(ED25519, ED_IDENTITY)[0]),
-    ];
     const advance = createAdvanceInstructions(message, [
-      { ...signers[0], signature: signDigestMlDsa44(KP, digests[0]) },
-      { ...signers[1], signature: signDigestEd25519(ED_KEY, digests[1]) },
+      { ...signers[0], signature: signMessageMlDsa44(KP, message) },
+      { ...signers[1], signature: signMessageEd25519(ED_KEY, message) },
     ]);
-    return { transaction: [...advance, passthrough], digests };
+    return { transaction: [...advance, passthrough], message };
   };
 
   test("ML-DSA-44 without the Ed25519 signature is refused", async () => {
@@ -242,11 +231,12 @@ describe("vector-mldsa44", () => {
     const ed = await fetchVectorAccount(connection, ED25519, ED_IDENTITY);
     const lamports = async (pda: PublicKey) => Number((await connection.getAccountInfo(pda))!.lamports);
     const [mldsaBefore, edBefore] = [await lamports(vectorPda), await lamports(edPda)];
-    const { transaction, digests } = withEd25519(ed.nonce);
+    const { transaction, message } = withEd25519(ed.nonce);
     await sendTx(connection, transaction, [feePayer]);
-    currentNonce = digests[0];
-    expect((await fetchVectorAccount(connection, MLDSA44, IDENTITY)).nonce).toEqual(digests[0]);
-    expect((await fetchVectorAccount(connection, ED25519, ED_IDENTITY)).nonce).toEqual(digests[1]);
+    // Both accounts move to the one message.
+    currentNonce = message;
+    expect((await fetchVectorAccount(connection, MLDSA44, IDENTITY)).nonce).toEqual(message);
+    expect((await fetchVectorAccount(connection, ED25519, ED_IDENTITY)).nonce).toEqual(message);
     expect(await lamports(vectorPda)).toBe(mldsaBefore - 1_000);
     expect(await lamports(edPda)).toBe(edBefore - 2_000);
   });

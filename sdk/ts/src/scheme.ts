@@ -57,11 +57,11 @@ export const VECTOR_PDA_SEED = new TextEncoder().encode("vector");
 // ── Schemes ──────────────────────────────────────────────────────────
 
 /**
- * One signer's part of an advance, as its verifier checks it: the digest the
- * verifier makes, what the identity becomes (none for a key that stays; the
- * digest covers it) and the signature over `"vector:" || digest`.
+ * One signer's part of an advance, as its verifier checks it: the message,
+ * what the identity becomes (none for a key that stays; the message covers
+ * it) and the signature over `"vector:" || message`.
  */
-export type Entry = { digest: Uint8Array; nextKey?: Uint8Array; signature: Uint8Array };
+export type Entry = { message: Uint8Array; nextKey?: Uint8Array; signature: Uint8Array };
 
 /**
  * A signing scheme: the verifier program that checks its signatures, and
@@ -71,7 +71,7 @@ export interface Scheme {
   /** The verifier program. An account's address commits to it. */
   verifier: PublicKey;
   /**
-   * Check that `key` signed `entry`'s digest and may become its next key:
+   * Check that `key` signed `entry`'s message and may become its next key:
    * false or a throw if not. `key` is what the account stores after its
    * header, and `identity` is what it was created with. Only ML-DSA-44
    * reads `identity`: its `key` is the public key, which it checks against

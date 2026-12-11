@@ -12,11 +12,11 @@ import {
   xmssNextKey,
   findVectorPda,
   createAdvanceInstructions,
-  advanceVectorDigest,
+  advanceMessage,
 } from "../src/index.js";
 import { verifyAdvanceSignature } from "./helpers.js";
 
-test("XMSS account and rotation digest match Rust", () => {
+test("XMSS account and rotation message match Rust", () => {
   // Shared with tests/xmss.rs.
   const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
   const identity = xmssIdentity(publicKey);
@@ -36,9 +36,9 @@ test("XMSS account and rotation digest match Rust", () => {
     createWithdrawSubinstruction(XMSS, identity, receiver, 1234n),
   ]);
   const nonce = new Uint8Array(32).fill(255);
-  const { message, digest } = advanceVectorDigest({ scheme: XMSS, identity, nextKey }, nonce, [], [passthrough]);
-  expect(Buffer.from(digest).toString("hex")).toBe(
-    "f5c601a3310ad654333f2bcd3ba23886f01665c608e0f578b544acdcd5a7642e"
+  const message = advanceMessage([{ scheme: XMSS, identity, nextKey, nonce }], [], [passthrough]);
+  expect(Buffer.from(message).toString("hex")).toBe(
+    "1b4ddc5ef8fd3423f87767f16823c9d52ebfbd93cb9cc79cb58df15b8c40cd39"
   );
 
   // The Verify names the message and carries the next key and the

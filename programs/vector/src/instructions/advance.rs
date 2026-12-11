@@ -8,6 +8,7 @@ use pinocchio::{
     AccountView, ProgramResult,
 };
 use solana_nostd_sha256::hashv;
+use vector_verifier::Entry;
 
 use crate::{
     error::VectorError,
@@ -28,29 +29,29 @@ pub const NEVER_EXPIRES: u64 = u64::MAX;
 ///
 /// The program checks no signature. Each account names a verifier program,
 /// and the instructions right before this one are the verifiers' `Verify`s,
-/// one for each signer, in order. Each names the message as an account,
-/// makes the signer's digest of it, and fails unless its signature is the
-/// account's over that digest (see [`vector_verifier`]). `Advance` checks
-/// that the message is the one this transaction makes.
+/// one for each signer, in order. Each names the message as an account and
+/// fails unless its signature is the account's over it (see
+/// [`vector_verifier`]). `Advance` checks that the message is the one this
+/// transaction and its signers make.
 ///
 /// Every signer signs the same message: every instruction of the
-/// transaction but those `Verify`s, which hold the signatures, and then the
-/// index of this one. Each signer's digest then covers its own nonce,
-/// address and next key.
+/// transaction but those `Verify`s, which hold the signatures, the index of
+/// this one, and then, for each signer, its nonce and what its `Verify`
+/// holds but the signature.
 ///
 /// > Check the slot is not past `valid_until`
-/// > Hash the transaction without the `Verify`s into the message
-/// > For each account, check that its `Verify` is of its verifier, on it,
-/// >   the message and its nonce account
-/// > Store `SHA256(message || nonce || address || next_key)`, the digest
-/// >   that `Verify` checked, as the account's next nonce, and its next key
+/// > Hash the transaction without the `Verify`s
+/// > For each account, check that its `Verify` is of its verifier, on it
+/// >   and on the one message, and hash in its nonce and its next key
+/// > Check that the hash is that message
+/// > Store the message as each account's next nonce, and its next key
 ///
 /// A signer signs over its account's own nonce, or over a nonce account of
 /// its vector listed right after it: `SHA256(nonce account's nonce ||
-/// vector's nonce)` stands in for the nonce, and the digest moves the nonce
-/// account only. Each nonce account is a chain of its own, so transactions
-/// signed over different ones land in any order; moving the vector's own
-/// nonce cancels them all.
+/// vector's nonce)` stands in for the nonce, and the message moves the
+/// nonce account only. Each nonce account is a chain of its own, so
+/// transactions signed over different ones land in any order; moving the
+/// vector's own nonce cancels them all.
 ///
 /// An account is listed once: its one signature is over the whole
 /// transaction.
@@ -126,8 +127,17 @@ impl<'a> Advance<'a> {
             .ok()
             .and_then(|signers| index.checked_sub(signers))
             .ok_or(ProgramError::MissingRequiredSignature)?;
-        let message = message(self.instructions_sysvar, verify, index)?;
         let advance = instructions.load_instruction_at(index.into())?;
+
+        // What every `Verify` names, and so what every key signed: only a
+        // claim until the message below is whole and equal to it. The
+        // accounts are written before that, and none is kept if it fails.
+        let named = instructions
+            .load_instruction_at(verify.into())?
+            .get_instruction_account_at(1)?
+            .key
+            .to_bytes();
+        let mut message = transaction(self.instructions_sysvar, verify, index)?;
 
         let mut accounts = &mut *self.vectors;
         while let [vector, rest @ ..] = core::mem::take(&mut accounts) {
@@ -143,12 +153,6 @@ impl<'a> Advance<'a> {
             if listed != 1 {
                 return Err(VectorError::ListedTwice.into());
             }
-            // What this signer's `Verify` is on.
-            let verified_accounts = [
-                Some(address),
-                Some(message),
-                nonce.first().map(|nonce| nonce.address().to_bytes()),
-            ];
             let mut external = nonce
                 .first_mut()
                 .map(|nonce| NonceAccount::borrow(nonce, &address, slot))
@@ -156,35 +160,35 @@ impl<'a> Advance<'a> {
             let mut account = VectorAccount::borrow(vector)?;
             let (header, identity) = VectorAccount::split(&mut account)?;
 
-            // This signer's `Verify`: of its verifier, on these accounts
-            // and no other. The verifier made the digest from them. No
-            // signature covers a `Verify`, so the message, which no other
-            // instruction names, is read-only: nothing is left to change.
+            // This signer's `Verify`: of its verifier, on this account and
+            // on the message. No signature covers a `Verify`, so the
+            // message, which no other instruction names, is read-only:
+            // nothing is left to change. Any further account is the
+            // verifier's own.
             let verified = instructions.load_instruction_at(verify.into())?;
             verify += 1;
-            let accounts = verified_accounts.iter().flatten();
             if verified.get_program_id().as_array() != &header.verifier
-                || verified.num_account_metas() != accounts.clone().count()
-                || !accounts
-                    .enumerate()
-                    .all(|(index, address)| is_account(&verified, index, address))
-                || verified
+                || !is_account(&verified, 0, &address)
+                || !verified
                     .get_instruction_account_at(1)
-                    .is_ok_and(|message| message.is_writable())
+                    .is_ok_and(|message| message.key.as_array() == &named && !message.is_writable())
             {
                 return Err(ProgramError::MissingRequiredSignature);
             }
-            let (next_key, _) =
-                vector_verifier::parse(verified.get_instruction_data(), identity.len())
-                    .ok_or(ProgramError::InvalidInstructionData)?;
+            let data = verified.get_instruction_data();
+            let entry = Entry::parse(&named, data, identity.len())
+                .ok_or(ProgramError::InvalidInstructionData)?;
 
+            // The message takes in the nonce this signature is over, and
+            // what the `Verify` holds but the signature: the next key.
             let nonce = match &mut external {
                 Some(external) => external.signed(&header.nonce),
                 None => header.nonce,
             };
-            let digest = vector_verifier::digest(&message, &nonce, &address, next_key);
+            let signed = &data[..data.len() - entry.signature.len()];
+            message = hashv(&[&message, &nonce, signed]);
 
-            if let Some(next_key) = next_key {
+            if let Some(next_key) = entry.next_key {
                 // Over a nonce account, the key it replaces could sign
                 // again over another.
                 if external.is_some() {
@@ -194,9 +198,13 @@ impl<'a> Advance<'a> {
                 identity.copy_from_slice(next_key);
             }
             match &mut external {
-                Some(external) => external.nonce = digest,
-                None => header.nonce = digest,
+                Some(external) => external.nonce = named,
+                None => header.nonce = named,
             }
+        }
+
+        if message != named {
+            return Err(ProgramError::MissingRequiredSignature);
         }
         Ok(())
     }
@@ -212,7 +220,7 @@ fn is_account(instruction: &IntrospectedInstruction, index: usize, address: &[u8
 /// The SHA-256 of every instruction of the transaction as the sysvar holds
 /// them, without those from `verify` up to `advance`, and then the index of
 /// the executing instruction, which ends the sysvar.
-fn message(
+fn transaction(
     instructions_sysvar: &AccountView,
     verify: u16,
     advance: u16,

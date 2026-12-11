@@ -20,7 +20,7 @@ import {
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   signAdvanceInstructionsFalcon512,
-  advanceVectorDigest,
+  advanceMessage,
 } from "../src/index.js";
 import {
   RPC_URL,
@@ -88,7 +88,7 @@ describe("vector-falcon512", () => {
     const tx = advanceIx;
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest({ scheme: FALCON512, identity: FALCON_IDENTITY }, currentNonce, [], [], feePayer.publicKey).digest;
+    currentNonce = advanceMessage([{ scheme: FALCON512, identity: FALCON_IDENTITY, nonce: currentNonce }], [], [], feePayer.publicKey);
 
     const account = await fetchVectorAccount(
       connection,
@@ -152,7 +152,7 @@ describe("vector-falcon512", () => {
     const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest({ scheme: FALCON512, identity: FALCON_IDENTITY }, currentNonce, [], [passthroughIx], feePayer.publicKey).digest;
+    currentNonce = advanceMessage([{ scheme: FALCON512, identity: FALCON_IDENTITY, nonce: currentNonce }], [], [passthroughIx], feePayer.publicKey);
 
     const after = await connection.getAccountInfo(vectorPda);
     expect(after).not.toBeNull();

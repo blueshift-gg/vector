@@ -1,5 +1,5 @@
 //! What the 2.0 review closed: a signature is only ever over `"vector:" ||
-//! digest`; a nonce account is not a vector account; a vector does not close
+//! message`; a nonce account is not a vector account; a vector does not close
 //! in its creation slot; a transaction expires at its `valid_until`; and
 //! EIP-191 takes a wallet's `v`.
 //!
@@ -19,13 +19,12 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
 use vector_core::{
-    advance_message, advance_vector_digest, create_advance_instructions,
-    create_close_subinstruction, create_initialize_instruction,
-    create_initialize_nonce_instruction, create_passthrough_instruction, ed25519_pubkey,
-    find_vector_pda, secp256k1_eip191_eth_address, sign_advance_instructions_ed25519,
-    sign_advance_instructions_secp256k1_eip191, signed, signer_digest, AdvanceSigner, NonceAccount,
-    PassthroughSigner, Scheme, VectorAccount, VectorError, ED25519, ED25519_VERIFIER, EIP191,
-    PROGRAM_ID, SECP256K1_VERIFIER,
+    advance_message, create_advance_instructions, create_close_subinstruction,
+    create_initialize_instruction, create_initialize_nonce_instruction,
+    create_passthrough_instruction, ed25519_pubkey, find_vector_pda, secp256k1_eip191_eth_address,
+    sign_advance_instructions_ed25519, sign_advance_instructions_secp256k1_eip191, signed,
+    AdvanceSigner, NonceAccount, PassthroughSigner, Scheme, VectorAccount, VectorError, ED25519,
+    ED25519_VERIFIER, EIP191, PROGRAM_ID, SECP256K1_VERIFIER,
 };
 
 use crate::common::{at, build_vector_account, mollusk, process_transaction, NONCE, RENT};
@@ -44,7 +43,6 @@ fn nonce_account(vector: &Address, created: u64) -> Account {
 struct World {
     key: SigningKey,
     identity: [u8; 32],
-    vector: Address,
     receiver: Address,
     accounts: Vec<(Address, Account)>,
 }
@@ -65,7 +63,6 @@ impl World {
         Self {
             key,
             identity,
-            vector,
             receiver,
             accounts,
         }
@@ -102,9 +99,8 @@ impl World {
         sign_over: impl Fn(&[u8; 32]) -> [u8; 64],
     ) -> Vec<Instruction> {
         let signer = AdvanceSigner::new(&ED25519, &self.identity);
-        let message = advance_message(Some(valid_until), &[signer], pre, post, None);
-        let digest = signer_digest(&message, &NONCE, &self.vector, &[]);
-        let signature = sign_over(&digest);
+        let message = advance_message(Some(valid_until), &[(signer, NONCE)], pre, post, None);
+        let signature = sign_over(&message);
         let advance =
             create_advance_instructions(Some(valid_until), &message, &[(signer, &signature[..])]);
         [pre.to_vec(), advance, post.to_vec()].concat()
@@ -134,13 +130,13 @@ impl World {
         result.program_result
     }
 
-    fn signs(&self, digest: &[u8; 32]) -> [u8; 64] {
-        self.key.sign(&signed(digest)).to_bytes()
+    fn signs(&self, message: &[u8; 32]) -> [u8; 64] {
+        self.key.sign(&signed(message)).to_bytes()
     }
 }
 
 #[test]
-fn a_key_signs_the_prefix_and_never_the_bare_digest() {
+fn a_key_signs_the_prefix_and_never_the_bare_message() {
     let world = World::new();
     let close = world.close();
     let mollusk = at(1);
@@ -364,10 +360,9 @@ fn ed25519_verify_refuses_small_order_non_canonical_and_off_curve_keys() {
             vector,
             build_vector_account(NONCE, &ED25519, &key, 10_000_000_000, &key),
         )];
-        let (message, digest) = advance_vector_digest(
+        let message = advance_message(
             None,
-            &AdvanceSigner::new(&ED25519, &key),
-            &NONCE,
+            &[(AdvanceSigner::new(&ED25519, &key), NONCE)],
             &[],
             &[],
             None,
@@ -382,7 +377,7 @@ fn ed25519_verify_refuses_small_order_non_canonical_and_off_curve_keys() {
             .find(|signature| {
                 let signature = ed25519_dalek::Signature::from_slice(signature).unwrap();
                 ed25519_dalek::VerifyingKey::from_bytes(&key)
-                    .is_ok_and(|key| key.verify(&signed(&digest), &signature).is_ok())
+                    .is_ok_and(|key| key.verify(&signed(&message), &signature).is_ok())
             });
         forged += signature.is_some() as usize;
         let signature = signature.unwrap_or(vec![0; 64]);
@@ -532,10 +527,9 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
             &world.identity,
         ),
     )];
-    let (message, digest) = advance_vector_digest(
+    let message = advance_message(
         None,
-        &AdvanceSigner::new(&other, &world.identity),
-        &NONCE,
+        &[(AdvanceSigner::new(&other, &world.identity), NONCE)],
         &[],
         &[],
         None,
@@ -545,7 +539,7 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
         &message,
         &[(
             AdvanceSigner::new(&other, &world.identity),
-            &world.signs(&digest),
+            &world.signs(&message),
         )],
     );
 
@@ -563,8 +557,7 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
 }
 
 /// A `Verify` on another account of the same key passes: the key did sign
-/// this message for that account. It says nothing about the account the
-/// `Advance` lists.
+/// this message. It says nothing about the account the `Advance` lists.
 #[test]
 fn advance_refuses_a_verify_about_another_account() {
     let world = World::new();
@@ -587,8 +580,8 @@ fn advance_refuses_a_verify_about_another_account() {
     ));
 
     let signer = AdvanceSigner::new(&ED25519, &world.identity);
-    let message = advance_message(None, &[signer], &[], &[], None);
-    let signature = world.signs(&signer_digest(&message, &NONCE, &twin, &[]));
+    let message = advance_message(None, &[(signer, NONCE)], &[], &[], None);
+    let signature = world.signs(&message);
     let mut transaction = create_advance_instructions(None, &message, &[(signer, &signature[..])]);
     transaction[0].accounts[0].pubkey = twin;
     assert_eq!(
@@ -597,10 +590,10 @@ fn advance_refuses_a_verify_about_another_account() {
     );
 }
 
-/// The digest is of the transaction as it was signed: its instructions, in
+/// The message is of the transaction as it was signed: its instructions, in
 /// their order, and where the `Advance` is among them.
 #[test]
-fn advance_refuses_a_digest_of_another_order_of_the_instructions() {
+fn advance_refuses_another_order_of_the_instructions_than_was_signed() {
     let world = World::new();
     let (system, system_account) = keyed_account_for_system_program();
     let mut accounts = world.accounts.clone();
@@ -630,11 +623,11 @@ fn advance_refuses_a_digest_of_another_order_of_the_instructions() {
     assert_eq!(world.run(&twice, &accounts), failure(1));
 }
 
-/// The nonce moves to the digest, so a `Verify` lands once: afterwards its
-/// verifier makes another digest, of the nonce the account holds now, and
-/// the signature is not over that one.
+/// The nonce moves to the message, so a transaction lands once: afterwards
+/// its `Verify` still passes, and the `Advance` makes another message, of
+/// the nonce the account holds now.
 #[test]
-fn verify_refuses_a_signature_replayed_after_the_nonce_moved() {
+fn advance_refuses_a_transaction_replayed_after_the_nonce_moved() {
     let world = World::new();
     let transaction = world.signed_advance();
     let landed = process_transaction(
@@ -645,7 +638,7 @@ fn verify_refuses_a_signature_replayed_after_the_nonce_moved() {
     );
     assert_eq!(
         world.run(&transaction, &landed.resulting_accounts),
-        TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
+        TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature)
     );
 }
 
@@ -681,34 +674,4 @@ fn verify_refuses_an_unknown_next_key_tag() {
         world.run(&transaction, &world.accounts),
         TransactionProgramResult::Failure(0, ProgramError::InvalidInstructionData)
     );
-}
-
-/// What a `Verify` holds is not signed, and its verifier makes the digest
-/// from its accounts. An account added to a `Verify` after signing is read
-/// as the nonce account the signature is over, which it is not. (One the
-/// signature is over, that the `Advance` does not list, is in
-/// `nonce::advance_refuses_a_verify_on_other_accounts_than_its_signers`.)
-#[test]
-fn verify_refuses_an_account_added_after_signing() {
-    let world = World::new();
-    let stranger = Address::new_unique();
-    let mut transaction = world.signed_advance();
-    transaction[0]
-        .accounts
-        .push(AccountMeta::new_readonly(stranger, false));
-    for (data, error) in [
-        (vec![], ProgramError::InvalidAccountData),
-        (vec![0x11; 72], ProgramError::MissingRequiredSignature),
-    ] {
-        let mut accounts = world.accounts.clone();
-        let account = Account {
-            data,
-            ..Account::new(1_000_000, 0, &Address::default())
-        };
-        accounts.push((stranger, account));
-        assert_eq!(
-            world.run(&transaction, &accounts),
-            TransactionProgramResult::Failure(0, error)
-        );
-    }
 }

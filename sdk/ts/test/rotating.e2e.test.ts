@@ -1,6 +1,6 @@
 /**
  * Winternitz and XMSS against a validator: rotation, the XMSS leaf counter,
- * and the program's refusals. Each digest is checked with the offline
+ * and the program's refusals. Each message is checked with the offline
  * verifier before it is sent.
  *
  * Signing here uses the `/hazmat` keys of `@blueshift-gg/solana-winternitz`
@@ -100,9 +100,9 @@ describe("vector-rotating", () => {
         post,
         feePayer.publicKey
       );
-      // The Verify: the digest, the tag, the next key, then the signature.
+      // The Verify: the message, the tag, the next key, then the signature.
       const signature = advance[0].data.subarray(1 + pub[0].length);
-      const digest = verifyAdvanceSignature(
+      const message = verifyAdvanceSignature(
         { scheme: WINTERNITZ, identity, nextKey: pub[signer + 1], current: await onChain(connection, pda) },
         nonce,
         [],
@@ -111,7 +111,7 @@ describe("vector-rotating", () => {
         feePayer.publicKey
       );
       await sendTx(connection, [...advance, ...post], [feePayer]);
-      expect((await fetchVectorAccount(connection, WINTERNITZ, identity)).nonce).toEqual(digest);
+      expect((await fetchVectorAccount(connection, WINTERNITZ, identity)).nonce).toEqual(message);
       expect(await onChain(connection, pda)).toEqual(pub[signer + 1]);
     }
 
@@ -216,10 +216,10 @@ describe("vector-rotating", () => {
       createWithdrawSubinstruction(XMSS, identity, feePayer.publicKey, 1_000n),
     ]);
     a = await advance(first, 4, xmssNextKey(secondKey, 0), [withdraw]);
-    const digest = a.check();
+    const message = a.check();
     await sendTx(connection, a.transaction, [feePayer]);
     expect(await onChain(connection, pda)).toEqual(xmssNextKey(secondKey, 0));
-    expect((await fetchVectorAccount(connection, XMSS, identity)).nonce).toEqual(digest);
+    expect((await fetchVectorAccount(connection, XMSS, identity)).nonce).toEqual(message);
 
     // The account is still named by the first key; the second signs now.
     a = await advance(second, 0, xmssNextKey(secondKey, 1));

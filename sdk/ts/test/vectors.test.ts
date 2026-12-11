@@ -19,14 +19,12 @@ import {
   XMSS,
   AdvanceSigner,
   advanceMessage,
-  advanceVectorDigest,
   createAdvanceInstructions,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   findSystemPda,
   findVectorPda,
   signedNonce,
-  signerDigest,
   vectorSeed,
   verifyAdvanceTransaction,
 } from "../src/index.js";
@@ -62,18 +60,18 @@ const listed = fixture.signers.map((signer: any, i: number) => ({
   current: signer.publicKey ? bytes(signer.publicKey) : undefined,
   nonce: bytes(signer.nonce),
   nextKey: bytes(signer.nextKey),
-  digest: bytes(signer.digest),
   signature: bytes(signer.signature),
   json: signer,
 }));
-const signers: AdvanceSigner[] = listed.map((s: any) => ({
+// Each signs over its own nonce, or for Ed25519 its nonce account's with its own.
+const signers = listed.map((s: any) => ({
   scheme: s.scheme,
   identity: s.identity,
   nextKey: s.nextKey,
-  ...(s.scheme === ED25519 ? { nonceAccount } : {}),
+  ...(s.scheme === ED25519
+    ? { nonceAccount, nonce: signedNonce(nonceAccountNonce, s.nonce) }
+    : { nonce: s.nonce }),
 }));
-const signedOver = (s: any) =>
-  s.scheme === ED25519 ? signedNonce(nonceAccountNonce, s.nonce) : s.nonce;
 const passthrough = createPassthroughInstruction([{ scheme: ED25519, identity: listed[0].identity }], [
   createWithdrawSubinstruction(ED25519, listed[0].identity, feePayer, 1_000n),
 ]);
@@ -88,7 +86,7 @@ const verifies = instructions.slice(0, -1);
 const advance = instructions[instructions.length - 1];
 const vectors = listed.map(({ scheme, identity, nonce, current }: any) => ({ scheme, identity, nonce, current }));
 
-test("every scheme's account, digest and instruction bytes match Rust", () => {
+test("every scheme's account, message and instruction bytes match Rust", () => {
   expect(listed.map((s: any) => s.json.verifier)).toEqual(SCHEMES.map((s) => s.verifier.toBase58()));
   expect(json(passthrough)).toEqual(fixture.passthrough);
   expect(verifies.map(json)).toEqual(fixture.verifies);
@@ -96,21 +94,16 @@ test("every scheme's account, digest and instruction bytes match Rust", () => {
 
   expect(hex(message)).toBe(fixture.message);
 
-  for (const s of listed) {
+  for (const [i, s] of listed.entries()) {
     const [vector, bump] = findVectorPda(s.scheme, s.identity);
     expect(vector.toBase58()).toBe(s.json.vector);
     expect(bump).toBe(s.json.bump);
     expect(hex(vectorSeed(s.scheme, s.identity))).toBe(s.json.seed);
     expect(findSystemPda(vector)[0].toBase58()).toBe(s.json.systemPda);
-    expect(hex(signedOver(s))).toBe(s.json.signedOver);
-    expect(hex(signerDigest(message, signedOver(s), vector, { nextKey: s.nextKey }))).toBe(
-      s.json.digest
-    );
-    const alone =
-      s.nextKey.length === 0
-        ? advanceVectorDigest({ scheme: s.scheme, identity: s.identity }, s.nonce, [], [passthrough], feePayer).digest
-        : advanceVectorDigest({ scheme: s.scheme, identity: s.identity, nextKey: s.nextKey }, s.nonce, [], [passthrough], feePayer).digest;
-    expect(hex(alone)).toBe(s.json.aloneDigest);
+    expect(hex(signers[i].nonce)).toBe(s.json.signedOver);
+    const { scheme, identity, nextKey, nonce } = s;
+    const alone = advanceMessage([{ scheme, identity, nextKey, nonce }], [], [passthrough], feePayer);
+    expect(hex(alone)).toBe(s.json.aloneMessage);
   }
 });
 
@@ -124,14 +117,11 @@ test("the SDK accepts every signature the programs accept", () => {
     feePayer,
     slot: validUntil,
   });
-  expect(verified.signers.map((s) => hex(s.digest))).toEqual(
-    listed.map((s: any) => s.json.digest)
-  );
+  expect(hex(verified.message)).toBe(fixture.message);
   expect(verified.signers.map((s) => s.ok)).toEqual(listed.map(() => true));
   expect(verified.ok).toBe(true);
 
-  // A one-signer check of each, over the same message, fails: the message
-  // lists every signer.
+  // A one-signer check of each fails: the message takes in every signer.
   for (const s of listed) {
     expect(() =>
       verifyAdvanceSignature(

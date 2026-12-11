@@ -11,8 +11,8 @@ use solana_program_error::ProgramError;
 use vector_core::{
     advance_message, create_advance_instructions, create_close_nonce_subinstruction,
     create_initialize_nonce_instruction, create_passthrough_instruction,
-    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, signed_nonce, signer_digest,
-    AdvanceSigner, NonceAccount, PassthroughSigner, VectorError, ED25519, PROGRAM_ID,
+    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, signed_nonce, AdvanceSigner,
+    NonceAccount, PassthroughSigner, VectorError, ED25519, PROGRAM_ID,
 };
 
 use crate::common::{at, build_vector_account, process_transaction, NONCE, RENT};
@@ -96,39 +96,34 @@ impl World {
     }
 
     /// One advance, a `Verify` per `(nonce account, what it signs over)`
-    /// and then the `Advance`, then `post`. Returns the transaction and each
-    /// entry's digest.
+    /// and then the `Advance`, then `post`. Returns the transaction and its
+    /// message.
     fn sign(
         &self,
         entries: &[(Option<Address>, [u8; 32])],
         post: &[Instruction],
-    ) -> (Vec<Instruction>, Vec<[u8; 32]>) {
+    ) -> (Vec<Instruction>, [u8; 32]) {
         let signers: Vec<_> = entries
             .iter()
-            .map(|&(nonce_account, _)| AdvanceSigner {
-                nonce_account,
-                ..AdvanceSigner::new(&ED25519, &self.identity)
+            .map(|&(nonce_account, nonce)| {
+                let signer = AdvanceSigner {
+                    nonce_account,
+                    ..AdvanceSigner::new(&ED25519, &self.identity)
+                };
+                (signer, nonce)
             })
             .collect();
         let message = advance_message(None, &signers, &[], post, None);
-        let digests: Vec<_> = entries
-            .iter()
-            .map(|(_, nonce)| signer_digest(&message, nonce, &self.vector, &[]))
-            .collect();
-        let signatures: Vec<_> = digests
-            .iter()
-            .map(|digest| self.key.sign(&vector_core::signed(digest)).to_bytes())
-            .collect();
+        let signature = self.key.sign(&vector_core::signed(&message)).to_bytes();
         let advance = create_advance_instructions(
             None,
             &message,
             &signers
                 .iter()
-                .zip(&signatures)
-                .map(|(&signer, signature)| (signer, &signature[..]))
+                .map(|&(signer, _)| (signer, &signature[..]))
                 .collect::<Vec<_>>(),
         );
-        ([advance, post.to_vec()].concat(), digests)
+        ([advance, post.to_vec()].concat(), message)
     }
 
     /// What a signature over a nonce account at `FIRST` is over, while the
@@ -251,14 +246,14 @@ fn a_nonce_account_waits_out_its_creation_slot() {
 fn transactions_over_different_nonce_accounts_land_in_any_order() {
     let world = World::new();
     let [zero, one] = world.nonces;
-    let (over_zero, zero_digest) =
+    let (over_zero, zero_message) =
         world.sign(&[World::over(zero)], &[world.withdraw(1_000_000_000)]);
-    let (over_one, one_digest) = world.sign(&[World::over(one)], &[world.withdraw(2_000_000_000)]);
+    let (over_one, one_message) = world.sign(&[World::over(one)], &[world.withdraw(2_000_000_000)]);
 
     let mut accounts = world.accounts.clone();
-    for (transaction, holder, digest) in [
-        (&over_one, one, one_digest[0]),
-        (&over_zero, zero, zero_digest[0]),
+    for (transaction, holder, message) in [
+        (&over_one, one, one_message),
+        (&over_zero, zero, zero_message),
     ] {
         let before = accounts.clone();
         let outcome = process_transaction(
@@ -276,17 +271,18 @@ fn transactions_over_different_nonce_accounts_land_in_any_order() {
         // Only the nonce it signed over moved; the vector's stayed.
         for address in [world.vector, zero, one] {
             let expected = if address == holder {
-                digest
+                message
             } else {
                 nonce_of(&before, &address)
             };
             assert_eq!(nonce_of(&after, &address), expected);
         }
-        // Its verifier makes another digest now, of the nonce that moved.
+        // Its signature still verifies; the message is another now, of
+        // the nonce that moved, and the `Advance` refuses.
         world.refused(
             transaction,
             &after,
-            0,
+            1,
             ProgramError::MissingRequiredSignature,
         );
         accounts = after;
@@ -346,16 +342,14 @@ fn a_nonce_account_serves_its_own_vector_only() {
     world.refused(&transaction, &accounts, 2, VectorError::ForeignNonce.into());
 }
 
-/// A `Verify` makes its digest from its accounts, which nobody signs, so
-/// `Advance` takes it only on its own signer's: the vector, this
-/// transaction's message, and the nonce account it lists. Each `Verify`
-/// here passes, over a digest the key did sign: it is the `Advance`, the
-/// second instruction, that refuses.
+/// The message takes in the nonce each signer signs over, so `Advance`
+/// takes a signature only over the nonce it moves. Each `Verify` here
+/// passes, over a message the key did sign: it is the `Advance`, the second
+/// instruction, that makes another message and refuses.
 #[test]
-fn advance_refuses_a_verify_on_other_accounts_than_its_signers() {
+fn advance_refuses_a_signature_over_another_nonce_than_it_moves() {
     let world = World::new();
     let [zero, one] = world.nonces;
-    let meta = |address| AccountMeta::new_readonly(address, false);
     let refused = |transaction: &[Instruction]| {
         world.refused(
             transaction,
@@ -371,26 +365,39 @@ fn advance_refuses_a_verify_on_other_accounts_than_its_signers() {
     another_message[0] = other[0].clone();
     refused(&another_message);
 
-    // On nonce account 0, where the `Advance` lists nonce account 1: both
-    // hold the same nonce, so the digest is the same.
+    // Over nonce account 1, where the `Advance` lists nonce account 0: both
+    // hold the same nonce, and the message covers which one is listed.
     let (mut another_nonce_account, _) = world.sign(&[World::over(one)], &[]);
-    another_nonce_account[0].accounts[2] = meta(zero);
+    another_nonce_account[1].accounts[1].pubkey = zero;
     refused(&another_nonce_account);
 
-    // On a nonce account, where the `Advance` lists none.
-    let (mut a_nonce_account, _) = world.sign(&[(None, signed_nonce(&FIRST, &NONCE))], &[]);
-    a_nonce_account[0].accounts.push(meta(zero));
+    // Over a nonce account, where the `Advance` lists none.
+    let (a_nonce_account, _) = world.sign(&[(None, signed_nonce(&FIRST, &NONCE))], &[]);
     refused(&a_nonce_account);
 
-    // On no nonce account, where the `Advance` lists one.
-    let (mut no_nonce_account, _) = world.sign(&[(Some(zero), NONCE)], &[]);
-    no_nonce_account[0].accounts.pop();
-    refused(&no_nonce_account);
+    // Over the vector's own nonce, where the `Advance` lists a nonce account.
+    let (own_nonce, _) = world.sign(&[(Some(zero), NONCE)], &[]);
+    refused(&own_nonce);
+}
 
-    // On one account more, which no verifier reads.
-    let (mut one_more, _) = world.sign(&[World::over(zero)], &[]);
-    one_more[0].accounts.push(meta(world.receiver));
-    refused(&one_more);
+/// Vector checks a `Verify`'s first two accounts, and any after them are
+/// its verifier's own; these verifiers read none. So an account added to a
+/// `Verify` after signing changes nothing: the transaction lands as signed,
+/// over the vector's nonce or a nonce account.
+#[test]
+fn an_account_added_to_a_verify_after_signing_changes_nothing() {
+    let world = World::new();
+    let [zero, _] = world.nonces;
+    for entry in [(None, NONCE), World::over(zero)] {
+        let (transaction, _) = world.sign(&[entry], &[world.withdraw(1)]);
+        let mut with_more = transaction.clone();
+        with_more[0]
+            .accounts
+            .push(AccountMeta::new_readonly(world.receiver, false));
+        let as_signed = world.run(&transaction, &world.accounts);
+        assert_eq!(as_signed.0, TransactionProgramResult::Success);
+        assert_eq!(world.run(&with_more, &world.accounts), as_signed);
+    }
 }
 
 /// A vector is listed once in an `Advance`: its one signature is over the
@@ -425,15 +432,15 @@ fn moving_the_vectors_nonce_cancels_every_nonce_account() {
         .map(|&entry| world.sign(&[entry], &[world.withdraw(1)]).0)
         .collect();
 
-    let (cancel, digests) = world.sign(&[(None, NONCE)], &[]);
+    let (cancel, moved) = world.sign(&[(None, NONCE)], &[]);
     let (result, after) = world.run(&cancel, &world.accounts);
     assert_eq!(result, TransactionProgramResult::Success);
-    assert_eq!(nonce_of(&after, &world.vector), digests[0]);
+    assert_eq!(nonce_of(&after, &world.vector), moved);
     for transaction in &outstanding {
         world.refused(
             transaction,
             &after,
-            0,
+            1,
             ProgramError::MissingRequiredSignature,
         );
     }
@@ -441,7 +448,7 @@ fn moving_the_vectors_nonce_cancels_every_nonce_account() {
     // The nonce accounts did not move; signed over the vector's new nonce,
     // they work again.
     let (resigned, _) = world.sign(
-        &[(Some(zero), signed_nonce(&FIRST, &digests[0]))],
+        &[(Some(zero), signed_nonce(&FIRST, &moved))],
         &[world.withdraw(1)],
     );
     let (result, _) = world.run(&resigned, &after);

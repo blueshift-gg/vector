@@ -15,20 +15,20 @@ use spl_token_interface::{
     state::{Account as TokenAccount, AccountState, Mint},
 };
 use vector_core::{
-    advance_vector_digest, create_passthrough_instruction, find_system_pda, find_vector_pda,
-    vector_seed, AdvanceSigner, PassthroughSigner, Scheme, VectorAccount, ED25519_VERIFIER,
-    EIP191_VERIFIER, FALCON512_VERIFIER, MLDSA44_VERIFIER, PROGRAM_ID, SECP256K1_VERIFIER,
-    WINTERNITZ_VERIFIER, XMSS_VERIFIER,
+    advance_message, create_passthrough_instruction, find_system_pda, find_vector_pda, vector_seed,
+    AdvanceSigner, PassthroughSigner, Scheme, VectorAccount, ED25519_VERIFIER, EIP191_VERIFIER,
+    FALCON512_VERIFIER, MLDSA44_VERIFIER, PROGRAM_ID, SECP256K1_VERIFIER, WINTERNITZ_VERIFIER,
+    XMSS_VERIFIER,
 };
 
 /// What a key that signs 32 bytes (Winternitz, XMSS, plain secp256k1) signs
-/// for `digest`: the SHA-256 of `"vector:" || digest`.
-pub fn signed_hash(digest: &[u8; 32]) -> [u8; 32] {
+/// for `message`: the SHA-256 of `"vector:" || message`.
+pub fn signed_hash(message: &[u8; 32]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
-    Sha256::digest(vector_core::signed(digest)).into()
+    Sha256::digest(vector_core::signed(message)).into()
 }
 
-/// Initial nonce used for advance/close digests across the suite.
+/// Initial nonce used for advance/close messages across the suite.
 pub const NONCE: [u8; 32] = [0xff; 32];
 
 /// Test secp256k1 private key (`32 zero bytes || 0x01`). Shared by every
@@ -246,10 +246,9 @@ where
     ];
     let advance_ixs = sign_advance(&NONCE, &[], &post_ixs);
 
-    let (_, next_nonce) = advance_vector_digest(
+    let next_nonce = advance_message(
         None,
-        &AdvanceSigner::new(scheme, identity),
-        &NONCE,
+        &[(AdvanceSigner::new(scheme, identity), NONCE)],
         &[],
         &post_ixs,
         None,

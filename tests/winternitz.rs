@@ -9,7 +9,7 @@ use solana_address::Address;
 use solana_program_error::ProgramError;
 use solana_winternitz::{self as winternitz, hazmat};
 use vector_core::{
-    advance_vector_digest, create_advance_instructions, create_close_subinstruction,
+    advance_message, create_advance_instructions, create_close_subinstruction,
     create_initialize_winternitz, create_passthrough_instruction, create_withdraw_subinstruction,
     find_vector_pda, AdvanceSigner, PassthroughSigner, VectorAccount, PROGRAM_ID, WINTERNITZ,
 };
@@ -48,21 +48,22 @@ fn initialize_and_client_encoding() {
         &[close],
     );
     assert_eq!(
-        advance_vector_digest(
+        advance_message(
             None,
-            &AdvanceSigner {
-                next_key: &[7; 41],
-                ..AdvanceSigner::new(&WINTERNITZ, &identity)
-            },
-            &NONCE,
+            &[(
+                AdvanceSigner {
+                    next_key: &[7; 41],
+                    ..AdvanceSigner::new(&WINTERNITZ, &identity)
+                },
+                NONCE
+            )],
             &[],
             &[passthrough],
             None
-        )
-        .1,
+        ),
         [
-            117, 233, 168, 103, 158, 189, 224, 48, 156, 51, 115, 174, 96, 216, 236, 129, 46, 20,
-            169, 193, 31, 170, 101, 223, 223, 21, 80, 249, 46, 1, 186, 51
+            183, 169, 137, 101, 48, 167, 167, 203, 62, 121, 61, 177, 70, 88, 22, 253, 235, 85, 145,
+            101, 248, 222, 130, 220, 139, 237, 253, 151, 255, 73, 141, 18
         ],
     );
 
@@ -120,19 +121,21 @@ fn signature_binds_withdrawal_and_rejects_replay() {
         &[withdraw],
     );
     let next_key = [7; 41];
-    let (message, digest) = advance_vector_digest(
+    let message = advance_message(
         None,
-        &AdvanceSigner {
-            next_key: &next_key,
-            ..AdvanceSigner::new(&WINTERNITZ, &identity)
-        },
-        &NONCE,
+        &[(
+            AdvanceSigner {
+                next_key: &next_key,
+                ..AdvanceSigner::new(&WINTERNITZ, &identity)
+            },
+            NONCE,
+        )],
         &[],
         std::slice::from_ref(&passthrough),
         None,
     );
     let signature = signer
-        .sign(&crate::common::signed_hash(&digest))
+        .sign(&crate::common::signed_hash(&message))
         .unwrap()
         .to_bytes();
     let advance = |signature: &[u8]| {
@@ -148,7 +151,7 @@ fn signature_binds_withdrawal_and_rejects_replay() {
             )],
         )
     };
-    let expected = expected_advanced_data(digest, &WINTERNITZ, &identity, &next_key);
+    let expected = expected_advanced_data(message, &WINTERNITZ, &identity, &next_key);
 
     let other_withdraw = create_withdraw_subinstruction(&WINTERNITZ, &identity, &other, 5_000_000);
     let changed_action = create_passthrough_instruction(
@@ -248,13 +251,15 @@ fn advance_with(
     nonce: &[u8; 32],
     next_key: &[u8],
 ) -> (TransactionProgramResult, Account, [u8; 32]) {
-    let (message, digest) = advance_vector_digest(
+    let message = advance_message(
         None,
-        &AdvanceSigner {
-            next_key,
-            ..AdvanceSigner::new(&WINTERNITZ, identity)
-        },
-        nonce,
+        &[(
+            AdvanceSigner {
+                next_key,
+                ..AdvanceSigner::new(&WINTERNITZ, identity)
+            },
+            *nonce,
+        )],
         &[],
         &[],
         None,
@@ -262,7 +267,7 @@ fn advance_with(
     let signature = key
         .sign_at(
             0,
-            &crate::common::signed_hash(&digest),
+            &crate::common::signed_hash(&message),
             crate::rotation::fill(state),
         )
         .unwrap();
@@ -286,7 +291,7 @@ fn advance_with(
         &[],
     );
     let after = result.resulting_accounts[0].1.clone();
-    (result.program_result, after, digest)
+    (result.program_result, after, message)
 }
 
 /// Known limitation: the program only checks that the next key differs from
@@ -329,13 +334,15 @@ fn wrong_length_next_key_or_signature_is_refused() {
     let mollusk = mollusk();
     let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
     let account = build_vector_account(NONCE, &WINTERNITZ, &identity, rent(), &identity);
-    let (message, digest) = advance_vector_digest(
+    let message = advance_message(
         None,
-        &AdvanceSigner {
-            next_key: &next_key,
-            ..AdvanceSigner::new(&WINTERNITZ, &identity)
-        },
-        &NONCE,
+        &[(
+            AdvanceSigner {
+                next_key: &next_key,
+                ..AdvanceSigner::new(&WINTERNITZ, &identity)
+            },
+            NONCE,
+        )],
         &[],
         &[],
         None,
@@ -343,7 +350,7 @@ fn wrong_length_next_key_or_signature_is_refused() {
     let signature = key
         .sign_at(
             0,
-            &crate::common::signed_hash(&digest),
+            &crate::common::signed_hash(&message),
             crate::rotation::fill(&mut state),
         )
         .unwrap();
@@ -382,7 +389,7 @@ fn wrong_length_next_key_or_signature_is_refused() {
 
 /// Without a next key the account would keep its one-time key, which would
 /// sign again: the verifier refuses a `Verify` that carries none, though the
-/// signature over that digest is the key's.
+/// signature over that message is the key's.
 #[test]
 fn a_verify_without_a_next_key_is_refused() {
     let mut state = 8;
@@ -390,10 +397,9 @@ fn a_verify_without_a_next_key_is_refused() {
     let identity = key.verifying_key().to_bytes();
     let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
     let account = build_vector_account(NONCE, &WINTERNITZ, &identity, rent(), &identity);
-    let (message, digest) = advance_vector_digest(
+    let message = advance_message(
         None,
-        &AdvanceSigner::new(&WINTERNITZ, &identity),
-        &NONCE,
+        &[(AdvanceSigner::new(&WINTERNITZ, &identity), NONCE)],
         &[],
         &[],
         None,
@@ -401,7 +407,7 @@ fn a_verify_without_a_next_key_is_refused() {
     let signature = key
         .sign_at(
             0,
-            &crate::common::signed_hash(&digest),
+            &crate::common::signed_hash(&message),
             crate::rotation::fill(&mut state),
         )
         .unwrap();

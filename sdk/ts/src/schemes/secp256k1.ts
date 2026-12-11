@@ -8,7 +8,7 @@ import { secp256k1 } from "@noble/curves/secp256k1";
 import { Scheme, checkEntry } from "../scheme.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { sha256 } from "../bytes.js";
-import { advanceVectorDigest, signedMessage } from "../digest.js";
+import { advanceMessage, signed } from "../message.js";
 
 /** The plain secp256k1 ECDSA verifier program. */
 export const SECP256K1_VERIFIER = new PublicKey("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
@@ -19,7 +19,7 @@ export const SECP256K1: Scheme = {
   verify(key, entry) {
     checkEntry({ key: 33, signature: 64 }, key, entry);
     // A high-S signature is accepted, as it is on chain.
-    return secp256k1.verify(entry.signature, sha256(signedMessage(entry.digest)), key, {
+    return secp256k1.verify(entry.signature, sha256(signed(entry.message)), key, {
       lowS: false,
     });
   },
@@ -42,12 +42,12 @@ export function createInitializeSecp256k1(
 }
 
 /**
- * Sign one signer's digest (`signerDigest`) with a plain secp256k1 key: the
- * 64-byte `(r, s)` over the SHA-256 of `"vector:" || digest`. For an advance
+ * Sign an advance's message (`advanceMessage`) with a plain secp256k1 key: the
+ * 64-byte `(r, s)` over the SHA-256 of `"vector:" || message`. For an advance
  * with several signers.
  */
-export function signDigestSecp256k1(privateKey: Uint8Array, digest: Uint8Array): Uint8Array {
-  return secp256k1.sign(sha256(signedMessage(digest)), privateKey).toBytes("compact");
+export function signMessageSecp256k1(privateKey: Uint8Array, message: Uint8Array): Uint8Array {
+  return secp256k1.sign(sha256(signed(message)), privateKey).toBytes("compact");
 }
 
 /**
@@ -66,15 +66,14 @@ export function signAdvanceInstructionsSecp256k1(
   validUntil?: bigint | number
 ): TransactionInstruction[] {
   const identity = secp256k1CompressedPubkey(privateKey);
-  const { message, digest } = advanceVectorDigest(
-    { scheme: SECP256K1, identity },
-    nonce,
+  const message = advanceMessage(
+    [{ scheme: SECP256K1, identity, nonce }],
     preInstructions,
     postInstructions,
     feePayer,
     validUntil
   );
-  const signature = signDigestSecp256k1(privateKey, digest);
+  const signature = signMessageSecp256k1(privateKey, message);
   return createAdvanceInstructions(
     message,
     [{ scheme: SECP256K1, identity, signature }],

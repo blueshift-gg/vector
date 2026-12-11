@@ -20,12 +20,11 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use vector_core::{
-    advance_message, advance_vector_digest, create_advance_instructions, create_initialize_mldsa44,
+    advance_message, create_advance_instructions, create_initialize_mldsa44,
     create_initialize_nonce_instruction, create_passthrough_instruction,
     create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, mldsa44_identity,
-    signer_digest, verify_advance, AdvanceEntry, AdvanceSigner, PassthroughSigner, SignerNonce,
-    VectorAccount, VerifyError, ED25519, MLDSA44, MLDSA44_IDENTITY_LEN, MLDSA44_PUBLIC_KEY_LEN,
-    MLDSA44_VERIFIER,
+    verify_advance, AdvanceEntry, AdvanceSigner, PassthroughSigner, VectorAccount, VerifyError,
+    ED25519, MLDSA44, MLDSA44_IDENTITY_LEN, MLDSA44_PUBLIC_KEY_LEN, MLDSA44_VERIFIER,
 };
 
 use crate::common::{
@@ -42,8 +41,8 @@ fn keypair() -> (PublicKey, ml_dsa_44::PrivateKey) {
     (pk.into_bytes(), sk)
 }
 
-fn sign(digest: &[u8; 32], sk: &ml_dsa_44::PrivateKey) -> Signature {
-    sk.try_sign(&vector_core::signed(digest), &[]).unwrap()
+fn sign(message: &[u8; 32], sk: &ml_dsa_44::PrivateKey) -> Signature {
+    sk.try_sign(&vector_core::signed(message), &[]).unwrap()
 }
 
 /// The offline check, of the identity as the account stores it.
@@ -52,12 +51,8 @@ fn verify_offline(
     nonce: &[u8; 32],
     signature: &[u8],
 ) -> Result<[u8; 32], VerifyError> {
-    let entry = AdvanceEntry::new(
-        AdvanceSigner::new(&MLDSA44, identity),
-        SignerNonce::Vector(*nonce),
-        signature,
-    );
-    verify_advance(None, &[entry], &[], &[], None, None).map(|digests| digests[0])
+    let entry = AdvanceEntry::new(AdvanceSigner::new(&MLDSA44, identity), *nonce, signature);
+    verify_advance(None, &[entry], &[], &[], None, None)
 }
 
 /// What registration has to fit: the most compute one transaction gets.
@@ -139,15 +134,14 @@ impl Registration {
     fn advance(&self) -> TransactionResult {
         let account = self.account(&self.vector).clone();
         let nonce: [u8; 32] = account.data[..32].try_into().unwrap();
-        let (message, digest) = advance_vector_digest(
+        let message = advance_message(
             None,
-            &AdvanceSigner::new(&MLDSA44, &self.identity),
-            &nonce,
+            &[(AdvanceSigner::new(&MLDSA44, &self.identity), nonce)],
             &[],
             &[],
             None,
         );
-        let signature = sign(&digest, &self.sk);
+        let signature = sign(&message, &self.sk);
         let advance = create_advance_instructions(
             None,
             &message,
@@ -407,7 +401,7 @@ fn verify_refuses_an_identity_of_another_length() {
             .data
             .resize(VectorAccount::HEADER_LEN + len, 0);
         world.assert_verify_fails(
-            world.advance(&sign(&world.digest, &world.sk)),
+            world.advance(&sign(&world.message, &world.sk)),
             ProgramError::InvalidAccountData,
         );
     }
@@ -422,17 +416,16 @@ fn verify_refuses_the_account_of_another_key() {
     world.account.data[VectorAccount::HEADER_LEN..].copy_from_slice(&stored);
     // The account's own key no longer signs for it; the stored one does,
     // which is why only the address says whose account it is.
-    world.assert_rejected(&sign(&world.digest, &world.sk));
+    world.assert_rejected(&sign(&world.message, &world.sk));
     assert_eq!(
         world
-            .advance(&sign(&world.digest, &other_sk))
+            .advance(&sign(&world.message, &other_sk))
             .program_result,
         TransactionProgramResult::Success
     );
 }
 
-/// An account at `NONCE`, and the message and digest of an empty advance
-/// on it.
+/// An account at `NONCE`, and the message of an empty advance on it.
 struct World {
     mollusk: Mollusk,
     sk: ml_dsa_44::PrivateKey,
@@ -440,7 +433,6 @@ struct World {
     vector: Address,
     account: Account,
     message: [u8; 32],
-    digest: [u8; 32],
 }
 
 impl World {
@@ -457,10 +449,9 @@ impl World {
             mollusk.sysvars.rent.minimum_balance(account_len(&identity)),
             &identity,
         );
-        let (message, digest) = advance_vector_digest(
+        let message = advance_message(
             None,
-            &AdvanceSigner::new(&MLDSA44, &identity),
-            &NONCE,
+            &[(AdvanceSigner::new(&MLDSA44, &identity), NONCE)],
             &[],
             &[],
             None,
@@ -472,7 +463,6 @@ impl World {
             vector,
             account,
             message,
-            digest,
         }
     }
 
@@ -514,7 +504,7 @@ impl World {
     /// A signature whose hint block has at least one free index slot.
     fn sign_with_room(&self) -> Signature {
         loop {
-            let signature = sign(&self.digest, &self.sk);
+            let signature = sign(&self.message, &self.sk);
             if signature[HINT_COUNTS + 3] < 80 {
                 return signature;
             }
@@ -525,10 +515,10 @@ impl World {
 #[test]
 fn advance_empty() {
     let world = World::new();
-    let signature = sign(&world.digest, &world.sk);
+    let signature = sign(&world.message, &world.sk);
     assert_eq!(
         verify_offline(&world.identity, &NONCE, &signature),
-        Ok(world.digest)
+        Ok(world.message)
     );
     let [verify, advance]: [_; 2] = create_advance_instructions(
         None,
@@ -537,7 +527,8 @@ fn advance_empty() {
     )
     .try_into()
     .unwrap();
-    let expected = expected_advanced_data(world.digest, &MLDSA44, &world.identity, &world.identity);
+    let expected =
+        expected_advanced_data(world.message, &MLDSA44, &world.identity, &world.identity);
 
     let result = process_transaction(
         &world.mollusk,
@@ -550,8 +541,9 @@ fn advance_empty() {
     );
     println!("mldsa44 advance: {} CUs", result.compute_units_consumed);
 
-    // The same two again: the signature is over a digest of the nonce the
-    // account has moved past.
+    // The same two again: the signature still verifies, over a message of
+    // the nonce the account has moved past, which is not this
+    // transaction's any more.
     let replay = process_transaction(
         &world.mollusk,
         &[&verify, &advance],
@@ -560,7 +552,7 @@ fn advance_empty() {
     );
     assert_eq!(
         replay.program_result,
-        TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
+        TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature)
     );
     assert_eq!(replay.resulting_accounts, result.resulting_accounts);
 
@@ -580,7 +572,7 @@ fn advance_empty() {
 fn sk_sign_with_context(world: &World, context: &[u8]) -> Signature {
     world
         .sk
-        .try_sign(&vector_core::signed(&world.digest), context)
+        .try_sign(&vector_core::signed(&world.message), context)
         .unwrap()
 }
 
@@ -601,19 +593,18 @@ fn client_encoding_matches_typescript() {
             &MLDSA44, &identity, &receiver, 1234,
         )],
     );
-    let (_, digest) = advance_vector_digest(
+    let message = advance_message(
         None,
-        &AdvanceSigner::new(&MLDSA44, &identity),
-        &NONCE,
+        &[(AdvanceSigner::new(&MLDSA44, &identity), NONCE)],
         &[],
         &[post],
         None,
     );
     assert_eq!(
-        digest,
+        message,
         [
-            165, 67, 195, 24, 198, 80, 242, 221, 61, 188, 131, 101, 254, 227, 22, 25, 189, 179, 37,
-            172, 123, 152, 244, 136, 113, 152, 209, 41, 63, 136, 35, 112
+            0, 201, 60, 241, 218, 52, 27, 58, 149, 246, 100, 248, 87, 187, 147, 154, 176, 89, 119,
+            244, 61, 145, 158, 30, 201, 41, 218, 47, 84, 57, 209, 89
         ]
     );
 }
@@ -623,10 +614,9 @@ fn advance_round_trips_spl_mint_authority() {
     let (pk, sk) = keypair();
     let identity = mldsa44_identity(&pk);
     run_round_trip_spl(&MLDSA44, &identity, |nonce, pre, post| {
-        let (message, digest) = advance_vector_digest(
+        let message = advance_message(
             None,
-            &AdvanceSigner::new(&MLDSA44, &identity),
-            nonce,
+            &[(AdvanceSigner::new(&MLDSA44, &identity), *nonce)],
             pre,
             post,
             None,
@@ -634,7 +624,10 @@ fn advance_round_trips_spl_mint_authority() {
         create_advance_instructions(
             None,
             &message,
-            &[(AdvanceSigner::new(&MLDSA44, &identity), &sign(&digest, &sk))],
+            &[(
+                AdvanceSigner::new(&MLDSA44, &identity),
+                &sign(&message, &sk),
+            )],
         )
     });
 }
@@ -650,7 +643,7 @@ const HINT_COUNTS: usize = 2416;
 #[test]
 fn advance_untouched_signature_succeeds() {
     let world = World::new();
-    let signature = sign(&world.digest, &world.sk);
+    let signature = sign(&world.message, &world.sk);
     assert_eq!(
         world.advance(&signature).program_result,
         TransactionProgramResult::Success
@@ -672,7 +665,7 @@ fn advance_flipped_bit_in_each_region_fails() {
         2419,
     ] {
         for bit in [0, 7] {
-            let mut signature = sign(&world.digest, &world.sk);
+            let mut signature = sign(&world.message, &world.sk);
             signature[at] ^= 1 << bit;
             world.assert_rejected(&signature);
         }
@@ -680,7 +673,7 @@ fn advance_flipped_bit_in_each_region_fails() {
 }
 
 #[test]
-fn advance_signature_over_another_digest_fails() {
+fn advance_signature_over_another_message_fails() {
     let world = World::new();
     world.assert_rejected(&sign(&[7; 32], &world.sk));
 }
@@ -689,7 +682,7 @@ fn advance_signature_over_another_digest_fails() {
 fn advance_signature_of_another_key_fails() {
     let world = World::new();
     let (_, other) = keypair();
-    world.assert_rejected(&sign(&world.digest, &other));
+    world.assert_rejected(&sign(&world.message, &other));
 }
 
 /// Nobody signs what a `Verify` holds, so anyone can change it: a byte
@@ -697,7 +690,7 @@ fn advance_signature_of_another_key_fails() {
 #[test]
 fn advance_signature_of_another_length_fails() {
     let world = World::new();
-    let signature = sign(&world.digest, &world.sk);
+    let signature = sign(&world.message, &world.sk);
     for signature in [
         &signature[..signature.len() - 1],
         &[&signature[..], &[0]].concat(),
@@ -713,7 +706,7 @@ fn advance_signature_of_another_length_fails() {
 fn advance_hint_count_above_omega_fails() {
     let world = World::new();
     for count in [81, 255] {
-        let mut signature = sign(&world.digest, &world.sk);
+        let mut signature = sign(&world.message, &world.sk);
         signature[HINT_COUNTS + 3] = count;
         world.assert_rejected(&signature);
     }
@@ -745,9 +738,9 @@ fn advance_nonzero_hint_padding_fails() {
 
 /// The account and an Ed25519 account sign one `Advance`, and one
 /// `Passthrough` withdraws from both. Returns the accounts, the transaction
-/// `[ML-DSA-44 Verify, Ed25519 Verify, Advance, Passthrough]`, and the two
-/// digests.
-fn with_ed25519(world: &World) -> (Accounts, Vec<Instruction>, [[u8; 32]; 2]) {
+/// `[ML-DSA-44 Verify, Ed25519 Verify, Advance, Passthrough]`, and its
+/// message.
+fn with_ed25519(world: &World) -> (Accounts, Vec<Instruction>, [u8; 32]) {
     use ed25519_dalek::Signer as _;
 
     let key = ed25519_dalek::SigningKey::from_bytes(&[1; 32]);
@@ -781,17 +774,13 @@ fn with_ed25519(world: &World) -> (Accounts, Vec<Instruction>, [[u8; 32]; 2]) {
     );
     let message = advance_message(
         None,
-        &signers,
+        &signers.map(|signer| (signer, NONCE)),
         &[],
         core::slice::from_ref(&passthrough),
         None,
     );
-    let digests = [
-        signer_digest(&message, &NONCE, &world.vector, &[]),
-        signer_digest(&message, &NONCE, &ed25519_vector, &[]),
-    ];
-    let mldsa44_signature = sign(&digests[0], &world.sk);
-    let ed25519_signature = key.sign(&vector_core::signed(&digests[1])).to_bytes();
+    let mldsa44_signature = sign(&message, &world.sk);
+    let ed25519_signature = key.sign(&vector_core::signed(&message)).to_bytes();
     let mut transaction = create_advance_instructions(
         None,
         &message,
@@ -801,15 +790,15 @@ fn with_ed25519(world: &World) -> (Accounts, Vec<Instruction>, [[u8; 32]; 2]) {
         ],
     );
     transaction.push(passthrough);
-    (accounts, transaction, digests)
+    (accounts, transaction, message)
 }
 
 /// Two schemes, two verifier programs, one `Advance`: each `Verify` names
-/// the same message, and each account moves to its own digest of it.
+/// the same message, each key signed it, and each account moves to it.
 #[test]
 fn mldsa44_and_ed25519_sign_one_advance() {
     let world = World::new();
-    let (accounts, transaction, digests) = with_ed25519(&world);
+    let (accounts, transaction, message) = with_ed25519(&world);
     assert_eq!(transaction[0].accounts[1], transaction[1].accounts[1]);
 
     let transaction: Vec<_> = transaction.iter().collect();
@@ -825,13 +814,15 @@ fn mldsa44_and_ed25519_sign_one_advance() {
     let [mldsa44, ed25519, receiver] = &landed.resulting_accounts[..] else {
         panic!("three accounts");
     };
-    assert_eq!(mldsa44.1.data[..32], digests[0]);
-    assert_eq!(ed25519.1.data[..32], digests[1]);
+    assert_eq!(transaction[0].accounts[1].pubkey.to_bytes(), message);
+    assert_eq!(mldsa44.1.data[..32], message);
+    assert_eq!(ed25519.1.data[..32], message);
     assert_eq!(mldsa44.1.lamports, accounts[0].1.lamports - 1_000_000_000);
     assert_eq!(ed25519.1.lamports, FUNDS - 2_000_000_000);
     assert_eq!(receiver.1.lamports, 1_000_000 + 3_000_000_000);
 
-    // Both nonces moved: the signatures are over digests of the old ones.
+    // Both nonces moved: both signatures still verify, over a message of
+    // the old ones, and the `Advance` refuses it.
     let replayed = process_transaction(
         &world.mollusk,
         &transaction,
@@ -840,7 +831,7 @@ fn mldsa44_and_ed25519_sign_one_advance() {
     );
     assert_eq!(
         replayed.program_result,
-        TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
+        TransactionProgramResult::Failure(2, ProgramError::MissingRequiredSignature)
     );
     assert_eq!(replayed.resulting_accounts, landed.resulting_accounts);
 }

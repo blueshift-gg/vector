@@ -98,24 +98,21 @@ export type AdvanceSigner = {
   nextKey?: Uint8Array;
 };
 
-/**
- * One signer of an advance with its signature, over `signedMessage` of its
- * `signerDigest`.
- */
+/** One signer of an advance with its signature, over `signed` of the advance's message. */
 export type Signed = AdvanceSigner & { signature: Uint8Array };
 
 /**
  * Build the instructions of an advance: the `Verify` of each signer, in
  * order, then the `advance`. Put them together, in this order, after the
- * transaction's pre-instructions. Every signer signs its own `signerDigest`
- * of the one `message`, their `advanceMessage`. The advance moves the
- * nonces; pair it with {@link createPassthroughInstruction} to act.
+ * transaction's pre-instructions. Every signer signs the one `message`, their
+ * `advanceMessage`. The advance moves the nonces to it; pair it with
+ * {@link createPassthroughInstruction} to act.
  *
  * `validUntil` is the last slot the transaction may land in, for every
  * signer: the message covers it, so no one can extend it alone. Without one
  * it never expires.
  *
- * A `Verify`'s accounts, read-only: `[vector_pda, message, nonceAccount?]`.
+ * A `Verify`'s accounts, read-only: `[vector_pda, message]`.
  * The message is an address only: no account is there. Its data: `[0]`, or
  * `[1, ...nextKey]`, then the signature. The advance's accounts:
  * `[{vector_pda(writable), nonceAccount(writable)?}..., instructions_sysvar]`,
@@ -139,10 +136,9 @@ export function createAdvanceInstructions(
   ]);
   return [
     ...signed.map(({ scheme, nextKey = new Uint8Array(), signature }, i) => {
-      const [vector, ...nonceAccount] = accounts[i];
       return new TransactionInstruction({
         programId: scheme.verifier,
-        keys: [vector, new PublicKey(message), ...nonceAccount].map((pubkey) => ({
+        keys: [accounts[i][0], new PublicKey(message)].map((pubkey) => ({
           pubkey,
           isSigner: false,
           isWritable: false,

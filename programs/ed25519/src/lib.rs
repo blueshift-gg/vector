@@ -48,7 +48,7 @@ pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
         .signature
         .try_into()
         .map_err(|_| ProgramError::InvalidInstructionData)?;
-    signed_by(&Address::from(*key), signature, &signed(entry.digest))
+    signed_by(&Address::from(*key), signature, &signed(entry.message))
         .map_err(|_| ProgramError::MissingRequiredSignature)
 }
 

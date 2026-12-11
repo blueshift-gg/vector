@@ -67,7 +67,7 @@ pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
     }
     VerifyingKey::ref_from_bytes(key)
         .map_err(|_| ProgramError::InvalidAccountData)?
-        .verify(&hash(&signed(entry.digest)), signature)
+        .verify(&hash(&signed(entry.message)), signature)
         .map_err(|_| ProgramError::MissingRequiredSignature)?;
 
     // The next leaf always moves: there is always a next identity.

@@ -3,7 +3,7 @@
 //! no recovery byte).
 
 use crate::{
-    advance_vector_digest, create_advance_instructions, create_initialize_instruction, signed,
+    advance_message, create_advance_instructions, create_initialize_instruction, signed,
     AdvanceSigner, Scheme,
 };
 use k256::ecdsa::{signature::hazmat::PrehashSigner, SigningKey as Secp256k1SigningKey};
@@ -50,16 +50,15 @@ pub fn sign_advance_instructions_secp256k1_ecdsa(
 ) -> Vec<Instruction> {
     let identity = secp256k1_compressed_pubkey(signing_key);
     let signer = AdvanceSigner::new(&SECP256K1, &identity);
-    let (message, digest) = advance_vector_digest(
+    let message = advance_message(
         valid_until,
-        &signer,
-        nonce,
+        &[(signer, *nonce)],
         pre_instructions,
         post_instructions,
         fee_payer,
     );
     let (signature, _recid) = signing_key
-        .sign_prehash(&Sha256::digest(signed(&digest)))
+        .sign_prehash(&Sha256::digest(signed(&message)))
         .expect("secp256k1 signing failed");
     let signature = signature.to_bytes();
     create_advance_instructions(valid_until, &message, &[(signer, &signature)])

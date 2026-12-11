@@ -64,7 +64,7 @@ pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
         .map_err(|_| ProgramError::InvalidAccountData)?;
     let signature = Falcon512Signature::try_from_slice(entry.signature)
         .map_err(|_| ProgramError::InvalidInstructionData)?;
-    if signature.verify_with_prepared(&signed(entry.digest), key) {
+    if signature.verify_with_prepared(&signed(entry.message), key) {
         Ok(())
     } else {
         Err(ProgramError::MissingRequiredSignature)

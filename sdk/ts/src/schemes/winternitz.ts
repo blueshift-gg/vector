@@ -1,7 +1,7 @@
 /** DKKW25 one-time Winternitz, through its verifier program. Signing state belongs to the caller's persistent signer.
  *
- * A one-time key signs 32 bytes: `signedDigest(digest)`, the SHA-256 of
- * `"vector:" || digest`, where `digest` is `advanceVectorDigest`'s.
+ * A one-time key signs 32 bytes: `signedHash(message)`, the SHA-256 of
+ * `"vector:" || message`, where `message` is `advanceMessage`'s.
  */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import * as winternitz from "@blueshift-gg/solana-winternitz";
@@ -9,7 +9,7 @@ import * as winternitz from "@blueshift-gg/solana-winternitz";
 import { RejectedError, Scheme, checkEntry } from "../scheme.js";
 import { bytesEqual } from "../bytes.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
-import { advanceVectorDigest, signedDigest } from "../digest.js";
+import { advanceMessage, signedHash } from "../message.js";
 
 /** The Winternitz verifier program. */
 export const WINTERNITZ_VERIFIER = new PublicKey("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
@@ -31,7 +31,7 @@ export const WINTERNITZ: Scheme = {
     checkEntry({ key: 41, signature: 849, rotates: true }, key, entry);
     // `verify` throws when it fails.
     winternitz.VerifyingKey.fromBytes(key).verify(
-      signedDigest(entry.digest),
+      signedHash(entry.message),
       winternitz.Signature.fromBytes(entry.signature)
     );
     if (bytesEqual(entry.nextKey!, key)) {
@@ -55,24 +55,24 @@ export function createInitializeWinternitz(
  * signature. Never sign with a copy of its key file, or a restored one.
  */
 export interface WinternitzSigner {
-  sign(message: Uint8Array): { toBytes(): Uint8Array };
+  sign(digest: Uint8Array): { toBytes(): Uint8Array };
 }
 
 /**
- * Sign one signer's digest (`signerDigest`): `signedDigest(digest)`.
+ * Sign an advance's message (`advanceMessage`): `signedHash(message)`.
  * For an advance with several signers. The signature spends its leaf even if
  * the transaction never lands: rebroadcast it unchanged, never sign another
- * digest with the same leaf.
+ * message with the same leaf.
  */
-export function signDigestWinternitz(signer: WinternitzSigner, digest: Uint8Array): Uint8Array {
-  return signer.sign(signedDigest(digest)).toBytes();
+export function signMessageWinternitz(signer: WinternitzSigner, message: Uint8Array): Uint8Array {
+  return signer.sign(signedHash(message)).toBytes();
 }
 
 /**
  * Sign an advance of the account named by `identity`, its first key: its
  * `Verify`, then the advance, to put together after `preInstructions`.
  * `nextKey` is the key the account stores after it, another than the one
- * that signs; the digest covers it.
+ * that signs; the message covers it.
  */
 export function signAdvanceInstructionsWinternitz(
   signer: WinternitzSigner,
@@ -84,15 +84,14 @@ export function signAdvanceInstructionsWinternitz(
   feePayer?: PublicKey,
   validUntil?: bigint | number
 ): TransactionInstruction[] {
-  const { message, digest } = advanceVectorDigest(
-    { scheme: WINTERNITZ, identity, nextKey },
-    nonce,
+  const message = advanceMessage(
+    [{ scheme: WINTERNITZ, identity, nextKey, nonce }],
     preInstructions,
     postInstructions,
     feePayer,
     validUntil
   );
-  const signature = signDigestWinternitz(signer, digest);
+  const signature = signMessageWinternitz(signer, message);
   return createAdvanceInstructions(
     message,
     [{ scheme: WINTERNITZ, identity, nextKey, signature }],

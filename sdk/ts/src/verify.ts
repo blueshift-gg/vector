@@ -24,18 +24,18 @@ import {
   findVectorPda,
   signedNonce,
 } from "./scheme.js";
-import { signerDigest, transactionMessage } from "./digest.js";
+import { transactionMessage } from "./message.js";
 
 // ── Errors ───────────────────────────────────────────────────────────
 
-/** The signature does not verify over the recomputed digest. */
+/** The signature does not verify over the recomputed message. */
 export class SignatureVerificationError extends VerifyError {}
 
 /** The transaction's `validUntil` slot is before the slot checked against. */
 export class ExpiredError extends VerifyError {}
 
 const SIGNATURE_INVALID =
-  "signature does not verify over the recomputed advance digest — the " +
+  "signature does not verify over the recomputed advance message — the " +
   "signed payload differs from this instruction layout, nonce, or identity";
 
 /** What a verifier knows of a vector account an `advance` lists. */
@@ -72,9 +72,7 @@ export type SignerResult = {
   validUntil?: bigint;
   nextKey?: Uint8Array;
   signature: Uint8Array;
-  /** What the signature is over (after `signedMessage`), and the next nonce. */
-  digest: Uint8Array;
-  /** Whose nonce moves to `digest`: the nonce account's, or the vector's own. */
+  /** Whose nonce moves to the message: the nonce account's, or the vector's own. */
   moves: PublicKey;
   /** The signature verifies. */
   ok: boolean;
@@ -85,6 +83,8 @@ export type SignerResult = {
 export type VerifiedAdvance = {
   /** Where the `advance` is among the transaction's instructions. */
   advanceIndex: number;
+  /** What every signature is over (after `signed`), and every signer's next nonce. */
+  message: Uint8Array;
   /** One per signer, in the order of the `advance`. */
   signers: SignerResult[];
   /** Every signer's signature verifies (and none is expired, given a `slot`). */
@@ -94,8 +94,8 @@ export type VerifiedAdvance = {
 /**
  * Verify every signature of an assembled transaction's first `advance`, as
  * the programs would: it recomputes the message from the transaction as it
- * stands, then each signer's digest from the nonce its account holds, and
- * checks each signer's `Verify` right before the advance. This is what a
+ * stands and the nonce each signer's account holds, and checks each signer's
+ * `Verify` right before the advance. This is what a
  * relayer checks before it pays the fee.
  *
  * `transaction` is a V1 (or legacy) `VersionedTransaction`, a legacy
@@ -184,36 +184,36 @@ export function verifyAdvanceTransaction(params: {
   if (first < 0) {
     throw new MalformedSignatureError("the advance has fewer instructions before it than signers");
   }
-  const message = transactionMessage(instructions, advanceIndex, entries.length, feePayer);
 
-  const signers = entries.map(({ vector, vectorAddress, nonce }, i): SignerResult => {
-    const { scheme, identity } = vector;
+  const parsed = entries.map(({ vector, vectorAddress, nonce }, i) => {
     const verify = instructions[first + i];
-    if (!verify.programId.equals(scheme.verifier) || !verify.keys[0]?.pubkey.equals(vectorAddress)) {
+    if (!verify.programId.equals(vector.scheme.verifier) || !verify.keys[0]?.pubkey.equals(vectorAddress)) {
       throw new MalformedSignatureError(
         `instruction ${first + i} is not the Verify of ${vectorAddress.toBase58()} by its verifier`
       );
     }
     // `0 || signature`, or `1 || nextKey || signature`.
     const rotates = verify.data[0];
-    const body = 1 + (rotates === 1 ? identity.length : 0);
+    const body = 1 + (rotates === 1 ? vector.identity.length : 0);
     if (rotates > 1 || verify.data.length < body) {
       throw new MalformedSignatureError(`instruction ${first + i} is not laid out as a Verify`);
     }
-    const nextKey = rotates === 1 ? verify.data.subarray(1, body) : undefined;
-    const signature = verify.data.subarray(body);
+    return {
+      verify,
+      nextKey: rotates === 1 ? verify.data.subarray(1, body) : undefined,
+      signature: verify.data.subarray(body),
+      nonce: nonce ? signedNonce(nonce.nonce, vector.nonce) : vector.nonce,
+    };
+  });
+  const message = transactionMessage(instructions, advanceIndex, parsed, feePayer);
 
-    const moves = nonce ? nonce.address : vectorAddress;
-    const signedOver = nonce ? signedNonce(nonce.nonce, vector.nonce) : vector.nonce;
-    const digest = signerDigest(message, signedOver, vectorAddress, { nextKey });
-    // Its verifier makes that digest from the `Verify`'s accounts, so they
-    // are the vector, the message, and the nonce account the advance lists.
-    // No signature covers a `Verify`, so the message is read-only.
-    const accounts = [vectorAddress, new PublicKey(message), ...(nonce ? [nonce.address] : [])];
-    const onItsAccounts =
-      verify.keys.length === accounts.length &&
-      accounts.every((account, at) => verify.keys[at].pubkey.equals(account)) &&
-      !verify.keys[1].isWritable;
+  const signers = entries.map(({ vector, vectorAddress, nonce }, i): SignerResult => {
+    const { scheme, identity } = vector;
+    const { verify, nextKey, signature } = parsed[i];
+    // The `Advance` takes a `Verify` that names this message, read-only: no
+    // signature covers a `Verify`. Any account after it is the verifier's own.
+    const namesTheMessage =
+      verify.keys[1]?.pubkey.equals(new PublicKey(message)) && !verify.keys[1].isWritable;
 
     // As the two programs: the Vector program's rules, then the scheme's
     // verifier, on what the account stores now.
@@ -221,7 +221,7 @@ export function verifyAdvanceTransaction(params: {
       if (slot !== undefined && validUntil !== undefined && BigInt(slot) > validUntil) {
         return new ExpiredError(`the transaction is valid until slot ${validUntil}, past ${slot}`);
       }
-      if (!onItsAccounts) return new SignatureVerificationError(SIGNATURE_INVALID);
+      if (!namesTheMessage) return new SignatureVerificationError(SIGNATURE_INVALID);
       if (listed.filter(({ pubkey }) => pubkey.equals(vectorAddress)).length !== 1) {
         return new RejectedError(VectorError.ListedTwice, "an account is listed once in an advance");
       }
@@ -233,7 +233,7 @@ export function verifyAdvanceTransaction(params: {
       }
       // A scheme's library may throw where it finds no signature.
       try {
-        const entry = { digest, nextKey, signature };
+        const entry = { message, nextKey, signature };
         if (scheme.verify(vector.current ?? identity, entry, identity)) return undefined;
       } catch (error) {
         if (error instanceof VerifyError) return error;
@@ -248,11 +248,10 @@ export function verifyAdvanceTransaction(params: {
       validUntil,
       nextKey,
       signature,
-      digest,
-      moves,
+      moves: nonce ? nonce.address : vectorAddress,
       ok: !error,
       error,
     };
   });
-  return { advanceIndex, signers, ok: signers.every((signer) => signer.ok) };
+  return { advanceIndex, message, signers, ok: signers.every((signer) => signer.ok) };
 }

@@ -1,6 +1,6 @@
 //! ML-DSA-44 with an empty FIPS 204 context, through its verifier program.
 //! Sign with an external signer: sign [`signed`](crate::signed) of the
-//! digest.
+//! message.
 //!
 //! The account stores the public key prepared, [`mldsa44_identity`]: 20,544
 //! bytes, which the verifier expands on chain as the account is created

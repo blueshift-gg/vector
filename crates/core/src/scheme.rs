@@ -16,9 +16,8 @@ pub use vector::state::VectorAccount;
 pub use vector::ID as PROGRAM_ID;
 /// Most signers one `Passthrough` takes.
 pub use vector::MAX_SIGNERS as MAX_PASSTHROUGH_SIGNERS;
-/// What a key signs, `"vector:" || digest`, over a nonce account's nonce or
-/// the vector's own, and what a verifier checks.
-pub use vector_verifier::{signed, signed_nonce, Entry, SIGNED_LEN, SIGNED_PREFIX};
+/// What a key signs, `"vector:" || message`, and what a verifier checks.
+pub use vector_verifier::{signed, Entry, SIGNED_LEN, SIGNED_PREFIX};
 
 pub const SYSTEM_PROGRAM_ID: Address = address!("11111111111111111111111111111111");
 pub const INSTRUCTIONS_SYSVAR_ID: Address = address!("Sysvar1nstructions1111111111111111111111111");
@@ -38,7 +37,7 @@ pub const INITIALIZE_NONCE_DISCRIMINATOR: u8 = *vector::InitializeNonce::DISCRIM
 pub struct Scheme {
     /// The verifier program. An account's address commits to it.
     pub verifier: Address,
-    /// Check that `key` signed `entry`'s digest and may become its next
+    /// Check that `key` signed `entry`'s message and may become its next
     /// key. `key` is what the account stores after its header.
     pub verify: fn(key: &[u8], entry: &Entry) -> ProgramResult,
 }
@@ -58,6 +57,17 @@ pub fn vector_seed(scheme: &Scheme, identity: &[u8]) -> [u8; 32] {
 /// header. Seeds: `["vector", sha256(verifier || identity)]`.
 pub fn find_vector_pda(scheme: &Scheme, identity: &[u8]) -> (Address, u8) {
     Address::find_program_address(&[VECTOR_SEED, &vector_seed(scheme, identity)], &PROGRAM_ID)
+}
+
+/// The nonce a signer signs over a nonce account, in place of its vector's
+/// own: `SHA256(nonce account's nonce || vector's own nonce)`. Moving the
+/// vector's own nonce changes it for every nonce account of the vector.
+pub fn signed_nonce(nonce_account_nonce: &[u8; 32], vector_nonce: &[u8; 32]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(nonce_account_nonce)
+        .chain_update(vector_nonce)
+        .finalize()
+        .into()
 }
 
 /// Derive the vector account's system PDA, `[vector]`, and its bump. It

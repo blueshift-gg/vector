@@ -20,7 +20,7 @@ import {
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   signAdvanceInstructionsEd25519,
-  advanceVectorDigest,
+  advanceMessage,
   NonceAccount,
   NONCE_ACCOUNT_LEN,
   VectorError,
@@ -122,7 +122,7 @@ describe("vector-ed25519", () => {
     const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest({ scheme: ED25519, identity: ED25519_IDENTITY }, currentNonce, [], [passthroughIx], feePayer.publicKey).digest;
+    currentNonce = advanceMessage([{ scheme: ED25519, identity: ED25519_IDENTITY, nonce: currentNonce }], [], [passthroughIx], feePayer.publicKey);
 
     const after = await connection.getAccountInfo(vectorPda);
     expect(after).not.toBeNull();
@@ -160,7 +160,7 @@ describe("vector-ed25519", () => {
       feePayer.publicKey
     );
     await sendTx(connection, [...advanceIx, passthroughIx], [feePayer]);
-    currentNonce = advanceVectorDigest({ scheme: ED25519, identity: ED25519_IDENTITY }, currentNonce, [], [passthroughIx], feePayer.publicKey).digest;
+    currentNonce = advanceMessage([{ scheme: ED25519, identity: ED25519_IDENTITY, nonce: currentNonce }], [], [passthroughIx], feePayer.publicKey);
 
     expect(Number(await connection.getBalance(systemPda))).toBe(3_000_000);
     expect(Number(await connection.getBalance(receiver))).toBe(2_000_000);

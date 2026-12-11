@@ -18,7 +18,7 @@ import {
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   signAdvanceInstructionsEip191,
-  advanceVectorDigest,
+  advanceMessage,
 } from "../src/index.js";
 import {
   RPC_URL,
@@ -81,7 +81,7 @@ describe("vector-eip191", () => {
     const tx = advanceIx;
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest({ scheme: EIP191, identity: EIP191_IDENTITY }, currentNonce, [], [], feePayer.publicKey).digest;
+    currentNonce = advanceMessage([{ scheme: EIP191, identity: EIP191_IDENTITY, nonce: currentNonce }], [], [], feePayer.publicKey);
 
     const account = await fetchVectorAccount(
       connection,
@@ -145,7 +145,7 @@ describe("vector-eip191", () => {
     const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest({ scheme: EIP191, identity: EIP191_IDENTITY }, currentNonce, [], [passthroughIx], feePayer.publicKey).digest;
+    currentNonce = advanceMessage([{ scheme: EIP191, identity: EIP191_IDENTITY, nonce: currentNonce }], [], [passthroughIx], feePayer.publicKey);
 
     const after = await connection.getAccountInfo(vectorPda);
     expect(after).not.toBeNull();

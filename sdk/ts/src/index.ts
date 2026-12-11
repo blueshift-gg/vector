@@ -1,6 +1,6 @@
 /**
  * Client helpers for the Vector program: build its instructions and compute
- * the digests it checks.
+ * the messages it checks.
  *
  * One program serves every signing scheme, and checks no signature: an
  * account names the verifier program of its scheme. An account is named by
@@ -18,7 +18,7 @@
 
 export * from "./scheme.js";
 export * from "./instructions.js";
-export * from "./digest.js";
+export * from "./message.js";
 export * from "./verify.js";
 export * from "./transaction.js";
 

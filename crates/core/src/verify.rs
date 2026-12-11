@@ -5,9 +5,9 @@ use pinocchio::error::ProgramError;
 use solana_address::Address;
 use solana_instruction::Instruction;
 
-use crate::digest::{advance_message, signer_digest};
 use crate::instructions::AdvanceSigner;
-use crate::scheme::{find_vector_pda, signed_nonce, Entry, VectorError};
+use crate::message::advance_message;
+use crate::scheme::{find_vector_pda, Entry, VectorError};
 
 /// Why an offline check failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,13 +16,10 @@ pub enum VerifyError {
     InvalidIdentity,
     /// The signature is not one the scheme can read.
     MalformedSignature,
-    /// The signature does not verify over the recomputed digest.
+    /// The signature does not verify over the recomputed message.
     SignatureInvalid,
     /// The advance's `valid_until` is before the slot checked against.
     Expired,
-    /// The signer lists a nonce account but is given a vector's own nonce, or
-    /// the other way around.
-    NonceMismatch,
     /// The verifier refused the signature with this code of its own (a
     /// Winternitz key reused, an XMSS leaf used), or the program would with
     /// this code of its own (`VectorError::KeyRotates` or `ListedTwice`).
@@ -37,13 +34,10 @@ impl core::fmt::Display for VerifyError {
                 f.write_str("the signature is not one its scheme can read")
             }
             VerifyError::SignatureInvalid => f.write_str(
-                "the signature does not verify over the recomputed advance digest: the signed \
+                "the signature does not verify over the recomputed advance message: the signed \
                  payload differs from this instruction layout, nonce, or identity",
             ),
             VerifyError::Expired => f.write_str("the transaction's valid_until slot has passed"),
-            VerifyError::NonceMismatch => f.write_str(
-                "the signer lists a nonce account but is given none, or the other way around",
-            ),
             VerifyError::Rejected(code) => {
                 write!(f, "refused with custom error {code}")
             }
@@ -53,26 +47,15 @@ impl core::fmt::Display for VerifyError {
 
 impl std::error::Error for VerifyError {}
 
-/// The nonce a signature is over.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SignerNonce {
-    /// The vector's own nonce.
-    Vector([u8; 32]),
-    /// A nonce account's nonce, and the vector's own that the signature takes
-    /// in too: [`signed_nonce`] of the two.
-    Account { account: [u8; 32], vector: [u8; 32] },
-}
-
 /// One signer of an advance to check: who it is, the nonce it signed over,
 /// and its signature.
 #[derive(Clone, Copy, Debug)]
 pub struct AdvanceEntry<'a> {
-    /// The signer, as it is listed in the advance. If its
-    /// [`nonce_account`](AdvanceSigner::nonce_account) is set, `nonce` is a
-    /// [`SignerNonce::Account`].
+    /// The signer, as it is listed in the advance.
     pub signer: AdvanceSigner<'a>,
-    /// What it signed over.
-    pub nonce: SignerNonce,
+    /// The nonce it signed over: its account's own, or over its nonce
+    /// account, [`signed_nonce`](crate::signed_nonce).
+    pub nonce: [u8; 32],
     /// Its signature, as it is in its `Verify`.
     pub signature: &'a [u8],
     /// What the account stores now, when that is not the identity: for an
@@ -82,8 +65,8 @@ pub struct AdvanceEntry<'a> {
 }
 
 impl<'a> AdvanceEntry<'a> {
-    /// A signer of its own nonce, whose key is the one it was created with.
-    pub fn new(signer: AdvanceSigner<'a>, nonce: SignerNonce, signature: &'a [u8]) -> Self {
+    /// A signer whose key is the one its account was created with.
+    pub fn new(signer: AdvanceSigner<'a>, nonce: [u8; 32], signature: &'a [u8]) -> Self {
         Self {
             signer,
             nonce,
@@ -94,21 +77,21 @@ impl<'a> AdvanceEntry<'a> {
 }
 
 /// Verify every signature of an advance: recompute the one message all
-/// signers approve (it covers `valid_until`), and for each entry its digest,
-/// then check its signature with its verifier program's own check. Returns
-/// each entry's digest, which is the next nonce of its nonce account, or of
-/// its own account. Entries are in the advance's order, and an account is
-/// listed once (`VectorError::ListedTwice`).
+/// signers sign (it covers `valid_until`, every nonce and every next key),
+/// then check each signature over it with its verifier program's own check.
+/// Returns the message, which is the next nonce of every signer: of its
+/// nonce account, or of its own account. Entries are in the advance's
+/// order, and an account is listed once (`VectorError::ListedTwice`).
 ///
 /// `slot` is the slot the transaction would land in. With it, a
 /// `valid_until` before it is [`VerifyError::Expired`]; with `None`, expiry
 /// is not checked.
 ///
 /// Not checked, because it takes the chain: that a nonce account is past its
-/// creation slot, that it belongs to the vector, that a vector holds the
-/// nonce given, and that the account holds the `current_key` given.
+/// creation slot, that it belongs to the vector, that an account holds the
+/// nonce given, and that it holds the `current_key` given.
 ///
-/// `fee_payer` is as in [`advance_vector_digest`](crate::advance_vector_digest).
+/// `fee_payer` is as in [`advance_message`].
 pub fn verify_advance(
     valid_until: Option<u64>,
     entries: &[AdvanceEntry],
@@ -116,17 +99,20 @@ pub fn verify_advance(
     post_instructions: &[Instruction],
     fee_payer: Option<&Address>,
     slot: Option<u64>,
-) -> Result<Vec<[u8; 32]>, VerifyError> {
+) -> Result<[u8; 32], VerifyError> {
     if slot
         .zip(valid_until)
         .is_some_and(|(slot, last)| slot > last)
     {
         return Err(VerifyError::Expired);
     }
-    let signers: Vec<AdvanceSigner> = entries.iter().map(|entry| entry.signer).collect();
+    let signers: Vec<(AdvanceSigner, [u8; 32])> = entries
+        .iter()
+        .map(|entry| (entry.signer, entry.nonce))
+        .collect();
     let vectors: Vec<Address> = signers
         .iter()
-        .map(|signer| find_vector_pda(signer.scheme, signer.identity).0)
+        .map(|(signer, _)| find_vector_pda(signer.scheme, signer.identity).0)
         .collect();
     if (1..vectors.len()).any(|index| vectors[..index].contains(&vectors[index])) {
         return Err(VerifyError::Rejected(VectorError::ListedTwice as u32));
@@ -139,8 +125,7 @@ pub fn verify_advance(
         fee_payer,
     );
 
-    let mut digests = Vec::with_capacity(entries.len());
-    for (entry, vector) in entries.iter().zip(&vectors) {
+    for entry in entries {
         let signer = entry.signer;
         // As `Advance`: a next key is as long as the identity, and never
         // over a nonce account.
@@ -148,14 +133,9 @@ pub fn verify_advance(
         if next_key.is_some_and(|next_key| next_key.len() != signer.identity.len()) {
             return Err(VerifyError::MalformedSignature);
         }
-        let nonce = match (entry.nonce, signer.nonce_account) {
-            (SignerNonce::Vector(nonce), None) => nonce,
-            (SignerNonce::Account { .. }, Some(_)) if next_key.is_some() => {
-                return Err(VerifyError::Rejected(VectorError::KeyRotates as u32));
-            }
-            (SignerNonce::Account { account, vector }, Some(_)) => signed_nonce(&account, &vector),
-            _ => return Err(VerifyError::NonceMismatch),
-        };
+        if next_key.is_some() && signer.nonce_account.is_some() {
+            return Err(VerifyError::Rejected(VectorError::KeyRotates as u32));
+        }
 
         // The key as on chain: 8-byte aligned, where a verifier may read it
         // in place.
@@ -167,9 +147,8 @@ pub fn verify_advance(
         };
         aligned.copy_from_slice(key);
 
-        let digest = signer_digest(&message, &nonce, vector, signer.next_key);
         let checked = Entry {
-            digest: &digest,
+            message: &message,
             next_key,
             signature: entry.signature,
         };
@@ -179,7 +158,6 @@ pub fn verify_advance(
             ProgramError::Custom(code) => VerifyError::Rejected(code),
             _ => VerifyError::MalformedSignature,
         })?;
-        digests.push(digest);
     }
-    Ok(digests)
+    Ok(message)
 }

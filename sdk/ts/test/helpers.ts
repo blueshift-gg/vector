@@ -33,12 +33,12 @@ import {
   Scheme,
   V1Limits,
   advanceMessage,
-  advanceVectorDigest,
   createAdvanceInstructions,
   createV1Transaction,
   fetchVectorAccount,
   createPassthroughInstruction,
   findVectorPda,
+  signedNonce,
   verifyAdvanceTransaction,
 } from "../src/index.js";
 
@@ -106,7 +106,7 @@ FEE_PAYER_SEED[0] = 1;
  * Check one signer's `signature` of a one-signer advance through
  * `verifyAdvanceTransaction`, on the instructions it would be sent in.
  * `nonce` is the vector's own, or for a signer with a `nonceAccount` the
- * pair of the two. Returns the digest; throws the signer's error.
+ * pair of the two. Returns the message; throws the signer's error.
  */
 export function verifyAdvanceSignature(
   signer: AdvanceSigner & { current?: Uint8Array },
@@ -117,18 +117,20 @@ export function verifyAdvanceSignature(
   feePayer?: PublicKey,
   validUntil?: bigint | number
 ): Uint8Array {
-  const message = advanceMessage([signer], preInstructions, postInstructions, feePayer, validUntil);
-  const advance = createAdvanceInstructions(message, [{ ...signer, signature }], validUntil);
   const [own, account] = nonce instanceof Uint8Array ? [nonce, nonce] : [nonce.vector, nonce.account];
+  const over = nonce instanceof Uint8Array ? nonce : signedNonce(account, own);
+  const message = advanceMessage([{ ...signer, nonce: over }], preInstructions, postInstructions, feePayer, validUntil);
+  const advance = createAdvanceInstructions(message, [{ ...signer, signature }], validUntil);
   const vector = findVectorPda(signer.scheme, signer.identity)[0];
-  const [result] = verifyAdvanceTransaction({
+  const verified = verifyAdvanceTransaction({
     transaction: [...preInstructions, ...advance, ...postInstructions],
     feePayer,
     vectors: [{ scheme: signer.scheme, identity: signer.identity, nonce: own, current: signer.current }],
     nonceAccounts: signer.nonceAccount ? [{ address: signer.nonceAccount, nonce: account, vector }] : [],
-  }).signers;
+  });
+  const [result] = verified.signers;
   if (result.error) throw result.error;
-  return result.digest;
+  return verified.message;
 }
 
 /**
@@ -159,7 +161,7 @@ export async function sendTx(
 /**
  * SPL mint-authority round-trip: temporarily hands a mint's authority from
  * the vector PDA to an EOA, mints, and hands it back — all authorised by a
- * single signed `advance` whose digest commits to a sibling `passthrough`
+ * single signed `advance` whose message commits to a sibling `passthrough`
  * (running the PDA→EOA `set_authority` CPI) plus the `mint_to` + EOA→PDA
  * `set_authority` post-instructions. Mirrors the Rust `run_round_trip_spl`.
  * Returns the advanced nonce.
@@ -182,7 +184,7 @@ export async function splMintAuthorityRoundTrip(
     post: TransactionInstruction[]
   ) => TransactionInstruction[],
   // Top-level instructions placed BEFORE `advance`. Committed to by the
-  // digest, so threaded through both the signer closure and the nextNonce
+  // message, so threaded through both the signer closure and the nextNonce
   // recompute.
   extraPreInstructions: TransactionInstruction[] = []
 ): Promise<Uint8Array> {
@@ -243,7 +245,7 @@ export async function splMintAuthorityRoundTrip(
   );
 
   // 4. Sign + submit. The PDA→EOA CPI lives in a `passthrough` ix that
-  //    follows `advance`; advance's digest commits to the passthrough's
+  //    follows `advance`; advance's message commits to the passthrough's
   //    bytes (plus mint_to + EOA→PDA) via post-instructions. Any
   //    `extraPreInstructions` are committed to as pre-instructions and
   //    must appear before `advance` in the actual transaction in the
@@ -257,8 +259,8 @@ export async function splMintAuthorityRoundTrip(
     [feePayer]
   );
 
-  // 5. Verify: nonce advanced to the digest, tokens minted, authority back.
-  const nextNonce = advanceVectorDigest({ scheme: scheme, identity }, currentNonce, extraPreInstructions, postIxs, feePayer.publicKey).digest;
+  // 5. Verify: nonce advanced to the message, tokens minted, authority back.
+  const nextNonce = advanceMessage([{ scheme: scheme, identity, nonce: currentNonce }], extraPreInstructions, postIxs, feePayer.publicKey);
 
   const account = await fetchVectorAccount(connection, scheme, identity);
   expect(Buffer.from(account.nonce)).toEqual(Buffer.from(nextNonce));

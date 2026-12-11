@@ -4,7 +4,7 @@ import { ed25519 } from "@noble/curves/ed25519";
 
 import { Scheme, checkEntry } from "../scheme.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
-import { advanceVectorDigest, signedMessage } from "../digest.js";
+import { advanceMessage, signed } from "../message.js";
 
 /** The Ed25519 verifier program. */
 export const ED25519_VERIFIER = new PublicKey("7x4nUXXKCHCfg6zCM2eHXcBYFVs7kJWkWqVX5EAR3sNf");
@@ -14,7 +14,7 @@ export const ED25519: Scheme = {
   verifier: ED25519_VERIFIER,
   verify(key, entry) {
     checkEntry({ key: 32, signature: 64 }, key, entry);
-    return ed25519.verify(entry.signature, signedMessage(entry.digest), key);
+    return ed25519.verify(entry.signature, signed(entry.message), key);
   },
 };
 
@@ -32,12 +32,12 @@ export function createInitializeEd25519(
 }
 
 /**
- * Sign one signer's digest (`signerDigest`): `"vector:" || digest`, with an
+ * Sign an advance's message (`advanceMessage`): `"vector:" || message`, with an
  * Ed25519 key. For an advance with several signers.
  * @param signingKey 32-byte Ed25519 private key seed
  */
-export function signDigestEd25519(signingKey: Uint8Array, digest: Uint8Array): Uint8Array {
-  return ed25519.sign(signedMessage(digest), signingKey);
+export function signMessageEd25519(signingKey: Uint8Array, message: Uint8Array): Uint8Array {
+  return ed25519.sign(signed(message), signingKey);
 }
 
 /**
@@ -56,15 +56,14 @@ export function signAdvanceInstructionsEd25519(
   validUntil?: bigint | number
 ): TransactionInstruction[] {
   const identity = ed25519Identity(signingKey);
-  const { message, digest } = advanceVectorDigest(
-    { scheme: ED25519, identity },
-    nonce,
+  const message = advanceMessage(
+    [{ scheme: ED25519, identity, nonce }],
     preInstructions,
     postInstructions,
     feePayer,
     validUntil
   );
-  const signature = signDigestEd25519(signingKey, digest);
+  const signature = signMessageEd25519(signingKey, message);
   return createAdvanceInstructions(
     message,
     [{ scheme: ED25519, identity, signature }],

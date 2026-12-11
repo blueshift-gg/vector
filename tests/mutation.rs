@@ -15,8 +15,7 @@ use solana_xmss::hazmat::SecretKey;
 use vector_core::{
     advance_message, create_advance_instructions, create_passthrough_instruction,
     create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, signed, signed_nonce,
-    signer_digest, xmss_identity, xmss_next_key, AdvanceSigner, PassthroughSigner, ED25519,
-    PROGRAM_ID, XMSS,
+    xmss_identity, xmss_next_key, AdvanceSigner, PassthroughSigner, ED25519, PROGRAM_ID, XMSS,
 };
 
 use crate::common::{at, build_vector_account, process_transaction, NONCE};
@@ -102,20 +101,17 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     ];
     let message = advance_message(
         None,
-        &signers,
+        &[
+            (signers[0], signed_nonce(&FIRST, &NONCE)),
+            (signers[1], NONCE),
+        ],
         &[],
         std::slice::from_ref(&passthrough),
         None,
     );
-    let alice_digest = signer_digest(&message, &signed_nonce(&FIRST, &NONCE), &alice_vector, &[]);
-    let alice_signature = ed25519.sign(&signed(&alice_digest)).to_bytes();
-    let bob_digest = signer_digest(&message, &NONCE, &bob_vector, &bob_next);
+    let alice_signature = ed25519.sign(&signed(&message)).to_bytes();
     let bob_signature = xmss
-        .sign_at(
-            0,
-            &crate::common::signed_hash(&bob_digest),
-            fill(&mut state),
-        )
+        .sign_at(0, &crate::common::signed_hash(&message), fill(&mut state))
         .unwrap();
     let mut transaction = create_advance_instructions(
         None,
@@ -140,16 +136,13 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     // As signed, it lands.
     let result = run(&transaction);
     assert_eq!(result.program_result, TransactionProgramResult::Success);
-    assert_eq!(
-        result.resulting_accounts[2].1.data[..32],
-        alice_digest,
-        "the nonce account moves to Alice's digest"
-    );
-    assert_eq!(
-        result.resulting_accounts[3].1.data[..32],
-        bob_digest,
-        "Bob's vector moves to his digest"
-    );
+    for (holder, what) in [(2, "Alice's nonce account"), (3, "Bob's vector")] {
+        assert_eq!(
+            result.resulting_accounts[holder].1.data[..32],
+            message,
+            "{what} moves to the message"
+        );
+    }
 
     let keys: Vec<Address> = accounts.iter().map(|(key, _)| *key).collect();
     let mut rng = Rng(0x5eed);

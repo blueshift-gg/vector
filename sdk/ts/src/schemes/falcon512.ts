@@ -11,7 +11,7 @@ import { falcon512 as nobleFalcon } from "@noble/post-quantum/falcon.js";
 
 import { Scheme, checkEntry } from "../scheme.js";
 import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
-import { advanceVectorDigest, signedMessage } from "../digest.js";
+import { advanceMessage, signed } from "../message.js";
 import { readU16LE, writeU16LE } from "../bytes.js";
 
 /** The Falcon-512 verifier program. */
@@ -35,7 +35,7 @@ export const FALCON512: Scheme = {
     while (end > 0 && entry.signature[end - 1] === 0) end--;
     return nobleFalcon.verify(
       entry.signature.subarray(0, end),
-      signedMessage(entry.digest),
+      signed(entry.message),
       falcon512WirePubkey(prepared)
     );
   },
@@ -143,12 +143,12 @@ export function createInitializeFalcon512(
 }
 
 /**
- * Sign one signer's digest (`signerDigest`) with a Falcon-512 keypair:
- * `"vector:" || digest`, zero-padded to the 666 bytes the verifier expects.
+ * Sign an advance's message (`advanceMessage`) with a Falcon-512 keypair:
+ * `"vector:" || message`, zero-padded to the 666 bytes the verifier expects.
  * For an advance with several signers.
  */
-export function signDigestFalcon512(keypair: Falcon512Keypair, digest: Uint8Array): Uint8Array {
-  const detached = Uint8Array.from(nobleFalcon.sign(signedMessage(digest), keypair.secretKey));
+export function signMessageFalcon512(keypair: Falcon512Keypair, message: Uint8Array): Uint8Array {
+  const detached = Uint8Array.from(nobleFalcon.sign(signed(message), keypair.secretKey));
   if (detached.length > FALCON512_SIGNATURE_LEN) {
     throw new Error(
       `Falcon-512 signature ${detached.length} B exceeds wire size ${FALCON512_SIGNATURE_LEN}`
@@ -177,15 +177,14 @@ export function signAdvanceInstructionsFalcon512(
   validUntil?: bigint | number
 ): TransactionInstruction[] {
   const identity = falcon512Identity(keypair.publicKey);
-  const { message, digest } = advanceVectorDigest(
-    { scheme: FALCON512, identity },
-    nonce,
+  const message = advanceMessage(
+    [{ scheme: FALCON512, identity, nonce }],
     preInstructions,
     postInstructions,
     feePayer,
     validUntil
   );
-  const signature = signDigestFalcon512(keypair, digest);
+  const signature = signMessageFalcon512(keypair, message);
   return createAdvanceInstructions(
     message,
     [{ scheme: FALCON512, identity, signature }],

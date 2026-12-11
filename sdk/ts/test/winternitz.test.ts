@@ -10,11 +10,11 @@ import {
   createCloseSubinstruction,
   findVectorPda,
   createAdvanceInstructions,
-  advanceVectorDigest,
+  advanceMessage,
 } from "../src/index.js";
 import { verifyAdvanceSignature } from "./helpers.js";
 
-test("Winternitz account and rotation digest match Rust", () => {
+test("Winternitz account and rotation message match Rust", () => {
   // Shared with tests/winternitz.rs.
   const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
   const identity = publicKey;
@@ -33,9 +33,9 @@ test("Winternitz account and rotation digest match Rust", () => {
     createCloseSubinstruction(WINTERNITZ, identity, receiver),
   ]);
   const nonce = new Uint8Array(32).fill(255);
-  const { message, digest } = advanceVectorDigest({ scheme: WINTERNITZ, identity, nextKey }, nonce, [], [passthrough]);
-  expect(Buffer.from(digest).toString("hex")).toBe(
-    "75e9a8679ebde0309c3373ae60d8ec812e14a9c11faa65dfdf1550f92e01ba33"
+  const message = advanceMessage([{ scheme: WINTERNITZ, identity, nextKey, nonce }], [], [passthrough]);
+  expect(Buffer.from(message).toString("hex")).toBe(
+    "b7a9896530a7a7cb3e793db1465816fdeb559165f8de82dc8bedfd97ff498d12"
   );
 
   // The Verify names the message and carries the next key and the

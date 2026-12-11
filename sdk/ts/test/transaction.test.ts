@@ -13,7 +13,6 @@ import {
   SECP256K1,
   VectorError,
   advanceMessage,
-  advanceVectorDigest,
   createV1Transaction,
   createAdvanceInstructions,
   createPassthroughInstruction,
@@ -21,11 +20,10 @@ import {
   ed25519Identity,
   findVectorPda,
   secp256k1CompressedPubkey,
-  signDigestSecp256k1,
+  signMessageSecp256k1,
   signAdvanceInstructionsEd25519,
-  signedMessage,
+  signed,
   signedNonce,
-  signerDigest,
   verifyAdvanceTransaction,
   type NonceAccountState,
   type VectorState,
@@ -53,10 +51,10 @@ const nonceAccounts: NonceAccountState[] = [
   { address: NONCE_ACCOUNT, nonce: NONCE_ACCOUNT_NONCE, vector: ED_VECTOR },
 ];
 
-/** What each scheme's key signs for a digest, as the program verifies it. */
+/** What each scheme's key signs for a message, as the program verifies it. */
 const signers = {
-  ed25519: (digest: Uint8Array) => ed25519.sign(signedMessage(digest), ED_KEY),
-  secp256k1: (digest: Uint8Array) => signDigestSecp256k1(SECP_KEY, digest),
+  ed25519: (message: Uint8Array) => ed25519.sign(signed(message), ED_KEY),
+  secp256k1: (message: Uint8Array) => signMessageSecp256k1(SECP_KEY, message),
 };
 
 /** A passthrough acting as both vectors, then a withdraw each. */
@@ -81,35 +79,29 @@ function post() {
  * the nonce account's if it lists one.
  */
 function twoSigners(options: { nonceAccount?: PublicKey; validUntil?: bigint; edNonce?: Uint8Array } = {}) {
-  const listed: AdvanceSigner[] = [
-    {
-      scheme: ED25519,
-      identity: ED_IDENTITY,
-      nonceAccount: options.nonceAccount,
-    },
-    { scheme: SECP256K1, identity: SECP_IDENTITY },
+  const edNonce =
+    options.edNonce ?? (options.nonceAccount ? signedNonce(NONCE_ACCOUNT_NONCE, ED_NONCE) : ED_NONCE);
+  const listed = [
+    { scheme: ED25519, identity: ED_IDENTITY, nonceAccount: options.nonceAccount, nonce: edNonce },
+    { scheme: SECP256K1, identity: SECP_IDENTITY, nonce: SECP_NONCE },
   ];
   const instructions = post();
   const message = advanceMessage(listed, [], instructions, undefined, options.validUntil);
-  const edNonce =
-    options.edNonce ?? (options.nonceAccount ? signedNonce(NONCE_ACCOUNT_NONCE, ED_NONCE) : ED_NONCE);
-  const edDigest = signerDigest(message, edNonce, ED_VECTOR);
-  const secpDigest = signerDigest(message, SECP_NONCE, SECP_VECTOR);
   const transaction = [
     ...createAdvanceInstructions(message, [
-        { ...listed[0], signature: signers.ed25519(edDigest) },
-        { ...listed[1], signature: signers.secp256k1(secpDigest) },
+        { ...listed[0], signature: signers.ed25519(message) },
+        { ...listed[1], signature: signers.secp256k1(message) },
       ],
       options.validUntil
     ),
     ...instructions,
   ];
-  return { transaction, edDigest, secpDigest, instructions };
+  return { transaction, message, instructions };
 }
 
 describe("an advance of several signers", () => {
-  test("every signature verifies, and each result is its signer's digest", () => {
-    const { transaction, edDigest, secpDigest } = twoSigners();
+  test("every signature verifies over the one message, every signer's next nonce", () => {
+    const { transaction, message } = twoSigners();
     const result = verifyAdvanceTransaction({ transaction, vectors });
     expect(result.ok).toBe(true);
     expect(result.advanceIndex).toBe(2);
@@ -117,8 +109,8 @@ describe("an advance of several signers", () => {
       ED_VECTOR.toBase58(),
       SECP_VECTOR.toBase58(),
     ]);
-    expect(result.signers[0].digest).toEqual(edDigest);
-    expect(result.signers[1].digest).toEqual(secpDigest);
+    expect(result.message).toEqual(message);
+    expect(transaction.slice(0, 2).map((verify) => verify.keys[1].pubkey.toBytes())).toEqual([message, message]);
     expect(result.signers[0].moves.equals(ED_VECTOR)).toBe(true);
     expect(result.signers.every((s) => s.validUntil === undefined)).toBe(true);
   });
@@ -136,20 +128,38 @@ describe("an advance of several signers", () => {
 
   test("one wrong signature is that signer's alone", () => {
     const { transaction } = twoSigners();
-    const nonces = vectors.map((v, i) => (i === 1 ? { ...v, nonce: new Uint8Array(32).fill(9) } : v));
-    const result = verifyAdvanceTransaction({ transaction, vectors: nonces });
+    const data = transaction[1].data.slice();
+    data[data.length - 1] ^= 1;
+    transaction[1].data = data;
+    const result = verifyAdvanceTransaction({ transaction, vectors });
     expect(result.signers.map((s) => s.ok)).toEqual([true, false]);
     expect(result.signers[1].error?.name).toBe("SignatureVerificationError");
     expect(result.ok).toBe(false);
   });
 
+  // The message takes in every signer's nonce.
+  test("one signer's nonce moving voids every signature", () => {
+    const { transaction } = twoSigners();
+    const moved = vectors.map((v, i) => (i === 1 ? { ...v, nonce: new Uint8Array(32).fill(9) } : v));
+    const result = verifyAdvanceTransaction({ transaction, vectors: moved });
+    expect(result.signers.map((s) => s.ok)).toEqual([false, false]);
+  });
+
+  // The message covers a Verify's next key: with one put in, the message is another.
+  test("a next key put in a Verify after signing voids every signature", () => {
+    const { transaction } = twoSigners();
+    transaction[0].data = Uint8Array.of(1, ...new Uint8Array(32).fill(7), ...transaction[0].data.subarray(1));
+    const result = verifyAdvanceTransaction({ transaction, vectors });
+    expect(result.signers.map((s) => s.ok)).toEqual([false, false]);
+  });
+
   test("an account listed twice is refused", () => {
-    const listed: AdvanceSigner[] = [
-      { scheme: ED25519, identity: ED_IDENTITY },
-      { scheme: ED25519, identity: ED_IDENTITY },
+    const listed = [
+      { scheme: ED25519, identity: ED_IDENTITY, nonce: ED_NONCE },
+      { scheme: ED25519, identity: ED_IDENTITY, nonce: ED_NONCE },
     ];
     const message = advanceMessage(listed, [], []);
-    const signature = signers.ed25519(signerDigest(message, ED_NONCE, ED_VECTOR));
+    const signature = signers.ed25519(message);
     const transaction = createAdvanceInstructions(message, [
       { ...listed[0], signature },
       { ...listed[1], signature },
@@ -179,37 +189,41 @@ describe("an advance of several signers", () => {
 
 describe("a signer over a nonce account", () => {
   test("signs over the nonce account's nonce and the vector's, and moves only the former", () => {
-    const { transaction, edDigest } = twoSigners({ nonceAccount: NONCE_ACCOUNT });
+    const { transaction, message } = twoSigners({ nonceAccount: NONCE_ACCOUNT });
     const result = verifyAdvanceTransaction({ transaction, vectors, nonceAccounts });
     expect(result.ok).toBe(true);
     expect(result.signers[0].nonceAccount?.equals(NONCE_ACCOUNT)).toBe(true);
     expect(result.signers[0].moves.equals(NONCE_ACCOUNT)).toBe(true);
-    expect(result.signers[0].digest).toEqual(edDigest);
+    expect(result.message).toEqual(message);
     expect(result.signers[1].moves.equals(SECP_VECTOR)).toBe(true);
   });
 
+  // The message takes in the nonce signed over, so it is another one.
   test("a signature over the vector's own nonce is not one over the nonce account's", () => {
     const { transaction } = twoSigners({ nonceAccount: NONCE_ACCOUNT, edNonce: ED_NONCE });
     const result = verifyAdvanceTransaction({ transaction, vectors, nonceAccounts });
-    expect(result.signers.map((s) => s.ok)).toEqual([false, true]);
+    expect(result.signers.map((s) => s.ok)).toEqual([false, false]);
   });
 
-  // Its verifier makes the digest from a Verify's accounts, which nobody
-  // signs: the advance takes it only on its own signer's.
-  test("a Verify on other accounts than its signer's is refused", () => {
-    const oks = (change: (keys: TransactionInstruction["keys"]) => void, nonceAccount?: PublicKey) => {
-      const { transaction } = twoSigners({ nonceAccount });
+  test("a signature over a nonce account is not one over the vector's own nonce", () => {
+    const { transaction } = twoSigners({ edNonce: signedNonce(NONCE_ACCOUNT_NONCE, ED_NONCE) });
+    const result = verifyAdvanceTransaction({ transaction, vectors, nonceAccounts });
+    expect(result.signers.map((s) => s.ok)).toEqual([false, false]);
+  });
+
+  // Nobody signs a Verify's accounts: the advance takes it only on its
+  // signer's account and this transaction's message. Any after those are
+  // its verifier's own.
+  test("a Verify naming another message is refused, and an account after it changes nothing", () => {
+    const oks = (change: (keys: TransactionInstruction["keys"]) => void) => {
+      const { transaction } = twoSigners({ nonceAccount: NONCE_ACCOUNT });
       change(transaction[0].keys);
       return verifyAdvanceTransaction({ transaction, vectors, nonceAccounts }).signers.map((s) => s.ok);
     };
     const meta = { pubkey: RECEIVER, isSigner: false, isWritable: false };
-    // Another message.
     expect(oks((keys) => (keys[1] = meta))).toEqual([false, true]);
-    // One account more.
-    expect(oks((keys) => keys.push(meta), NONCE_ACCOUNT)).toEqual([false, true]);
-    // A nonce account the advance does not list, and none where it lists one.
-    expect(oks((keys) => keys.push({ ...meta, pubkey: NONCE_ACCOUNT }))).toEqual([false, true]);
-    expect(oks((keys) => keys.pop(), NONCE_ACCOUNT)).toEqual([false, true]);
+    expect(oks((keys) => (keys[1] = { ...keys[1], isWritable: true }))).toEqual([false, true]);
+    expect(oks((keys) => keys.push(meta))).toEqual([true, true]);
   });
 
   test("moving the vector's own nonce voids it", () => {
@@ -232,11 +246,11 @@ describe("a signer over a nonce account", () => {
   test("verifyAdvanceSignature takes the pair of nonces for one signer", () => {
     const signer: AdvanceSigner = { scheme: ED25519, identity: ED_IDENTITY, nonceAccount: NONCE_ACCOUNT };
     const instructions = post().slice(0, 0);
-    const message = advanceMessage([signer], [], instructions);
-    const digest = signerDigest(message, signedNonce(NONCE_ACCOUNT_NONCE, ED_NONCE), ED_VECTOR);
-    const signature = signers.ed25519(digest);
+    const over = signedNonce(NONCE_ACCOUNT_NONCE, ED_NONCE);
+    const message = advanceMessage([{ ...signer, nonce: over }], [], instructions);
+    const signature = signers.ed25519(message);
     const nonce = { account: NONCE_ACCOUNT_NONCE, vector: ED_NONCE };
-    expect(verifyAdvanceSignature(signer, nonce, [], instructions, signature)).toEqual(digest);
+    expect(verifyAdvanceSignature(signer, nonce, [], instructions, signature)).toEqual(message);
     expect(() =>
       verifyAdvanceSignature(signer, ED_NONCE, [], instructions, signature)
     ).toThrow(/does not verify/);
@@ -244,10 +258,10 @@ describe("a signer over a nonce account", () => {
 });
 
 describe("validUntil", () => {
-  test("is in the digest and in the data", () => {
-    const base = advanceVectorDigest({ scheme: ED25519, identity: ED_IDENTITY }, ED_NONCE, [], []).digest;
-    const never = advanceVectorDigest({ scheme: ED25519, identity: ED_IDENTITY }, ED_NONCE, [], [], undefined, 0xffff_ffff_ffff_ffffn).digest;
-    const until = advanceVectorDigest({ scheme: ED25519, identity: ED_IDENTITY }, ED_NONCE, [], [], undefined, 1000).digest;
+  test("is in the message and in the data", () => {
+    const base = advanceMessage([{ scheme: ED25519, identity: ED_IDENTITY, nonce: ED_NONCE }], [], []);
+    const never = advanceMessage([{ scheme: ED25519, identity: ED_IDENTITY, nonce: ED_NONCE }], [], [], undefined, 0xffff_ffff_ffff_ffffn);
+    const until = advanceMessage([{ scheme: ED25519, identity: ED_IDENTITY, nonce: ED_NONCE }], [], [], undefined, 1000);
     expect(never).toEqual(base);
     expect(until).not.toEqual(base);
 
@@ -288,8 +302,8 @@ describe("an assembled Transaction", () => {
   test("verifies from its wire bytes, fee payer and all", async () => {
     // V1 by default: the same advance, any limits, as an object and as bytes.
     const feePayer = await Keypair.generate();
-    const listed: AdvanceSigner[] = [{ scheme: ED25519, identity: ED_IDENTITY }];
-    // The fee payer is also an account of an instruction: its flags are in the digest.
+    const listed = [{ scheme: ED25519, identity: ED_IDENTITY, nonce: ED_NONCE }];
+    // The fee payer is also an account of an instruction: its flags are in the message.
     const transfer = SystemProgram.transfer({
       fromPubkey: feePayer.publicKey,
       toPubkey: RECEIVER,
@@ -297,9 +311,8 @@ describe("an assembled Transaction", () => {
     });
     const instructions = [...post().slice(0, 0), transfer];
     const message = advanceMessage(listed, [], instructions, feePayer.publicKey);
-    const digest = signerDigest(message, ED_NONCE, ED_VECTOR);
     const advance = createAdvanceInstructions(message, [
-      { ...listed[0], signature: signers.ed25519(digest) },
+      { ...listed[0], signature: signers.ed25519(message) },
     ]);
 
     const blockhash = new PublicKey(new Uint8Array(32).fill(5)).toBase58();

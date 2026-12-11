@@ -3,8 +3,8 @@ Vector is a Solana primitive for offchain transaction signing: it lets an accoun
 
 It guarantees one thing: an account acts only if its key approved this exact transaction, once. That is two questions, and two programs answer them:
 
-1. **Did this key sign this message, at the account's nonce?** The account's *verifier program* answers. It knows one signing scheme, and takes the message as 32 bytes: it knows nothing about transactions.
-2. **Is that message this transaction?** Vector answers. It knows transactions, moves the nonce, and holds no cryptography.
+1. **Did this key sign this message?** The account's *verifier program* answers. It knows one signing scheme, and takes the message as 32 bytes: it knows nothing about transactions or nonces.
+2. **Is that message this transaction, at the accounts' nonces?** Vector answers. It knows transactions, moves the nonces, and holds no cryptography.
 
 Both run as top-level instructions of one transaction, and neither calls the other. The verifier's `Verify` goes right before Vector's `Advance`. A transaction lands whole or not at all, so if `Advance` succeeded, the `Verify` before it did too.
 
@@ -15,15 +15,14 @@ sequenceDiagram
     participant V as Verifier program
     participant P as Vector program
     S->>S: message = SHA256(the transaction without the Verifys)
-    S->>S: digest = SHA256(message, nonce, address, next key)
-    S->>R: signature over vector: digest
+    S->>S: message = SHA256(message, nonce, next key), for each signer
+    S->>R: signature over vector: message
     R->>V: Verify (vector account, message, next key, signature)
-    V->>V: digest = SHA256(message, the account's nonce, its address, next key)
-    V->>V: the signature is the stored key's over the digest
+    V->>V: the signature is the stored key's over the message
     R->>P: Advance (vector account, valid_until)
     P->>P: the instruction before is this account's verifier, on this account
-    P->>P: and on the message this transaction makes
-    P->>P: nonce = digest, key = next key
+    P->>P: and on the message this transaction and the nonces make
+    P->>P: nonce = message, key = next key
 ```
 
 A scheme is a verifier program: Ed25519, plain secp256k1 ECDSA, Ethereum (EIP-191), and the post-quantum ML-DSA-44, Falcon-512, Winternitz and XMSS each have one (see [Verifiers](#verifiers)). One Vector program holds every account, and all of them share the account header and authorization flow. Winternitz and XMSS additionally rotate their key and require persistent signing state.
@@ -32,13 +31,13 @@ A scheme is a verifier program: Ed25519, plain secp256k1 ECDSA, Ethereum (EIP-19
 A Vector authorization flow proceeds as follows:
 
 1. A transaction is constructed offchain.
-2. Every instruction in it except the signers' `Verify`s is SHA-256 hashed into a message, as the instructions sysvar will hold them. The message covers the `Advance`, and so its expiry slot.
-3. Each signer hashes the message with its account's current nonce, address and next key into a digest, and signs `"vector:" || digest` offchain.
+2. Every instruction in it except the signers' `Verify`s is SHA-256 hashed, as the instructions sysvar will hold them, and then each signer's current nonce and next key are hashed in, in order. The result is the message. It covers the `Advance`, and so its expiry slot.
+3. Each signer signs `"vector:" || message` offchain: the same 32 bytes for every signer.
 4. The transaction is submitted onchain, with one `Verify` per signer right before the `Advance`. Each names the message as an account: an address, with no account there.
-5. Each `Verify` makes its signer's digest from that message and the account's nonce and address, and fails unless its signature is the account's key's over `"vector:" || digest`.
-6. `Advance` checks the transaction has not expired, recomputes the message from the instructions sysvar, and fails unless each signer's `Verify` is on that message and on the signer's account.
+5. Each `Verify` fails unless its signature is the account's key's over `"vector:" || message`.
+6. `Advance` checks the transaction has not expired, recomputes the message from the instructions sysvar and the nonces the accounts hold, and fails unless each signer's `Verify` is on that message and on the signer's account.
 
-If both succeed, Vector installs that same digest as its next nonce, creating a history-based hashchain. Any CPIs the signer authorized run in a sibling top-level `Passthrough` instruction in the same transaction (see [Passthrough CPI](#passthrough-cpi)); the digest commits to its exact bytes.
+If both succeed, Vector installs that same message as the next nonce of every signer, creating a history-based hashchain. Any CPIs the signers authorized run in a sibling top-level `Passthrough` instruction in the same transaction (see [Passthrough CPI](#passthrough-cpi)); the message commits to its exact bytes.
 
 Pre-hashing with SHA-256 keeps the input handed to the verifier constant-sized regardless of how large the hosting transaction is, which dramatically reduces the work performed inside signature verification.
 
@@ -48,38 +47,35 @@ The fee payer or relayer is therefore not entrusted with authority over transact
 One signer's part of an advance:
 
 ```
-accounts: [vector, message, nonce_account?]    // read-only
+accounts: [vector, message, ...]               // read-only
 data:     0 || signature
           1 || next_key || signature           // next_key is as long as the stored key
 ```
 
-The message is the hash of the transaction, as the address of an account: no account is there. Every signer's `Verify` names the same address, so a transaction holds those 32 bytes once, however many sign. The nonce account is there when the signature is over one (see [Nonce accounts](#nonce-accounts)).
+The message is what the key signed, as the address of an account: no account is there. Every signer's `Verify` names the same address, so a transaction holds those 32 bytes once, however many sign. Vector looks at those two accounts only; any after them are the verifier's own.
 
-The verifier makes the digest, `SHA256(message || nonce || address || next_key)`, from the message, the nonce the vector account holds (with a nonce account, `SHA256(its nonce || the vector's)`) and the vector's address. It reads the key from the account and fails unless the signature is that key's over `"vector:" || digest` (and, for a key that rotates, unless the next key is allowed). It writes nothing and needs no signer.
+The verifier reads the key from the vector account and fails unless the signature is that key's over `"vector:" || message` (and, for a key that rotates, unless the next key is allowed). It reads no nonce and hashes no transaction: the message is given. It writes nothing and needs no signer.
 
 ### What `Advance` checks
-A `Verify` alone proves nothing: it says a key signed for some 32 bytes. `Advance` gives it meaning. It hashes the transaction into the message once, and for each account it lists, it checks that:
+A `Verify` alone proves nothing: it says a key signed some 32 bytes. `Advance` gives it meaning. It hashes the transaction once, then hashes in, for each account it lists, the nonce that account signs over (its own, or with a [nonce account](#nonce-accounts) listed after it, `SHA256(that account's nonce || its own)`) and what its `Verify` holds before the signature. The result is the message. It checks that:
 
 - the transaction has not expired (`valid_until`);
 - the instructions right before it are its signers' `Verify`s, one each, in order;
 - each is an instruction of the verifier program the account names;
-- each is on the account, on the message this transaction makes, on the nonce account listed with the account if there is one, and on no other account.
+- each has the account as its first account and the message as its second, read-only.
 
-Then it makes the digest that `Verify` checked, stores it as the account's nonce, and stores the next key, which it reads from the `Verify`'s data, as its key.
+Then it stores the message as every signer's nonce (the nonce account's, for a signer over one), and stores each next key, which it reads from the `Verify`'s data, as that account's key.
 
 ### What is signed, and what is not
-The message is every instruction of the transaction except those `Verify`s, exactly as the instructions sysvar holds them, and then the index of the `Advance`. See [Digest Construction](#digest-construction).
+The message covers every instruction of the transaction except those `Verify`s, exactly as the instructions sysvar holds them, the index of the `Advance`, every signer's nonce, and every signer's next key. See [Message Construction](#message-construction).
 
-The contents of the `Verify`s are deliberately unsigned: a signature cannot cover itself. That is safe because nothing in a `Verify` can change without one of the two programs refusing:
+Of a `Verify`, the message covers the data before the signature: whether there is a next key, and that key. The rest is not signed, and cannot be: a signature does not cover itself, and the message cannot cover an instruction that names it. That is safe because of what the two programs check:
 
-- **The message.** `Advance` computes it from the transaction, and refuses a `Verify` on another address, or one that marks it writable: no other instruction names it, so no signature covers its flags.
-- **The vector account and the nonce account.** The verifier makes the digest from them, and `Advance` refuses a `Verify` on any but the ones it advances.
+- **The message.** `Advance` computes it, and refuses a `Verify` on another address, or one that marks it writable: no other instruction names it, so no signature covers its flags.
+- **The vector account.** `Advance` refuses a `Verify` whose first account is not the one it advances.
 - **The program.** `Advance` checks it against the verifier the account names.
-- **The next key.** The digest takes it in, so the verifier refuses the signature with another.
-- **The signature.** The verifier checks it. Another valid signature over the same digest is the same approval.
-- **Any further account.** `Advance` refuses a `Verify` with one.
-
-A verifier validates everything it reads, because no signature vouches for it.
+- **The signature.** The verifier checks it. Another valid signature over the same message is the same approval.
+- **Any further account.** Vector ignores it, and nobody signed it: anyone can add, remove or change one. A verifier that reads one validates it itself. None of the seven here does, so one added to their `Verify` changes nothing.
 
 ### Trust
 An account trusts its verifier program, and whoever can upgrade it: a verifier that accepts a bad signature gives the account away, and Vector cannot tell. The verifier is part of the account's address, so it never changes. Vector keeps no list of verifiers and trusts none: a bad verifier harms only the accounts that name it.
@@ -94,46 +90,47 @@ A V1 transaction carries its limits in the message: compute units, loaded accoun
 
 Vector is one program, `vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV`, for every signing scheme. It checks no signature. It lives in [`programs/vector`](programs/vector/), with one file per instruction in [`src/instructions`](programs/vector/src/instructions/). A scheme is a verifier program in [`programs`](programs/), and an account names its verifier in its header and in its address. Adding a scheme is deploying a verifier: the Vector program does not change, and `Initialize` takes any verifier address but zero.
 
-A verifier's instruction is `Verify`, with no discriminator (see [What a `Verify` carries](#what-a-verify-carries)). It reads the nonce at the start of its first account and the key at offset 112, after the header. Only [ML-DSA-44](#ml-dsa-44) has two more, to prepare its key.
+A verifier's instruction is `Verify`, with no discriminator (see [What a `Verify` carries](#what-a-verify-carries)). It reads the key at offset 112 of its first account, after the header. Only [ML-DSA-44](#ml-dsa-44) has two more, to prepare its key.
 
-[`crates/verifier`](crates/verifier/) is the contract the two programs share (those offsets, the `Verify`'s accounts and data, the digest, the `vector:` prefix) and the `Verify` handler every verifier runs: a new verifier program is its ID and one `verify(identity, entry)` function. [`crates/core`](crates/core/) (`vector-core`) is the client side: the builders, the digest and the offline check, and one module per verifier with its `Scheme`, its identity and its `initialize` builder.
+[`crates/verifier`](crates/verifier/) is the contract the two programs share (that offset, the `Verify`'s accounts and data, the `vector:` prefix) and the `Verify` handler every verifier runs: a new verifier program is its ID and one `verify(identity, entry)` function. [`crates/core`](crates/core/) (`vector-core`) is the client side: the builders, the message and the offline check, and one module per verifier with its `Scheme`, its identity and its `initialize` builder.
 
 | Verifier | Identity (the stored key) | Signature | Next key | What the key signs |
 |----------|---------------------------|-----------|----------|--------------------|
-| [Ed25519](programs/ed25519/) | 32-byte public key | 64 bytes `(R, s)` | none | `"vector:" \|\| digest` |
+| [Ed25519](programs/ed25519/) | 32-byte public key | 64 bytes `(R, s)` | none | `"vector:" \|\| message` |
 | [Secp256k1](programs/secp256k1/) | 33-byte compressed pubkey | 64 bytes `(r, s)` | none | its SHA-256 |
 | [EIP-191](programs/eip191/) | 20-byte ETH address | 65 bytes `(r, s, v)` | none | its EIP-191 envelope |
-| [Falcon-512](programs/falcon512/) | 1,024-byte prepared pubkey | 666 bytes, zero-padded compressed | none | `"vector:" \|\| digest` |
-| [ML-DSA-44](programs/mldsa44/) | 20,544-byte prepared public key | 2,420 bytes | none | `"vector:" \|\| digest` |
+| [Falcon-512](programs/falcon512/) | 1,024-byte prepared pubkey | 666 bytes, zero-padded compressed | none | `"vector:" \|\| message` |
+| [ML-DSA-44](programs/mldsa44/) | 20,544-byte prepared public key | 2,420 bytes | none | `"vector:" \|\| message` |
 | [Winternitz](programs/winternitz/) | 41-byte current key | 849 bytes | the next 41-byte key | its SHA-256 |
 | [XMSS](programs/xmss/) | 41-byte current key + 4 B next leaf | 1,037 bytes | the next key and leaf, 45 bytes | its SHA-256 |
 
-The verifiers' program IDs in this repository are placeholders until they are deployed. The compute units are those of one signer's `Verify` and `Advance`, measured with Mollusk on local SBPF. They are approximate: the message hash grows with the transaction.
+The verifiers' program IDs in this repository are placeholders until they are deployed. The compute units are those of one signer's `Verify` and `Advance`, measured with Mollusk on local SBPF. They are approximate: the hashing grows with the transaction.
 
 | Verifier | Program ID (placeholder) | `Verify` + `Advance` |
 |----------|--------------------------|----------------------|
-| Ed25519 | `7x4nUXXKCHCfg6zCM2eHXcBYFVs7kJWkWqVX5EAR3sNf` | 13.7K CU |
-| Secp256k1 | `7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV` | 72.9K CU |
-| EIP-191 | `2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3` | 26.7K CU |
+| Ed25519 | `7x4nUXXKCHCfg6zCM2eHXcBYFVs7kJWkWqVX5EAR3sNf` | 13.6K CU |
+| Secp256k1 | `7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV` | 72.5K CU |
+| EIP-191 | `2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3` | 26.6K CU |
 | Falcon-512 | `EziKVYLrMyDsHi8TLtKD6LQEkwAEa8eyCrywGJAL2CfJ` | 180K CU |
 | ML-DSA-44 | `8pDjwAqThtE93dqcF4oa9ijsnQyiZV7qBcTuqJ6Hh59x` | 262K CU |
-| Winternitz | `9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv` | 38.9K CU, with a `Withdraw` |
-| XMSS | `DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P` | 38.2K CU |
+| Winternitz | `9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv` | 38.7K CU, with a `Withdraw` |
+| XMSS | `DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P` | 38.0K CU |
 
 ### Writing a verifier
-A verifier is any program. Vector keeps no list of them: `Initialize` takes any verifier address but zero, and the seven here get no special treatment. A new one is a program ID and one function, `verify(identity, entry)`, on the [`vector-verifier`](crates/verifier/) crate, which reads the accounts, makes the digest and hands over the key, the next key and the signature. [`programs/winternitz`](programs/winternitz/) is the smallest example.
+A verifier is any program. Vector keeps no list of them: `Initialize` takes any verifier address but zero, and the seven here get no special treatment. A new one is a program ID and one function, `verify(identity, entry)`, on the [`vector-verifier`](crates/verifier/) crate, which reads the accounts and hands over the key, the message, the next key and the signature. [`programs/winternitz`](programs/winternitz/) is the smallest example.
 
 An account trusts its verifier, and whoever can upgrade it: a verifier that accepts a bad signature gives its accounts away. It cannot touch any other account. `Advance` takes a `Verify` only from the verifier the account names, and a verifier writes to no vector account.
 
 What a verifier can do is bounded:
 
-- **Three accounts.** A `Verify` is on the vector account, the message and a nonce account, and `Advance` refuses one with any other. A verifier reads no table or buffer of its own.
+- **One question.** A verifier says whether the key in its first account signed `"vector:" ||` the address of its second. Nonces, expiry and the transaction are Vector's.
+- **Its own accounts.** A `Verify` may take accounts after those two, such as a table the verifier reads. Vector ignores them and no signature covers them, so the verifier must validate each itself (its owner, its address, its contents) as it would any input from a stranger.
 - **One instruction.** The next key and the signature travel in one instruction of one transaction, about 4 KB with everything else in it, and the check runs there, within the transaction's 1,400,000 compute units.
 - **No state but the key.** A verifier writes nothing. The identity is all an account keeps for it, and only a next key of the same length replaces it.
 - **A long identity** comes from a source account that the verifier fills, as ML-DSA-44's does (see [Initialization](#initialization)).
 
 ### Ed25519
-A verifier program, [`programs/ed25519`](programs/ed25519/). The key is the signer's 32-byte Ed25519 public key, stored as given. The 64-byte `(R, s)` signature is verified directly over the 39 bytes `"vector:" || digest`, with [`brine-ed25519`](https://github.com/zfedoran/brine-ed25519) and its `fast-sha512` feature. A key that is not a point of large order in its one canonical encoding never verifies: `brine-ed25519` refuses the eight points of small order, and the runtime refuses what does not decompress.
+A verifier program, [`programs/ed25519`](programs/ed25519/). The key is the signer's 32-byte Ed25519 public key, stored as given. The 64-byte `(R, s)` signature is verified directly over the 39 bytes `"vector:" || message`, with [`brine-ed25519`](https://github.com/zfedoran/brine-ed25519) and its `fast-sha512` feature. A key that is not a point of large order in its one canonical encoding never verifies: `brine-ed25519` refuses the eight points of small order, and the runtime refuses what does not decompress.
 
 ### Secp256k1 (plain ECDSA)
 A standard secp256k1 ECDSA signer with sec1-compressed public keys. A verifier program, [`programs/secp256k1`](programs/secp256k1/). The key is the 33-byte compressed pubkey (`0x02`/`0x03` prefix + 32-byte x-coordinate). Signatures are 64 bytes `(r, s)` with no recovery byte; verification runs standard ECDSA via the [`solana-secp256k1-ecdsa`](https://crates.io/crates/solana-secp256k1-ecdsa) crate. `Initialize` stores the key as given; one that is not a compressed point of the curve never verifies.
@@ -145,10 +142,10 @@ A verifier program, [`programs/eip191`](programs/eip191/). The key is the signer
 
 Signatures are 65 bytes: `r(32) || s(32) || v(1)`, where `v` is the ECDSA recovery ID, 0 to 3, or 27 more as wallets return it (27 or 28 in practice). Carrying `v` allows on-chain verification with a single `sol_secp256k1_recover` call.
 
-Before signing and recovery, the 39 bytes `"vector:" || digest` are wrapped in an EIP-191 personal-sign envelope:
+Before signing and recovery, the 39 bytes `"vector:" || message` are wrapped in an EIP-191 personal-sign envelope:
 
 ```
-signed_hash = keccak256("\x19Ethereum Signed Message:\n39" || "vector:" || digest)
+signed_hash = keccak256("\x19Ethereum Signed Message:\n39" || "vector:" || message)
 ```
 
 This means any standard Ethereum wallet that supports `personal_sign` can produce valid Vector signatures. On-chain, the verifier applies the same EIP-191 wrapping before calling `secp256k1_recover`, then derives the Ethereum address via `keccak256(recovered_pubkey)[12..32]` and compares it against the stored address.
@@ -195,11 +192,11 @@ What the account stores after its header changes with every advance: a Winternit
 
 The address does not change: `seed = sha256(verifier || first identity)` is in the header and in the address. So the key can change without moving the account or its assets and authorities. This separation also appears in [Winterwallet's account layout](https://github.com/blueshift-gg/winterwallet/blob/672fc6789b1532ee680f24842d235e0be8737b61/program/src/state.rs).
 
-Both SDKs expose `WINTERNITZ` / `XMSS` and initialization helpers. A Winternitz account's identity is its first public key, and an XMSS account's is `xmss_identity` / `xmssIdentity` of its first public key (that key at leaf 0): keep using it for every instruction and digest after rotation. Signing belongs to a persistent signer that records each leaf as used before it signs, such as the `SigningKey` of `@blueshift-gg/solana-winternitz/signer` or `@blueshift-gg/solana-xmss/signer` (Bun). The TypeScript SDK takes one: `signAdvanceInstructionsWinternitz(signer, identity, nonce, nextKey, pre, post, feePayer?)` and `signAdvanceInstructionsXmss(...)`, or `signDigestWinternitz` / `signDigestXmss` for an advance with several signers. Sync an XMSS signer with the account's counter first (`signer.requireNextLeafAtLeast(nextLeaf)`). An XMSS advance that keeps its key names the leaf after the one that signs it: `xmss_next_key(key, signer.next_leaf() + 1)` / `xmssNextKey`.
+Both SDKs expose `WINTERNITZ` / `XMSS` and initialization helpers. A Winternitz account's identity is its first public key, and an XMSS account's is `xmss_identity` / `xmssIdentity` of its first public key (that key at leaf 0): keep using it for every instruction and message after rotation. Signing belongs to a persistent signer that records each leaf as used before it signs, such as the `SigningKey` of `@blueshift-gg/solana-winternitz/signer` or `@blueshift-gg/solana-xmss/signer` (Bun). The TypeScript SDK takes one: `signAdvanceInstructionsWinternitz(signer, identity, nonce, nextKey, pre, post, feePayer?)` and `signAdvanceInstructionsXmss(...)`, or `signMessageWinternitz` / `signMessageXmss` for an advance with several signers. Sync an XMSS signer with the account's counter first (`signer.requireNextLeafAtLeast(nextLeaf)`). An XMSS advance that keeps its key names the leaf after the one that signs it: `xmss_next_key(key, signer.next_leaf() + 1)` / `xmssNextKey`.
 
 ### Key rotation
 
-A `Verify` for a Winternitz or XMSS account carries what the account holds next, and the digest covers it: the next Winternitz key, or the XMSS key and the lowest leaf that may sign next. Generate and persist a fresh signer, then authorize its public key with the current signer:
+A `Verify` for a Winternitz or XMSS account carries what the account holds next, and the message covers it: the next Winternitz key, or the XMSS key and the lowest leaf that may sign next. Generate and persist a fresh signer, then authorize its public key with the current signer:
 
 ```text
 Verify(next_public_key, current-key signature)   // on the vector account and the message
@@ -207,7 +204,7 @@ Advance
 Passthrough([...actions])   // optional
 ```
 
-`create_advance_instructions` / `createAdvanceInstructions` builds the first two for a signer with a `next_key` / `nextKey`, and `advance_vector_digest` / `advanceVectorDigest` its digest. `Advance` stores the next key in place of the current one; the address, seed and bump remain fixed. Rotation stays within the account's verifier.
+`create_advance_instructions` / `createAdvanceInstructions` builds the first two for a signer with a `next_key` / `nextKey`, and `advance_message` / `advanceMessage` its message. `Advance` stores the next key in place of the current one; the address, seed and bump remain fixed. Rotation stays within the account's verifier.
 
 The verifier makes a signature that lands use its key up:
 
@@ -217,31 +214,32 @@ The verifier makes a signature that lands use its key up:
 
 What the program cannot see is signing off chain. Never sign different authorizations with the same Winternitz key or XMSS leaf: once one of them lands the key or leaf is dead, but until then two signatures are public. The program does not check that a replacement key is fresh, so callers still manage key freshness and persistent signing state. Failed salt sampling and abandoned authorizations consume signing attempts too.
 
-**A broadcast signature burns its key or leaf.** A signature is public the moment it leaves the signer, whether or not it lands. If the transaction then fails, expires (`valid_until`), or is dropped, the account still holds the same key, and signing a *different* digest with that Winternitz key or XMSS leaf hands an attacker two signatures under one leaf. With this scheme's target-sum encoding that makes a forgery feasible by grinding salts: for two random signatures under one leaf, a forgery takes about 2^45 Keccak-256 hashes (2^35 to 2^57 depending on the pair), within reach of a GPU farm, and each further signature makes it cheaper. So:
+**A broadcast signature burns its key or leaf.** A signature is public the moment it leaves the signer, whether or not it lands. If the transaction then fails, expires (`valid_until`), or is dropped, the account still holds the same key, and signing a *different* message with that Winternitz key or XMSS leaf hands an attacker two signatures under one leaf. With this scheme's target-sum encoding that makes a forgery feasible by grinding salts: for two random signatures under one leaf, a forgery takes about 2^45 Keccak-256 hashes (2^35 to 2^57 depending on the pair), within reach of a GPU farm, and each further signature makes it cheaper. So:
 
 - After a signature is released, only rebroadcast those exact bytes. Never re-sign the same key or leaf for a changed or refreshed transaction.
 - Persist the next key (Winternitz) or leaf counter (XMSS) *before* releasing a signature, not after it lands.
 - Prefer no expiry (or a generous `valid_until`) for these two schemes: an expiry that lapses before the signature lands strands the account, because the only fix is to re-sign. This is the opposite of the advice for Ed25519 and the others, and it has a cost: a transaction nobody lands can be held and submitted later, so use the longest window you can accept and revoke (move the nonce) if you give up on it.
-- Neither program checks that `next_key` is fresh or, for Winternitz, well formed. Rotating back to an earlier key (A→B→A) is accepted, and for XMSS it reopens every leaf that key already used; a malformed `next_key` locks the account. Only the signer can choose `next_key`, because the digest covers it, but the signer's software must never reuse a retired key.
+- Neither program checks that `next_key` is fresh or, for Winternitz, well formed. Rotating back to an earlier key (A→B→A) is accepted, and for XMSS it reopens every leaf that key already used; a malformed `next_key` locks the account. Only the signer can choose `next_key`, because the message covers it, but the signer's software must never reuse a retired key.
 - XMSS leaf 255 can only be used as a rotation, never to keep the key.
 - **Closing gives up the address.** `Close` and a `Withdraw` of every lamport work as for any account. The address comes from the first key, and anyone can create the account again: it then starts over at that key (and, for XMSS, at leaf 0) with a fresh nonce, so no advance signed before verifies. A Winternitz first key has already signed once, so the recreated account can never safely sign again. An XMSS key can keep signing from the leaves its signer has not used. Only a signer that kept its record of used keys and leaves may sign for a recreated account: signing from a lost or restored record would reuse a key or leaf.
 
 Rotation and actions are atomic. If any instruction fails, the nonce and key changes roll back. Retain the signed authorization and rebroadcast it unchanged when the cause is resolved. A permanently failing action cannot be repaired by changing the transaction and reusing a Winternitz key; this integration has no separate recovery authorization. The Vector nonce prevents replay of successful transactions, but cannot prevent off-chain leaf reuse.
 
-## Digest Construction
-Every signer of an `Advance` approves the same message: every instruction of the transaction except the signers' `Verify`s, as the instructions sysvar holds them (each one's accounts with their signer and writable flags, its program and its data), and then the index of the `Advance`, which ends the sysvar. The `Advance`'s data is its discriminator and its one `valid_until` (a u64 LE slot, `u64::MAX` for none), so every signature covers the same expiry. Each signer's digest then adds its own nonce, address and next key:
+## Message Construction
+Every signer of an `Advance` signs the same message. It starts as the hash of every instruction of the transaction except the signers' `Verify`s, as the instructions sysvar holds them (each one's accounts with their signer and writable flags, its program and its data), and of the index of the `Advance`, which ends the sysvar. The `Advance`'s data is its discriminator and its one `valid_until` (a u64 LE slot, `u64::MAX` for none), so every signature covers the same expiry. Then each signer is hashed in, in order: the nonce it signs over, and what its `Verify` holds before the signature.
 
 ```
 message = SHA256(sysvar[start(0)..start(first Verify)] || sysvar[start(Advance)..])
-digest  = SHA256(message || nonce || vector_address || next_key)
-signed  = "vector:" || digest
+message = SHA256(message || nonce_i || 0)                 // for each signer i, in order
+          SHA256(message || nonce_i || 1 || next_key_i)   // with a next key
+signed  = "vector:" || message
 ```
 
-`start(i)` is where instruction `i` starts in the sysvar. The sysvar's own header (the number of instructions and where each starts) is not hashed. The index fixes where the `Advance` sits, and `Advance` takes the instructions right before it as its `Verify`s, so the message fixes everything in the transaction but what those `Verify`s hold (see [What is signed, and what is not](#what-is-signed-and-what-is-not)).
+`start(i)` is where instruction `i` starts in the sysvar. The sysvar's own header (the number of instructions and where each starts) is not hashed. `nonce_i` is the nonce the signer's account holds, or over a [nonce account](#nonce-accounts) `SHA256(that account's nonce || the vector's own)`. The index fixes where the `Advance` sits, and `Advance` takes the instructions right before it as its `Verify`s, so the message fixes everything in the transaction but the signatures and any further account of a `Verify` (see [What is signed, and what is not](#what-is-signed-and-what-is-not)).
 
-Each signer signs its own `signed`: the shared message, then its account's current nonce, address and next key (empty for a key that never changes), behind the prefix `vector:`.
+Every signer signs the one `signed`: 39 bytes, the message behind the prefix `vector:`. `advance_message` / `advanceMessage` computes it.
 
-**Why the prefix.** A key never signs a bare 32-byte hash. Without the prefix, anything that gets a wallet to sign 32 bytes (a login challenge, a hex nonce, another protocol's hash) would be a valid authorization over a digest the attacker chose, and a hardware wallet's "sign message" would show opaque hex. With it, a signature made for another purpose is not an `Advance` authorization, and a wallet shows `vector:` first. Ed25519 signs the 39 bytes directly; plain secp256k1 signs their SHA-256; EIP-191 is `personal_sign` of the 39 bytes; ML-DSA-44 and Falcon-512 sign the 39 bytes as their message; Winternitz and XMSS, which sign a fixed 32 bytes, sign their SHA-256.
+**Why the prefix.** A key never signs a bare 32-byte hash. Without the prefix, anything that gets a wallet to sign 32 bytes (a login challenge, a hex nonce, another protocol's hash) would be a valid authorization over a message the attacker chose, and a hardware wallet's "sign message" would show opaque hex. With it, a signature made for another purpose is not an `Advance` authorization, and a wallet shows `vector:` first. Ed25519 signs the 39 bytes directly; plain secp256k1 signs their SHA-256; EIP-191 is `personal_sign` of the 39 bytes; ML-DSA-44 and Falcon-512 sign the 39 bytes as their message; Winternitz and XMSS, which sign a fixed 32 bytes, sign their SHA-256.
 
 **Expiry.** One `valid_until` is the `Advance`'s data, for every signer. `Advance` fails with `Expired` once the slot is past it. The message covers it, so every signature does: a relayer cannot extend it, and no signer can extend it for the others by signing again alone. Changing it needs every signer to sign again. A signed transaction that fails on chain does not move the nonce (the whole transaction rolls back), so without an expiry its signed bytes stay a valid authorization: whoever sees them can submit them again later, with their own fee payer. Set `valid_until` on anything signed in advance (Winternitz and XMSS are the exception: see [Key rotation](#key-rotation)), and move the nonce (see [Unilateral revocation](#unilateral-revocation)) to cancel one that has none.
 
@@ -249,32 +247,34 @@ Each signer signs its own `signed`: the shared message, then its account's curre
 One `Advance` takes any number of signers, of any verifiers, with their `Verify`s right before it in the same order:
 
 ```
-Verify_i  accounts: [vector_i, message]          // the same message in each
+Verify_i  accounts: [vector_i, message]          // the same message in each, signed by each key
 Advance   accounts: [vector_1, ..., vector_n, instructions_sysvar]
           data:     [0, valid_until (u64 LE)]
 ```
 
-Any vector may be followed by one of its [nonce accounts](#nonce-accounts), which its `Verify` then names too; its signature is then over `SHA256(that account's nonce || the vector's nonce)`, and only the nonce account moves.
+Any vector may be followed by one of its [nonce accounts](#nonce-accounts); the message then takes in `SHA256(that account's nonce || the vector's nonce)` for it, and only the nonce account moves.
+
+The message takes in every signer's nonce, so to sign, each signer needs the current nonce of every other. If any one of them moves before the transaction lands, the message is another and every signature is void: everyone signs again. All the signers' nonces move to the same value, the message.
 
 A next key is present only for an account whose key rotates (Winternitz, XMSS).
 
-`Advance` counts its signers (every account that is not a nonce account), takes that many instructions before it as their `Verify`s, checks each against its account, and advances each nonce. An account is listed once (`ListedTwice` otherwise): its one signature is over the whole transaction. Because each digest is over the whole transaction, every signer approves everything in it, including what the other accounts do. A `Passthrough` is authorised when an earlier `Advance` lists its account; listing an account is only possible with its signature. The `Passthrough` looks for the transaction's first `Advance` before it, wherever a wallet put it. Only one `Advance` can land in a transaction: each one's message covers the other's `Verify`s, which name the other's message, so neither can be computed first.
+`Advance` counts its signers (every account that is not a nonce account), takes that many instructions before it as their `Verify`s, checks each against its account, and advances each nonce. An account is listed once (`ListedTwice` otherwise): its one signature is over the whole transaction. Because the message is of the whole transaction, every signer approves everything in it, including what the other accounts do. A `Passthrough` is authorised when an earlier `Advance` lists its account; listing an account is only possible with its signature. The `Passthrough` looks for the transaction's first `Advance` before it, wherever a wallet put it. Only one `Advance` can land in a transaction: each one's message covers the other's `Verify`s, which name the other's message, so neither can be computed first.
 
-A one-time key (Winternitz, XMSS) should sign last: its signature only lands if every other signer's does, and it must not be used for a second message.
+A one-time key (Winternitz, XMSS) should sign last: its signature only lands if every other signer's does, and it must not be used for a second message. With co-signers that is a real exposure: if another signer's nonce moves after the one-time signature is released, the transaction is void and the key or leaf is spent on it (see [Key rotation](#key-rotation)). Co-sign with a one-time key only alongside signers whose nonces will not move first.
 
 ## Instruction Set
 Each instruction of the Vector program starts with its discriminator byte.
 
 | Disc | Name        | Top-Level Callable? | Authorisation                                |
 |------|-------------|---------------------|----------------------------------------------|
-| `0`  | Advance     | **only** top-level (CPI guarded) | each account's verifier, in the `Verify` before it, over the canonical digest |
+| `0`  | Advance     | **only** top-level (CPI guarded) | each account's verifier, in the `Verify` before it, over the transaction's message |
 | `1`  | Passthrough | **only** top-level (CPI guarded) | the first Advance, earlier, lists every signer |
 | `2`  | Initialize  | yes | payer funds creation; anyone can, for any verifier and key |
 | `3`  | Withdraw    | only via Passthrough reentry | inherited from the authorising Advance       |
 | `4`  | Close       | only via Passthrough reentry | inherited from the authorising Advance; with a third account, closes that nonce account of the vector |
 | `5`  | InitializeNonce | yes | the nonce account signs, as it does its `CreateAccount`; the vector must exist |
 
-`Advance` carries one `valid_until` and nothing else — its handler checks the expiry, checks each account's `Verify`, installs the digest as the next nonce (and the next key), and rejects any other data. CPIs under the PDA's signer seeds go in a separate top-level `Passthrough` instruction, whose handler refuses to run unless the first `Advance`, earlier in the transaction, lists every account it signs for. `Close` and `Withdraw` are reachable as top-level instructions in name only — their handlers gate on `vector.is_signer()`, which can only be true when the instruction is reached as a CPI from `Passthrough` (which signs as the PDA via `invoke_signed`), and on the account being a vector account of the program: a nonce account, whose own keypair can sign, is not one. The user authorises any combination of close/withdraw/arbitrary CPIs by signing an `Advance` whose digest commits to the sibling `Passthrough`'s exact bytes. Winterwallet combines key advancement and CPIs in one instruction; Vector keeps `Advance` and `Passthrough` separate.
+`Advance` carries one `valid_until` and nothing else — its handler checks the expiry, checks each account's `Verify`, installs the message as the next nonce (and the next key), and rejects any other data. CPIs under the PDA's signer seeds go in a separate top-level `Passthrough` instruction, whose handler refuses to run unless the first `Advance`, earlier in the transaction, lists every account it signs for. `Close` and `Withdraw` are reachable as top-level instructions in name only — their handlers gate on `vector.is_signer()`, which can only be true when the instruction is reached as a CPI from `Passthrough` (which signs as the PDA via `invoke_signed`), and on the account being a vector account of the program: a nonce account, whose own keypair can sign, is not one. The user authorises any combination of close/withdraw/arbitrary CPIs by signing an `Advance` whose message commits to the sibling `Passthrough`'s exact bytes. Winterwallet combines key advancement and CPIs in one instruction; Vector keeps `Advance` and `Passthrough` separate.
 
 ## Passthrough CPI
 Vector acts as a narrow CPI gate in front of ordinary Solana execution. Its role is limited to verifying that the current transaction exactly matches the transaction that was signed offchain against the current Vector state. Once `Advance`'s check succeeds, a sibling top-level `Passthrough` instruction in the same transaction replays its embedded sub-instructions, taking its trailing accounts along with the embedded instruction data and performing CPI actions for the owner. The passthrough handler authorises itself by reading, from the instructions sysvar, the first `Advance` before it and checking it lists every signer — transaction atomicity guarantees that advance verified, or the whole transaction aborted.
@@ -314,7 +314,7 @@ A bad signature is `MissingRequiredSignature`, and every other standard `Program
 A verifier program has its own codes, raised by its `Verify`: Winternitz `0` `KeyReused` (the next key is the key that just signed); XMSS `0` `LeafUsed` (the signature's leaf has signed before) and `1` `TreeExhausted` (the last leaf signed, and the key was not replaced).
 
 ## Security Model
-The signer is authorizing a concrete transaction buffer, not a reusable nonce and not a partially specified intent. Since the signed message is reconstructed from the instruction sysvar onchain, any material change to the transaction changes the digest and invalidates the signature.
+The signer is authorizing a concrete transaction buffer, not a reusable nonce and not a partially specified intent. Since the signed message is reconstructed from the instruction sysvar onchain, any material change to the transaction changes the message and invalidates the signature.
 
 This sharply limits relayer authority. A relayer cannot swap programs, rewrite accounts, alter amounts, or append alternative logic while preserving validity. Its role is limited to transport and fee payment.
 
@@ -323,20 +323,20 @@ What the signature does not cover, and whom an account trusts, is in [What is si
 `Advance` is CPI-guarded (rejects any non-top-level invocation) so a parent program cannot rewrite the sysvar layout the signature was bound to. `Close` and `Withdraw` rely on the runtime's lamport-mutation rules: only the program that owns an account can decrease its balance, so even if an attacker manufactured an `is_signer = true` account, they could not drain a vector PDA they don't own.
 
 ## Privacy
-Vector never materializes the authorized transaction buffer onchain ahead of execution. Signing is a purely computation over the `(nonce, address, transaction)` tuple. This means the contents of the transaction itself remain private until the moment a relayer pays to submit it.
+Vector never materializes the authorized transaction buffer onchain ahead of execution. Signing is a purely computation over the `(nonces, transaction)` pair. This means the contents of the transaction itself remain private until the moment a relayer pays to submit it.
 
 This sets Vector apart from other onchain signing primitives which typically require onchain transaction buffer accounts — a smart scaling solution, but also an undesirable property for transactions revealing actionable economic data onchain long before it is executed.
 
 ## Nonce Progression
-Vector advances state by reusing the same SHA-256 digest that was just verified as the next nonce:
+Vector advances state by reusing the message that was just verified as the next nonce:
 
 ```
-next_nonce = SHA256(message || current_nonce || vector_address || next_key)
+next_nonce = message = SHA256(... SHA256(transaction) || current_nonce || next key ...)
 ```
 
-where `message` covers every instruction of the transaction but the `Verify`s, which hold the signatures. See [Initialization](#initialization) for the first nonce. Because `current_nonce` is itself an input to the hash, every nonce transition is a deterministic function of both the prior state and the exact transaction being authorized — there is no separate mixing pass.
+where `transaction` covers every instruction but the `Verify`s (see [Message Construction](#message-construction)). Every signer of the `Advance` moves to that one value. See [Initialization](#initialization) for the first nonce. Because `current_nonce` is itself an input to the hash, every nonce transition is a deterministic function of both the prior state and the exact transaction being authorized — there is no separate mixing pass.
 
-The signature itself is not used as the state transition input, as ECDSA signatures contain a malleable per-signature ephemeral scalar. Tying the progression to the digest of the current nonce and the current authorized buffer ensures that state advancement is determined by the actual transaction being authorized.
+The signature itself is not used as the state transition input, as ECDSA signatures contain a malleable per-signature ephemeral scalar. Tying the progression to the hash of the current nonce and the current authorized buffer ensures that state advancement is determined by the actual transaction being authorized.
 
 ## Invalidation and Forward Exposure
 In a monotonically increasing counter-based nonce scheme, all future states are exposed at all times. This can cause security assumptions to break down in interesting, rarely thought about ways. Consider the following scenario:
@@ -438,26 +438,26 @@ The initial nonce is set by the call that completes the account, entirely onchai
 ## Closing and Partial Withdraw
 `Close` empties the PDA's lamports into a `close_to` account; the runtime removes an account with no lamports at the end of the transaction. `Withdraw` moves a fixed amount of lamports out; the runtime refuses to leave the account below rent-exemption unless it leaves it empty. A Winternitz or XMSS account closes too, though created again it starts over at its first key (see [Key rotation](#key-rotation)).
 
-Both instructions take only `[vector_pda, receiver]` as accounts and gate on `vector.is_signer()`. They are not directly callable: the user authorises them by embedding the close/withdraw sub-instruction in a `Passthrough` instruction and signing an `Advance` whose digest commits to it. The `Verify` checks the offchain signature and Advance advances the nonce; the sibling Passthrough then re-enters this program with the PDA promoted to signer — that re-entry is what trips the gate.
+Both instructions take only `[vector_pda, receiver]` as accounts and gate on `vector.is_signer()`. They are not directly callable: the user authorises them by embedding the close/withdraw sub-instruction in a `Passthrough` instruction and signing an `Advance` whose message commits to it. The `Verify` checks the offchain signature and Advance advances the nonce; the sibling Passthrough then re-enters this program with the PDA promoted to signer — that re-entry is what trips the gate.
 
-Because the signed digest commits to the entire transaction, the recipient and surrounding instructions are bound to the signature: a relayer cannot redirect the lamports or splice in extra top-level instructions without invalidating it.
+Because the signed message commits to the entire transaction, the recipient and surrounding instructions are bound to the signature: a relayer cannot redirect the lamports or splice in extra top-level instructions without invalidating it.
 
 ## Client SDKs
 
-Both SDKs are the same few functions. Every `Scheme` (`ED25519`, `SECP256K1`, `EIP191`, `FALCON512`, `MLDSA44`, `WINTERNITZ`, `XMSS`) is a `verifier` address and `verify`, that verifier's check, for verifying offline. A signer of an advance is an `AdvanceSigner`: its scheme and identity, a nonce account if it signs over one, and a next key if its key rotates. `valid_until` is optional everywhere, and none means no expiry.
+Both SDKs are the same few functions. Every `Scheme` (`ED25519`, `SECP256K1`, `EIP191`, `FALCON512`, `MLDSA44`, `WINTERNITZ`, `XMSS`) is a `verifier` address and `verify`, that verifier's check, for verifying offline. A signer of an advance is an `AdvanceSigner`: its scheme and identity, a nonce account if it signs over one, and a next key if its key rotates. The message takes each with the nonce it signs over. `valid_until` is optional everywhere, and none means no expiry.
 
 | | Rust (`vector-core`) | TypeScript (`@blueshift-gg/vector`) |
 |---|---|---|
 | Addresses | `find_vector_pda`, `find_system_pda`, `vector_seed` | `findVectorPda`, `findSystemPda`, `vectorSeed`, `fetchVectorAccount` |
 | Initialize | `create_initialize_instruction`, `create_initialize_from_instructions`, and one `create_initialize_<scheme>` each | `createInitializeInstruction`, `createInitializeFromInstructions`, and one `createInitialize<Scheme>` each |
 | Sign an advance | `sign_advance_instructions_ed25519` / `_secp256k1_ecdsa` / `_secp256k1_eip191` | `signAdvanceInstructions<Scheme>`, for all seven |
-| Build one from signatures | `advance_message`, `signer_digest`, `create_advance_instructions` | `advanceMessage`, `signerDigest`, `signDigest<Scheme>`, `createAdvanceInstructions` |
+| Build one from signatures | `advance_message`, `create_advance_instructions` | `advanceMessage`, `signMessage<Scheme>`, `createAdvanceInstructions` |
 | Act | `create_passthrough_instruction`, `create_withdraw_subinstruction`, `create_close_subinstruction` | `createPassthroughInstruction`, `createWithdrawSubinstruction`, `createCloseSubinstruction` |
 | Nonce accounts | `signed_nonce`, `create_initialize_nonce_instruction`, `create_close_nonce_subinstruction` | `signedNonce`, `createInitializeNonceInstruction`, `fetchNonceAccount` |
 | Verify offline | `verify_advance` | `verifyAdvanceTransaction` |
 | Send | | `createV1Transaction` |
 
-`advance_vector_digest` / `advanceVectorDigest` is the one shorthand: `advance_message` then `signer_digest` for an advance with one signer, which every `sign_advance_instructions_*` and most callers would otherwise write out. A key signs `"vector:" || digest` (`signed` / `signedMessage`; its SHA-256 for Winternitz and XMSS).
+`advance_message` / `advanceMessage` takes every signer with its nonce and returns the one value there is: what every key signs, what every `Verify` names, and every signer's next nonce. A key signs `"vector:" || message` (`signed`; its SHA-256, `signedHash` in TypeScript, for Winternitz and XMSS).
 
 ### Rust (`vector-core`)
 
@@ -479,7 +479,7 @@ instructions.push(passthrough);
 // Send `instructions` in one transaction, paid by anyone.
 ```
 
-Falcon-512, ML-DSA-44, Winternitz and XMSS signing is left to the caller (the verifier crates only verify): sign `signed(&digest)` with an external signer (its SHA-256 for Winternitz and XMSS; ML-DSA-44 with an empty context; Falcon-512 zero-padded to `FALCON512_SIGNATURE_LEN`) and pass the signature to `create_advance_instructions(valid_until, &message, &[(signer, &signature)])`.
+Falcon-512, ML-DSA-44, Winternitz and XMSS signing is left to the caller (the verifier crates only verify): sign `signed(&message)` with an external signer (its SHA-256 for Winternitz and XMSS; ML-DSA-44 with an empty context; Falcon-512 zero-padded to `FALCON512_SIGNATURE_LEN`) and pass the signature to `create_advance_instructions(valid_until, &message, &[(signer, &signature)])`.
 
 ### TypeScript (`@blueshift-gg/vector`)
 
@@ -504,32 +504,32 @@ await connection.sendTransaction(tx);
 
 It signs for Ed25519, EIP-191, Secp256k1, Falcon-512 and ML-DSA-44 with `@noble`, and takes a caller's persistent signer for Winternitz and XMSS (see [Key rotation](#key-rotation)); it verifies all seven. Each scheme is its own entrypoint, so a consumer only pulls the crypto it uses: `import { signAdvanceInstructionsFalcon512 } from "@blueshift-gg/vector/falcon512"`. `createV1Transaction` uses `DEFAULT_V1_LIMITS` (1,400,000 compute units, 64 MiB of loaded account data) unless `limits` says otherwise. Requires `@solana/web3.js` ^3.2.1 as a peer dependency; runs in Node and browsers.
 
-The signed digest doubles as the next on-chain nonce, so a successful advance always replaces `nonce` with the digest that authorized it.
+The signed message doubles as the next on-chain nonce, so a successful advance always replaces `nonce` with the message that authorized it.
 
 ## Operational Patterns
 
-Everything below is native protocol behaviour — no extra programs or formats. The building blocks are the digest (`SHA256(message || nonce || vector_address || next_key)`, over a message that covers `valid_until`), digest-as-next-nonce progression, and the fact that each nonce, a vector's own or a nonce account's, has exactly one outstanding value.
+Everything below is native protocol behaviour — no extra programs or formats. The building blocks are the message (the transaction, `valid_until` included, with every signer's nonce and next key hashed in), message-as-next-nonce progression, and the fact that each nonce, a vector's own or a nonce account's, has exactly one outstanding value.
 
 ### Offline verification
 
-Each SDK has one verify function, which recomputes the digest from the full instruction layout and checks every signer's signature as the on-chain programs will, with no RPC: `verify_advance` on the signers and the instructions around the advance, `verifyAdvanceTransaction` on a transaction, its bytes, or its instructions before a transaction is assembled. The Rust one runs each verifier program's own check, with `sol_secp256k1_recover` as the runtime implements it, so it cannot disagree with the chain. The TypeScript one verifies with `@noble`, and shares its digest pins and `fixtures/program.json` with the Rust tests. A PASS means the transaction will verify on-chain against the same nonces; each returned digest is its signer's next nonce.
+Each SDK has one verify function, which recomputes the message from the full instruction layout and the nonces and checks every signer's signature as the on-chain programs will, with no RPC: `verify_advance` on the signers and the instructions around the advance, `verifyAdvanceTransaction` on a transaction, its bytes, or its instructions before a transaction is assembled. The Rust one runs each verifier program's own check, with `sol_secp256k1_recover` as the runtime implements it, so it cannot disagree with the chain. The TypeScript one verifies with `@noble`, and shares its message pins and `fixtures/program.json` with the Rust tests. A PASS means the transaction will verify on-chain against the same nonces; the returned message is every signer's next nonce.
 
 ```rust
-use vector_core::{verify_advance, AdvanceEntry, AdvanceSigner, SignerNonce, ED25519};
+use vector_core::{verify_advance, AdvanceEntry, AdvanceSigner, ED25519};
 
 let signer = AdvanceSigner::new(&ED25519, &pubkey);
-let entry = AdvanceEntry::new(signer, SignerNonce::Vector(nonce), signature);
-let next_nonces = verify_advance(valid_until, &[entry], &pre_ixs, &post_ixs, None, slot)?;
+let entry = AdvanceEntry::new(signer, nonce, signature);
+let next_nonce = verify_advance(valid_until, &[entry], &pre_ixs, &post_ixs, None, slot)?;
 ```
 
-The fee payer affects the digest only when its key appears in a committed instruction: message-level flag promotion then folds it in as a writable signer.
+The fee payer affects the message only when its key appears in a committed instruction: message-level flag promotion then folds it in as a writable signer.
 
 ### Nonce accounts
 
 A vector account holds one nonce, so the transactions signed over it run one at a time. For more in flight at once, give the vector nonce accounts: each is a nonce of its own, and a chain of its own, while the vector account still signs, holds the funds and is the authority. One key, many nonce accounts.
 
 - **Create.** As with the System program: a System `CreateAccount` of `NONCE_ACCOUNT_LEN` bytes assigned to Vector, then `InitializeNonce`, both signed by the new account's keypair, so no one can initialize it in between. Anyone can pay for one, for any vector: only the vector's key can advance or close it. Its first nonce is `SHA256("nonce" || address || latest slot hash)`, as a vector's takes in the slot hash.
-- **Sign over one.** List it right after its vector in the `Advance` (`AdvanceSigner { nonce_account: Some(address), .. }` / `{ nonceAccount }`). The signer signs over `SHA256(nonce account's nonce || vector's own nonce)` (`signed_nonce` / `signedNonce`) in place of a nonce; the digest is otherwise unchanged. Its `Verify` names it too. The message covers the `Advance`'s account list, so a signature over one nonce account cannot be moved to another. Landing it moves that account's nonce only.
+- **Sign over one.** List it right after its vector in the `Advance` (`AdvanceSigner { nonce_account: Some(address), .. }` / `{ nonceAccount }`). The message takes in `SHA256(nonce account's nonce || vector's own nonce)` (`signed_nonce` / `signedNonce`) for that signer in place of its nonce, and is otherwise unchanged; its `Verify` is the same two accounts. The message covers the `Advance`'s account list, so a signature over one nonce account cannot be moved to another, to the vector's own nonce, or from it. Landing it moves that account's nonce only.
 - **In any order.** Transactions over different nonce accounts land, fail and retry independently. Over one nonce account they stay ordered, with the same chain and pre-signing as the vector's own nonce, while the vector's own nonce stays put.
 - **Cancel everything.** Move the vector's own nonce: its `Verify` and an `Advance`, with nothing else in their transaction. Every signature outstanding over the vector or any of its nonce accounts dies, since each took in that nonce. The nonce accounts themselves do not move; sign over their new `signed_nonce`.
 - **Not in its creation slot.** `Advance` and `Close` refuse a nonce account in the slot it was created in (`FreshNonce`). So an account closed and created again starts from a slot hash it never had, and never holds a nonce it held before.
@@ -540,15 +540,15 @@ A vector account holds one nonce, so the transactions signed over it run one at 
 
 An `advance` with empty pre/post instructions is an inert transition: it checks its `Verify`, installs the next nonce, and does nothing else. Signed at the outstanding nonce, it is a kill-switch — landing it orphans every signature derived from that nonce (see [Invalidation and Forward Exposure](#invalidation-and-forward-exposure)). Pre-sign the inert advance in the same session as the transactions it guards; broadcasting it later requires no further access to the key.
 
-A revocation is `sign_advance_instructions_*` / `signAdvanceInstructions*` with empty pre and post instructions, and it verifies as any advance does. The digest covers the whole transaction, so it must be broadcast as a transaction of **only** the `Verify` and the advance: one more instruction invalidates the signature.
+A revocation is `sign_advance_instructions_*` / `signAdvanceInstructions*` with empty pre and post instructions, and it verifies as any advance does. The message covers the whole transaction, so it must be broadcast as a transaction of **only** the `Verify` and the advance: one more instruction invalidates the signature.
 
 ### Ordered pre-signing
 
-The digest returned at sign time **is** the nonce after that advance lands, so a chain of dependent transactions can be pre-signed in one session: sign transaction 1 against the current nonce, transaction 2 against transaction 1's digest, and so on. The chain can only execute in order — transaction 2 cannot become valid until transaction 1 has landed — and an inert advance signed at any link's nonce severs the chain from that point.
+The message computed at sign time **is** the nonce after that advance lands, so a chain of dependent transactions can be pre-signed in one session: sign transaction 1 against the current nonce, transaction 2 against transaction 1's message, and so on. The chain can only execute in order — transaction 2 cannot become valid until transaction 1 has landed — and an inert advance signed at any link's nonce severs the chain from that point.
 
 ## Build
 
-Build each program with `cargo build-sbf --arch v0 --manifest-path programs/<name>/Cargo.toml`: `vector`, and the verifiers `ed25519`, `secp256k1`, `eip191`, `falcon512`, `mldsa44`, `winternitz` and `xmss`. The Vector program is 37,704 bytes. The `--arch v0` matters from `cargo-build-sbf` 4.4 on, which builds SBPF v3 by default: dependencies call `sol_sha256`, `sol_keccak256`, `sol_curve_multiscalar_mul` and `sol_secp256k1_recover` as dynamic syscalls, which a v3 build does not link. None is deployed.
+Build each program with `cargo build-sbf --arch v0 --manifest-path programs/<name>/Cargo.toml`: `vector`, and the verifiers `ed25519`, `secp256k1`, `eip191`, `falcon512`, `mldsa44`, `winternitz` and `xmss`. The Vector program is 38,200 bytes. The `--arch v0` matters from `cargo-build-sbf` 4.4 on, which builds SBPF v3 by default: dependencies call `sol_sha256`, `sol_keccak256`, `sol_curve_multiscalar_mul` and `sol_secp256k1_recover` as dynamic syscalls, which a v3 build does not link. None is deployed.
 
 ## License
 MIT

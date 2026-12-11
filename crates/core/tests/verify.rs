@@ -1,7 +1,7 @@
 //! Offline verification of the verifiers' schemes: sign → verify round
 //! trips, tamper detection, several signers, nonce accounts, expiry,
 //! on-chain-acceptance parity for malleated (high-S) secp256k1 signatures,
-//! and the cross-language digest pins shared with
+//! and the cross-language message pins shared with
 //! `sdk/ts/test/verify.test.ts`.
 
 use ed25519_dalek::SigningKey as Ed25519SigningKey;
@@ -9,11 +9,11 @@ use k256::ecdsa::SigningKey as Secp256k1SigningKey;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use vector_core::{
-    advance_vector_digest, create_advance_instructions, ed25519_pubkey,
-    secp256k1_compressed_pubkey, secp256k1_eip191_eth_address, sign_advance_instructions_ed25519,
+    advance_message, create_advance_instructions, ed25519_pubkey, secp256k1_compressed_pubkey,
+    secp256k1_eip191_eth_address, sign_advance_instructions_ed25519,
     sign_advance_instructions_secp256k1_ecdsa, sign_advance_instructions_secp256k1_eip191, signed,
-    verify_advance, AdvanceEntry, AdvanceSigner, SignerNonce, VerifyError, ED25519, EIP191,
-    SECP256K1, SYSTEM_PROGRAM_ID,
+    verify_advance, AdvanceEntry, AdvanceSigner, VerifyError, ED25519, EIP191, SECP256K1,
+    SYSTEM_PROGRAM_ID,
 };
 
 const NONCE: [u8; 32] = [0x01; 32];
@@ -66,7 +66,7 @@ fn secp256k1_round_trip_and_high_s_twin() {
         None,
         &[AdvanceEntry::new(
             AdvanceSigner::new(&SECP256K1, &pubkey),
-            SignerNonce::Vector(NONCE),
+            NONCE,
             wire,
         )],
         &pre,
@@ -74,7 +74,6 @@ fn secp256k1_round_trip_and_high_s_twin() {
         None,
         None,
     )
-    .map(|digests| digests[0])
     .expect("round trip must verify");
 
     let high_s = malleate_high_s(&k256::ecdsa::Signature::from_slice(wire).unwrap());
@@ -82,7 +81,7 @@ fn secp256k1_round_trip_and_high_s_twin() {
         None,
         &[AdvanceEntry::new(
             AdvanceSigner::new(&SECP256K1, &pubkey),
-            SignerNonce::Vector(NONCE),
+            NONCE,
             &high_s.to_bytes(),
         )],
         &pre,
@@ -90,7 +89,6 @@ fn secp256k1_round_trip_and_high_s_twin() {
         None,
         None,
     )
-    .map(|digests| digests[0])
     .expect("high-S twin must verify offline, matching on-chain acceptance");
 }
 
@@ -106,7 +104,7 @@ fn eip191_round_trip_high_s_twin_and_legacy_v() {
         None,
         &[AdvanceEntry::new(
             AdvanceSigner::new(&EIP191, &eth_address),
-            SignerNonce::Vector(NONCE),
+            NONCE,
             wire,
         )],
         &pre,
@@ -114,7 +112,6 @@ fn eip191_round_trip_high_s_twin_and_legacy_v() {
         None,
         None,
     )
-    .map(|digests| digests[0])
     .expect("round trip must verify");
 
     // High-S twin: the recovery id's parity bit flips with the negated s,
@@ -127,7 +124,7 @@ fn eip191_round_trip_high_s_twin_and_legacy_v() {
         None,
         &[AdvanceEntry::new(
             AdvanceSigner::new(&EIP191, &eth_address),
-            SignerNonce::Vector(NONCE),
+            NONCE,
             &malleated,
         )],
         &pre,
@@ -135,7 +132,6 @@ fn eip191_round_trip_high_s_twin_and_legacy_v() {
         None,
         None,
     )
-    .map(|digests| digests[0])
     .expect("high-S eip191 twin must verify offline, matching on-chain acceptance");
 
     // The 27/28 recovery byte wallets emit is the same signature: 27..=30
@@ -146,7 +142,7 @@ fn eip191_round_trip_high_s_twin_and_legacy_v() {
         None,
         &[AdvanceEntry::new(
             AdvanceSigner::new(&EIP191, &eth_address),
-            SignerNonce::Vector(NONCE),
+            NONCE,
             &legacy,
         )],
         &pre,
@@ -154,7 +150,6 @@ fn eip191_round_trip_high_s_twin_and_legacy_v() {
         None,
         None,
     )
-    .map(|digests| digests[0])
     .expect("a wallet's v must verify");
 }
 
@@ -169,11 +164,11 @@ fn ed25519_round_trip() {
     let (pre, post) = fixed_ix_lists();
 
     let advance = sign_advance_instructions_ed25519(&key, &NONCE, &pre, &post, None, None);
-    let digest = verify_advance(
+    let message = verify_advance(
         None,
         &[AdvanceEntry::new(
             AdvanceSigner::new(&ED25519, &pubkey),
-            SignerNonce::Vector(NONCE),
+            NONCE,
             signature_of(&advance),
         )],
         &pre,
@@ -181,18 +176,16 @@ fn ed25519_round_trip() {
         None,
         None,
     )
-    .map(|digests| digests[0])
     .expect("round trip must verify");
 
-    let (_, expected) = advance_vector_digest(
+    let expected = advance_message(
         None,
-        &AdvanceSigner::new(&ED25519, &pubkey),
-        &NONCE,
+        &[(AdvanceSigner::new(&ED25519, &pubkey), NONCE)],
         &pre,
         &post,
         None,
     );
-    assert_eq!(digest, expected, "returned digest is the next nonce");
+    assert_eq!(message, expected, "the message is the next nonce");
 }
 
 #[test]
@@ -208,7 +201,7 @@ fn tampering_any_committed_byte_fails_verification() {
                 None,
                 &[AdvanceEntry::new(
                     AdvanceSigner::new(&ED25519, pubkey),
-                    SignerNonce::Vector(*nonce),
+                    *nonce,
                     sig,
                 )],
                 pre,
@@ -216,7 +209,6 @@ fn tampering_any_committed_byte_fails_verification() {
                 None,
                 None,
             )
-            .map(|digests| digests[0])
         };
 
     // Instruction data.
@@ -240,41 +232,40 @@ fn tampering_any_committed_byte_fails_verification() {
 }
 
 // ---------------------------------------------------------------------------
-// Cross-language digest pin
+// Cross-language message pin
 // ---------------------------------------------------------------------------
 
-/// Digest of the deterministic layout in `fixed_ix_lists` (ed25519 identity
+/// Message of the deterministic layout in `fixed_ix_lists` (ed25519 identity
 /// from seed 0x42·32, nonce 0x01·32, no fee payer, the `Verify` at index 1
 /// and the advance at index 2).
 /// `sdk/ts/test/verify.test.ts` pins the SAME constant — if either
 /// implementation drifts (hashing, sysvar serialization, flag promotion,
 /// index footer), its half of the pin breaks.
-const PINNED_DIGEST_HEX: &str = "2a84d5a61a29a78c4d8ecd15856a818d99761017745410d72b05a9a209a5a9cc";
+const PINNED_MESSAGE_HEX: &str = "385258013a3af0543a9984867200e5bb56a8195aee0c2ce90984ec17271c9bff";
 
 #[test]
-fn digest_matches_the_cross_language_pin() {
+fn message_matches_the_cross_language_pin() {
     let key = Ed25519SigningKey::from_bytes(&[0x42; 32]);
     let pubkey = ed25519_pubkey(&key);
     let (pre, post) = fixed_ix_lists();
 
-    let (_, digest) = advance_vector_digest(
+    let message = advance_message(
         None,
-        &AdvanceSigner::new(&ED25519, &pubkey),
-        &NONCE,
+        &[(AdvanceSigner::new(&ED25519, &pubkey), NONCE)],
         &pre,
         &post,
         None,
     );
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(hex, PINNED_DIGEST_HEX);
+    let hex: String = message.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, PINNED_MESSAGE_HEX);
 
-    // And the pinned digest is exactly what a signer commits to.
+    // And the pinned message is exactly what a signer signs.
     let advance = sign_advance_instructions_ed25519(&key, &NONCE, &pre, &post, None, None);
     let verified = verify_advance(
         None,
         &[AdvanceEntry::new(
             AdvanceSigner::new(&ED25519, &pubkey),
-            SignerNonce::Vector(NONCE),
+            NONCE,
             signature_of(&advance),
         )],
         &pre,
@@ -282,21 +273,20 @@ fn digest_matches_the_cross_language_pin() {
         None,
         None,
     )
-    .map(|digests| digests[0])
     .unwrap();
-    assert_eq!(verified, digest);
+    assert_eq!(verified, message);
 }
 
 // ---------------------------------------------------------------------------
 // Revocation (inert advance)
 // ---------------------------------------------------------------------------
 
-/// Revocation digest for (ed25519 identity from seed 0x42·32, nonce
+/// Revocation message for (ed25519 identity from seed 0x42·32, nonce
 /// 0x01·32): an inert advance, empty pre/post, no fee payer.
 /// `sdk/ts/test/verify.test.ts` pins the SAME constant — if either
 /// implementation drifts, its half of the pin breaks.
-const PINNED_REVOCATION_DIGEST_HEX: &str =
-    "ff993fc05330f763351e888d9ad39922d824a780b3291ee9da59881eae5379db";
+const PINNED_REVOCATION_MESSAGE_HEX: &str =
+    "9a52b56ac77637fe473bb2a931867751c4713c542e6f4974e8a84defdd19431a";
 
 #[test]
 fn revocation_round_trip_and_cross_language_pin() {
@@ -306,11 +296,11 @@ fn revocation_round_trip_and_cross_language_pin() {
     // A revocation is just an advance with empty pre/post, so it verifies
     // through the ordinary advance verifier with empty slices.
     let revocation = sign_advance_instructions_ed25519(&key, &NONCE, &[], &[], None, None);
-    let digest = verify_advance(
+    let message = verify_advance(
         None,
         &[AdvanceEntry::new(
             AdvanceSigner::new(&ED25519, &pubkey),
-            SignerNonce::Vector(NONCE),
+            NONCE,
             signature_of(&revocation),
         )],
         &[],
@@ -318,23 +308,20 @@ fn revocation_round_trip_and_cross_language_pin() {
         None,
         None,
     )
-    .map(|digests| digests[0])
     .expect("revocation round trip must verify");
 
     assert_eq!(
-        digest,
-        advance_vector_digest(
+        message,
+        advance_message(
             None,
-            &AdvanceSigner::new(&ED25519, &pubkey),
-            &NONCE,
+            &[(AdvanceSigner::new(&ED25519, &pubkey), NONCE)],
             &[],
             &[],
             None
         )
-        .1
     );
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(hex, PINNED_REVOCATION_DIGEST_HEX);
+    let hex: String = message.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, PINNED_REVOCATION_MESSAGE_HEX);
 }
 
 // ---------------------------------------------------------------------------
@@ -343,13 +330,12 @@ fn revocation_round_trip_and_cross_language_pin() {
 
 mod multi {
     use super::*;
-    use vector_core::{
-        advance_message, find_vector_pda, signed_nonce, signer_digest, verify_advance,
-        AdvanceEntry, SignerNonce,
-    };
+    use vector_core::signed_nonce;
 
     const VECTOR_NONCE: [u8; 32] = [0x07; 32];
     const NONCE_ACCOUNT_NONCE: [u8; 32] = [0x08; 32];
+
+    type Signers<'a> = Vec<(AdvanceSigner<'a>, [u8; 32])>;
 
     struct Two {
         alice: Ed25519SigningKey,
@@ -378,78 +364,61 @@ mod multi {
         }
 
         /// Alice over her own nonce, Bob over a nonce account (if `listed`),
-        /// all good through `valid_until`: the signers and signatures.
-        fn sign(
-            &self,
-            listed: bool,
-            valid_until: Option<u64>,
-        ) -> (Vec<AdvanceSigner<'_>>, Vec<Vec<u8>>) {
-            let signers = vec![
-                AdvanceSigner::new(&ED25519, &self.alice_id),
-                AdvanceSigner {
-                    nonce_account: listed.then_some(self.nonce_account),
-                    ..AdvanceSigner::new(&ED25519, &self.bob_id)
-                },
-            ];
-            let message = advance_message(valid_until, &signers, &self.pre, &self.post, None);
-            let alice_digest = signer_digest(
-                &message,
-                &VECTOR_NONCE,
-                &find_vector_pda(&ED25519, &self.alice_id).0,
-                &[],
-            );
+        /// all good through `valid_until`: each signer with the nonce it
+        /// signed over, and the one signature of each over the message.
+        fn sign(&self, listed: bool, valid_until: Option<u64>) -> (Signers<'_>, Vec<Vec<u8>>) {
             let bob_nonce = if listed {
                 signed_nonce(&NONCE_ACCOUNT_NONCE, &VECTOR_NONCE)
             } else {
                 VECTOR_NONCE
             };
-            let bob_digest = signer_digest(
-                &message,
-                &bob_nonce,
-                &find_vector_pda(&ED25519, &self.bob_id).0,
-                &[],
-            );
+            let signers = vec![
+                (AdvanceSigner::new(&ED25519, &self.alice_id), VECTOR_NONCE),
+                (
+                    AdvanceSigner {
+                        nonce_account: listed.then_some(self.nonce_account),
+                        ..AdvanceSigner::new(&ED25519, &self.bob_id)
+                    },
+                    bob_nonce,
+                ),
+            ];
+            let message = advance_message(valid_until, &signers, &self.pre, &self.post, None);
             use ed25519_dalek::Signer;
-            let alice = self.alice.sign(&signed(&alice_digest)).to_bytes().to_vec();
-            let bob = self.bob.sign(&signed(&bob_digest)).to_bytes().to_vec();
+            let alice = self.alice.sign(&signed(&message)).to_bytes().to_vec();
+            let bob = self.bob.sign(&signed(&message)).to_bytes().to_vec();
             (signers, vec![alice, bob])
         }
+    }
 
-        fn entries<'a>(
-            &self,
-            signers: &[AdvanceSigner<'a>],
-            signatures: &'a [Vec<u8>],
-            bob_nonce: SignerNonce,
-        ) -> Vec<AdvanceEntry<'a>> {
-            vec![
-                AdvanceEntry::new(
-                    signers[0],
-                    SignerNonce::Vector(VECTOR_NONCE),
-                    &signatures[0],
-                ),
-                AdvanceEntry::new(signers[1], bob_nonce, &signatures[1]),
-            ]
-        }
+    fn entries<'a>(
+        signers: &[(AdvanceSigner<'a>, [u8; 32])],
+        signatures: &'a [Vec<u8>],
+    ) -> Vec<AdvanceEntry<'a>> {
+        signers
+            .iter()
+            .zip(signatures)
+            .map(|(&(signer, nonce), signature)| AdvanceEntry::new(signer, nonce, signature))
+            .collect()
     }
 
     #[test]
     fn two_signers_verify_over_one_message() {
         let two = Two::new();
         let (signers, signatures) = two.sign(false, None);
-        let entries = two.entries(&signers, &signatures, SignerNonce::Vector(VECTOR_NONCE));
+        let entries = entries(&signers, &signatures);
 
-        let digests = verify_advance(None, &entries, &two.pre, &two.post, None, None).unwrap();
-        assert_eq!(digests.len(), 2);
-        assert_ne!(digests[0], digests[1]);
-
-        // What the transaction carries agrees with what is checked: a
-        // `Verify` for each signer, on its account and the message, with
-        // its signature, then the advance.
-        let message = advance_message(None, &signers, &two.pre, &two.post, None);
+        // What is checked is what the transaction carries: a `Verify` for
+        // each signer, on its account and the message, with its signature,
+        // then the advance.
+        let message = verify_advance(None, &entries, &two.pre, &two.post, None, None).unwrap();
+        assert_eq!(
+            message,
+            advance_message(None, &signers, &two.pre, &two.post, None)
+        );
         let signed: Vec<_> = signers
             .iter()
             .zip(&signatures)
-            .map(|(&signer, signature)| (signer, &signature[..]))
+            .map(|(&(signer, _), signature)| (signer, &signature[..]))
             .collect();
         let [alice, bob, advance] = &create_advance_instructions(None, &message, &signed)[..]
         else {
@@ -466,9 +435,9 @@ mod multi {
         }
 
         // Each signature is good for its own signer only.
-        let swapped = [signatures[1].clone(), signatures[0].clone()];
-        let wrong = two.entries(&signers, &swapped, SignerNonce::Vector(VECTOR_NONCE));
-        assert!(verify_advance(None, &wrong, &two.pre, &two.post, None, None).is_err());
+        let mut swapped = entries.clone();
+        (swapped[0].signature, swapped[1].signature) = (&signatures[1], &signatures[0]);
+        assert!(verify_advance(None, &swapped, &two.pre, &two.post, None, None).is_err());
 
         // And each covers the whole transaction, so the other's too: change
         // what follows the advance and both fail.
@@ -478,11 +447,12 @@ mod multi {
             verify_advance(None, &entries, &two.pre, &post, None, None),
             Err(VerifyError::SignatureInvalid)
         );
-        // The second alone fails when only it was signed over another nonce.
-        let mut entries = entries;
-        entries[1].nonce = SignerNonce::Vector([0x09; 32]);
+        // The message takes in every signer's nonce: once Bob's has moved,
+        // Alice's signature is void as well, checked alone or with his.
+        let mut moved = entries;
+        moved[1].nonce = [0x09; 32];
         assert_eq!(
-            verify_advance(None, &entries, &two.pre, &two.post, None, None),
+            verify_advance(None, &moved, &two.pre, &two.post, None, None),
             Err(VerifyError::SignatureInvalid)
         );
     }
@@ -491,39 +461,28 @@ mod multi {
     fn a_signature_over_a_nonce_account_verifies_with_both_nonces() {
         let two = Two::new();
         let (signers, signatures) = two.sign(true, None);
-        let account = SignerNonce::Account {
-            account: NONCE_ACCOUNT_NONCE,
-            vector: VECTOR_NONCE,
-        };
+        let mut entries = entries(&signers, &signatures);
+        verify_advance(None, &entries, &two.pre, &two.post, None, None).unwrap();
 
-        let entries = two.entries(&signers, &signatures, account);
-        let digests = verify_advance(None, &entries, &two.pre, &two.post, None, None).unwrap();
-        assert_eq!(digests.len(), 2);
-
-        // Moving the vector's own nonce cancels the nonce account's signatures.
-        let moved = SignerNonce::Account {
-            account: NONCE_ACCOUNT_NONCE,
-            vector: [0x99; 32],
-        };
-        let entries = two.entries(&signers, &signatures, moved);
-        assert_eq!(
-            verify_advance(None, &entries, &two.pre, &two.post, None, None),
-            Err(VerifyError::SignatureInvalid)
-        );
-
-        // A listed nonce account and a bare vector nonce do not go together.
-        let entries = two.entries(&signers, &signatures, SignerNonce::Vector(VECTOR_NONCE));
-        assert_eq!(
-            verify_advance(None, &entries, &two.pre, &two.post, None, None),
-            Err(VerifyError::NonceMismatch)
-        );
+        // Moving the vector's own nonce cancels the nonce account's
+        // signatures; so does taking the vector's own nonce for it.
+        for nonce in [
+            signed_nonce(&NONCE_ACCOUNT_NONCE, &[0x99; 32]),
+            VECTOR_NONCE,
+        ] {
+            entries[1].nonce = nonce;
+            assert_eq!(
+                verify_advance(None, &entries, &two.pre, &two.post, None, None),
+                Err(VerifyError::SignatureInvalid)
+            );
+        }
     }
 
     #[test]
     fn a_transaction_expires_after_its_valid_until() {
         let two = Two::new();
         let (signers, signatures) = two.sign(false, Some(5));
-        let entries = two.entries(&signers, &signatures, SignerNonce::Vector(VECTOR_NONCE));
+        let entries = entries(&signers, &signatures);
 
         for slot in [None, Some(4), Some(5)] {
             verify_advance(Some(5), &entries, &two.pre, &two.post, None, slot).unwrap();
@@ -534,15 +493,9 @@ mod multi {
         );
 
         // A later `valid_until` than was signed is no one's signature: the
-        // message covers it, so both signatures fail, not only one.
+        // message covers it.
         assert_eq!(
             verify_advance(Some(100), &entries, &two.pre, &two.post, None, Some(6)),
-            Err(VerifyError::SignatureInvalid)
-        );
-        let mut alone = entries.clone();
-        alone.truncate(1);
-        assert_eq!(
-            verify_advance(Some(100), &alone, &two.pre, &two.post, None, Some(6)),
             Err(VerifyError::SignatureInvalid)
         );
     }

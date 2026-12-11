@@ -1,7 +1,7 @@
 /**
  * Offline verification tests — NO validator. Per-scheme sign → verify
  * round trips, tamper detection, on-chain-acceptance parity for malleated
- * (high-S) secp256k1 signatures, and the cross-language digest pin shared
+ * (high-S) secp256k1 signatures, and the cross-language message pin shared
  * with `crates/core/tests/verify.rs`.
  */
 import { describe, test, expect } from "vitest";
@@ -14,7 +14,7 @@ import {
   EIP191,
   FALCON512,
   SECP256K1,
-  advanceVectorDigest,
+  advanceMessage,
   ed25519Identity,
   eip191EthAddress,
   falcon512Identity,
@@ -31,7 +31,7 @@ import {
   findVectorPda,
   vectorSeed,
   secp256k1CompressedPubkey,
-  signDigestEip191,
+  signMessageEip191,
   signAdvanceInstructionsEd25519,
   signAdvanceInstructionsEip191,
   signAdvanceInstructionsFalcon512,
@@ -78,7 +78,7 @@ function fixedIxLists() {
 
 /**
  * The signature of a one-signer advance: the data of its `Verify` after the
- * digest and the tag of no next key.
+ * message and the tag of no next key.
  */
 function sigOf([verify, advance]: TransactionInstruction[]): Uint8Array {
   expect(advance.data.length).toBe(1 + 8);
@@ -95,27 +95,27 @@ function malleateHighS(compact: Uint8Array): Uint8Array {
 // ── Round trips (advance NOT at index 0 — the footer regression case) ─
 
 describe("sign → verify round trips", () => {
-  test("ed25519 returns the digest (= next nonce)", () => {
+  test("ed25519 returns the message (= next nonce)", () => {
     const key = new Uint8Array(32).fill(0x42);
     const pubkey = ed25519Identity(key);
     const { pre, post } = fixedIxLists();
 
     const advance = signAdvanceInstructionsEd25519(key, NONCE, pre, post);
-    const digest = verifyAdvanceSignature({ scheme: ED25519, identity: pubkey }, NONCE, pre, post, sigOf(advance));
+    const message = verifyAdvanceSignature({ scheme: ED25519, identity: pubkey }, NONCE, pre, post, sigOf(advance));
 
-    const expected = advanceVectorDigest({ scheme: ED25519, identity: pubkey }, NONCE, pre, post).digest;
-    expect(bytesToHex(digest)).toBe(bytesToHex(expected));
+    const expected = advanceMessage([{ scheme: ED25519, identity: pubkey, nonce: NONCE }], pre, post);
+    expect(bytesToHex(message)).toBe(bytesToHex(expected));
   });
 
-  test("secp256k1 (64-byte compact, raw digest) + high-S twin", () => {
+  test("secp256k1 (64-byte compact, raw message) + high-S twin", () => {
     const key = new Uint8Array(32).fill(0x42);
     const pubkey = secp256k1CompressedPubkey(key);
     const { pre, post } = fixedIxLists();
 
     const advance = signAdvanceInstructionsSecp256k1(key, NONCE, pre, post);
     const wire = sigOf(advance);
-    const digest = verifyAdvanceSignature({ scheme: SECP256K1, identity: pubkey }, NONCE, pre, post, wire);
-    expect(digest.length).toBe(32);
+    const message = verifyAdvanceSignature({ scheme: SECP256K1, identity: pubkey }, NONCE, pre, post, wire);
+    expect(message.length).toBe(32);
 
     // On-chain `solana-secp256k1-ecdsa` accepts both s normalizations, so
     // the offline check must accept the malleated twin too.
@@ -137,8 +137,8 @@ describe("sign → verify round trips", () => {
 
     const advance = signAdvanceInstructionsEip191(key, NONCE, pre, post);
     const wire = sigOf(advance);
-    const digest = verifyAdvanceSignature({ scheme: EIP191, identity: ethAddress }, NONCE, pre, post, wire);
-    expect(digest.length).toBe(32);
+    const message = verifyAdvanceSignature({ scheme: EIP191, identity: ethAddress }, NONCE, pre, post, wire);
+    expect(message.length).toBe(32);
 
     // High-S twin: the recovery id's parity bit flips with the negated s,
     // recovering the same key — what `sol_secp256k1_recover` does on-chain.
@@ -157,8 +157,8 @@ describe("sign → verify round trips", () => {
 
     const advance = signAdvanceInstructionsFalcon512(keypair, NONCE, pre, post);
     const signature = sigOf(advance);
-    const digest = verifyAdvanceSignature(signer, NONCE, pre, post, signature);
-    expect(digest.length).toBe(32);
+    const message = verifyAdvanceSignature(signer, NONCE, pre, post, signature);
+    expect(message.length).toBe(32);
 
 
     // Same signature against a tampered nonce must fail.
@@ -176,15 +176,14 @@ describe("sign → verify round trips", () => {
     const { pre, post } = fixedIxLists();
 
     const instructions = signAdvanceInstructionsMlDsa44(keypair, NONCE, pre, post);
-    const { message } = advanceVectorDigest({ scheme: MLDSA44, identity }, NONCE, pre, post);
+    const message = advanceMessage([{ scheme: MLDSA44, identity, nonce: NONCE }], pre, post);
     expect(instructions[0].keys.map(({ pubkey }) => pubkey.toBase58())).toEqual([
       findVectorPda(MLDSA44, identity)[0].toBase58(),
       new PublicKey(message).toBase58(),
     ]);
     const signature = sigOf(instructions);
     expect(signature.length).toBe(2420);
-    const digest = verifyAdvanceSignature(signer, NONCE, pre, post, signature);
-    expect(digest).toEqual(advanceVectorDigest({ scheme: MLDSA44, identity }, NONCE, pre, post).digest);
+    expect(verifyAdvanceSignature(signer, NONCE, pre, post, signature)).toEqual(message);
 
     const badNonce = new Uint8Array(NONCE);
     badNonce[0] ^= 0x01;
@@ -205,7 +204,7 @@ describe("sign → verify round trips", () => {
     expect(() =>
       verifyAdvanceSignature({ ...signer, current: other.publicKey }, NONCE, pre, post, signature)
     ).toThrow(SignatureVerificationError);
-    expect(MLDSA44.verify(other.publicKey, { digest, signature }, mldsa44Identity(other.publicKey))).toBe(false);
+    expect(MLDSA44.verify(other.publicKey, { message, signature }, mldsa44Identity(other.publicKey))).toBe(false);
     // Nor does the identity stand in for the public key.
     expect(() => verifyAdvanceSignature({ scheme: MLDSA44, identity }, NONCE, pre, post, signature)).toThrow();
 
@@ -243,9 +242,9 @@ describe("sign → verify round trips", () => {
     const passthrough = createPassthroughInstruction([{ scheme: MLDSA44, identity: pinnedIdentity }], [
       createWithdrawSubinstruction(MLDSA44, pinnedIdentity, addr(9), 1234n),
     ]);
-    const pinned = advanceVectorDigest({ scheme: MLDSA44, identity: pinnedIdentity }, new Uint8Array(32).fill(255), [], [passthrough]).digest;
+    const pinned = advanceMessage([{ scheme: MLDSA44, identity: pinnedIdentity, nonce: new Uint8Array(32).fill(255) }], [], [passthrough]);
     expect(Buffer.from(pinned).toString("hex")).toBe(
-      "a543c318c650f2dd3dbc8365fee31619bdb325ac7b98f4887198d1293f882370"
+      "00c93cf1da341b3a95f664f857bb939ab05977f43d919e1ec929da2f5439d159"
     );
   });
 });
@@ -313,53 +312,53 @@ describe("eip191 recovery byte", () => {
   });
 
   test("signature from a different key reports an identity mismatch", () => {
-    // The right digest, signed by another key.
-    const digest = advanceVectorDigest({ scheme: EIP191, identity: ethAddress }, NONCE, pre, post).digest;
-    const other = signDigestEip191(new Uint8Array(32).fill(0x44), digest);
+    // The right message, signed by another key.
+    const message = advanceMessage([{ scheme: EIP191, identity: ethAddress, nonce: NONCE }], pre, post);
+    const other = signMessageEip191(new Uint8Array(32).fill(0x44), message);
     expect(() =>
       verifyAdvanceSignature({ scheme: EIP191, identity: ethAddress }, NONCE, pre, post, other)
     ).toThrow(IdentityMismatchError);
   });
 });
 
-// ── Cross-language digest pin ────────────────────────────────────────
+// ── Cross-language message pin ────────────────────────────────────────
 
 /**
- * Digest of the deterministic layout in `fixedIxLists` (ed25519 identity
+ * Message of the deterministic layout in `fixedIxLists` (ed25519 identity
  * from seed 0x42·32, nonce 0x01·32, no fee payer, its Verify at index 1, the advance at index 2).
  * `crates/core/tests/verify.rs` pins the SAME constant — if either
  * implementation drifts (hashing, sysvar serialization, flag promotion,
  * index footer), its half of the pin breaks.
  */
-const PINNED_DIGEST_HEX =
-  "2a84d5a61a29a78c4d8ecd15856a818d99761017745410d72b05a9a209a5a9cc";
+const PINNED_MESSAGE_HEX =
+  "385258013a3af0543a9984867200e5bb56a8195aee0c2ce90984ec17271c9bff";
 
-describe("cross-language digest pin", () => {
-  test("digest matches the constant pinned by the Rust suite", () => {
+describe("cross-language message pin", () => {
+  test("message matches the constant pinned by the Rust suite", () => {
     const key = new Uint8Array(32).fill(0x42);
     const pubkey = ed25519Identity(key);
     const { pre, post } = fixedIxLists();
 
-    const digest = advanceVectorDigest({ scheme: ED25519, identity: pubkey }, NONCE, pre, post).digest;
-    expect(bytesToHex(digest)).toBe(PINNED_DIGEST_HEX);
+    const message = advanceMessage([{ scheme: ED25519, identity: pubkey, nonce: NONCE }], pre, post);
+    expect(bytesToHex(message)).toBe(PINNED_MESSAGE_HEX);
 
-    // And the pinned digest is exactly what a signer commits to.
+    // And the pinned message is exactly what a signer commits to.
     const advance = signAdvanceInstructionsEd25519(key, NONCE, pre, post);
     const verified = verifyAdvanceSignature({ scheme: ED25519, identity: pubkey }, NONCE, pre, post, sigOf(advance));
-    expect(bytesToHex(verified)).toBe(PINNED_DIGEST_HEX);
+    expect(bytesToHex(verified)).toBe(PINNED_MESSAGE_HEX);
   });
 });
 
 // ── Revocation (inert advance) ───────────────────────────────────────
 
 /**
- * Revocation digest for (ed25519 identity from seed 0x42·32, nonce
+ * Revocation message for (ed25519 identity from seed 0x42·32, nonce
  * 0x01·32): an inert advance, empty pre/post, no fee payer.
  * `crates/core/tests/verify.rs` pins the SAME constant — if either
  * implementation drifts, its half of the pin breaks.
  */
-const PINNED_REVOCATION_DIGEST_HEX =
-  "ff993fc05330f763351e888d9ad39922d824a780b3291ee9da59881eae5379db";
+const PINNED_REVOCATION_MESSAGE_HEX =
+  "9a52b56ac77637fe473bb2a931867751c4713c542e6f4974e8a84defdd19431a";
 
 describe("revocation (inert advance)", () => {
   test("round trip + cross-language pin", () => {
@@ -369,9 +368,9 @@ describe("revocation (inert advance)", () => {
     // A revocation is just an advance with empty pre/post, so it verifies
     // through the ordinary advance verifier with empty arrays.
     const revocation = signAdvanceInstructionsEd25519(key, NONCE, [], []);
-    const digest = verifyAdvanceSignature({ scheme: ED25519, identity: pubkey }, NONCE, [], [], sigOf(revocation));
+    const message = verifyAdvanceSignature({ scheme: ED25519, identity: pubkey }, NONCE, [], [], sigOf(revocation));
 
-    expect(bytesToHex(digest)).toBe(bytesToHex(advanceVectorDigest({ scheme: ED25519, identity: pubkey }, NONCE, [], []).digest));
-    expect(bytesToHex(digest)).toBe(PINNED_REVOCATION_DIGEST_HEX);
+    expect(bytesToHex(message)).toBe(bytesToHex(advanceMessage([{ scheme: ED25519, identity: pubkey, nonce: NONCE }], [], [])));
+    expect(bytesToHex(message)).toBe(PINNED_REVOCATION_MESSAGE_HEX);
   });
 });

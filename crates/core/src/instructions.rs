@@ -93,23 +93,22 @@ impl<'a> AdvanceSigner<'a> {
 }
 
 /// One signer of an advance with its signature, over
-/// [`signed`](crate::signed) of its [`signer_digest`](crate::signer_digest).
+/// [`signed`](crate::signed) of the advance's message.
 pub type Signed<'a> = (AdvanceSigner<'a>, &'a [u8]);
 
 /// Build the instructions of an advance: the `Verify` of each signer, in
 /// order, then the `advance`. Put them together, in this order, after the
-/// transaction's `pre_instructions`. Every signer signs its own
-/// [`signer_digest`](crate::signer_digest) of the one `message`, their
-/// [`advance_message`](crate::advance_message). The advance moves the
-/// nonces; pair it with [`create_passthrough_instruction`] to act.
+/// transaction's `pre_instructions`. Every signer signs the one `message`,
+/// their [`advance_message`](crate::advance_message). The advance moves the
+/// nonces to it; pair it with [`create_passthrough_instruction`] to act.
 ///
 /// `valid_until` is the last slot the transaction may land in, for every
 /// signer: after it, `Advance` fails with `VectorError::Expired`. The message
 /// covers it, so no one can extend it without every signer signing again.
 /// `None` for no expiry.
 ///
-/// A `Verify`'s accounts, read-only: `[vector_pda, message, nonce_account?]`.
-/// The message is an address only: no account is there. Its data: `[0]`, or
+/// A `Verify`'s accounts, read-only: `[vector_pda, message]`. The message
+/// is an address only: no account is there. Its data: `[0]`, or
 /// `[1, ...next_key]`, then the signature.
 pub fn create_advance_instructions(
     valid_until: Option<u64>,
@@ -121,26 +120,25 @@ pub fn create_advance_instructions(
         .iter()
         .map(|(signer, signature)| {
             let (vector, _) = find_vector_pda(signer.scheme, signer.identity);
-            let accounts = [
-                Some(vector),
-                Some(Address::from(*message)),
-                signer.nonce_account,
-            ];
-            let mut data = vec![!signer.next_key.is_empty() as u8];
-            data.extend_from_slice(signer.next_key);
-            data.extend_from_slice(signature);
             Instruction {
                 program_id: signer.scheme.verifier,
-                accounts: accounts
-                    .into_iter()
-                    .flatten()
-                    .map(|account| AccountMeta::new_readonly(account, false))
-                    .collect(),
-                data,
+                accounts: vec![
+                    AccountMeta::new_readonly(vector, false),
+                    AccountMeta::new_readonly(Address::from(*message), false),
+                ],
+                data: [&verify_data(signer), *signature].concat(),
             }
         })
         .chain([advance_instruction(valid_until, &signers)])
         .collect()
+}
+
+/// What a signer's `Verify` holds before its signature, which the message
+/// covers: whether a next key follows, and that key.
+pub(crate) fn verify_data(signer: &AdvanceSigner) -> Vec<u8> {
+    let mut data = vec![!signer.next_key.is_empty() as u8];
+    data.extend_from_slice(signer.next_key);
+    data
 }
 
 /// The `advance` itself, which the message covers.

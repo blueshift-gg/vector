@@ -4,7 +4,7 @@ use mollusk_svm::{program::keyed_account_for_system_program, result::Check};
 use solana_account::Account;
 use solana_address::Address;
 use vector_core::{
-    advance_vector_digest, create_close_subinstruction, create_initialize_secp256k1_ecdsa,
+    advance_message, create_close_subinstruction, create_initialize_secp256k1_ecdsa,
     create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda,
     secp256k1_compressed_pubkey, sign_advance_instructions_secp256k1_ecdsa, AdvanceSigner,
     PassthroughSigner, PROGRAM_ID, SECP256K1,
@@ -67,10 +67,9 @@ fn advance_empty() {
 
     let advance_ixs = sign_advance_instructions_secp256k1_ecdsa(&key, &NONCE, &[], &[], None, None);
 
-    let (_, next_nonce) = advance_vector_digest(
+    let next_nonce = advance_message(
         None,
-        &AdvanceSigner::new(&SECP256K1, &identity),
-        &NONCE,
+        &[(AdvanceSigner::new(&SECP256K1, &identity), NONCE)],
         &[],
         &[],
         None,

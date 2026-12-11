@@ -53,6 +53,6 @@ pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
         .try_into()
         .map_err(|_| ProgramError::InvalidInstructionData)?;
     Secp256k1EcdsaSignature(signature)
-        .verify::<Sha256, CompressedPoint>(&signed(entry.digest), key)
+        .verify::<Sha256, CompressedPoint>(&signed(entry.message), key)
         .map_err(|_| ProgramError::MissingRequiredSignature)
 }

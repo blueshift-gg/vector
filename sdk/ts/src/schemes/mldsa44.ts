@@ -13,7 +13,7 @@ import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 
 import { Scheme, checkEntry } from "../scheme.js";
 import { createInitializeFromInstructions, createAdvanceInstructions } from "../instructions.js";
-import { advanceVectorDigest, signedMessage } from "../digest.js";
+import { advanceMessage, signed } from "../message.js";
 import { bytesEqual } from "../bytes.js";
 
 /** ML-DSA-44 public key length. */
@@ -38,7 +38,7 @@ export const MLDSA44: Scheme = {
     // The empty context, as on chain.
     return (
       bytesEqual(mldsa44Identity(publicKey), identity) &&
-      ml_dsa44.verify(entry.signature, signedMessage(entry.digest), publicKey)
+      ml_dsa44.verify(entry.signature, signed(entry.message), publicKey)
     );
   },
 };
@@ -167,11 +167,11 @@ export function createInitializeMlDsa44(
 }
 
 /**
- * Sign one signer's digest (`signerDigest`) with an ML-DSA-44 keypair:
- * `"vector:" || digest`, empty context. For an advance with several signers.
+ * Sign an advance's message (`advanceMessage`) with an ML-DSA-44 keypair:
+ * `"vector:" || message`, empty context. For an advance with several signers.
  */
-export function signDigestMlDsa44(keypair: MlDsa44Keypair, digest: Uint8Array): Uint8Array {
-  return Uint8Array.from(ml_dsa44.sign(signedMessage(digest), keypair.secretKey));
+export function signMessageMlDsa44(keypair: MlDsa44Keypair, message: Uint8Array): Uint8Array {
+  return Uint8Array.from(ml_dsa44.sign(signed(message), keypair.secretKey));
 }
 
 /**
@@ -191,15 +191,14 @@ export function signAdvanceInstructionsMlDsa44(
   validUntil?: bigint | number
 ): TransactionInstruction[] {
   const identity = mldsa44Identity(keypair.publicKey);
-  const { message, digest } = advanceVectorDigest(
-    { scheme: MLDSA44, identity },
-    nonce,
+  const message = advanceMessage(
+    [{ scheme: MLDSA44, identity, nonce }],
     preInstructions,
     postInstructions,
     feePayer,
     validUntil
   );
-  const signature = signDigestMlDsa44(keypair, digest);
+  const signature = signMessageMlDsa44(keypair, message);
   return createAdvanceInstructions(
     message,
     [{ scheme: MLDSA44, identity, signature }],
