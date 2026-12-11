@@ -2,7 +2,7 @@
 
 use core::mem::{align_of, size_of, MaybeUninit};
 
-use pinocchio::{account::RefMut, error::ProgramError, sysvars::slot_hashes, AccountView};
+use pinocchio::{account::RefMut, error::ProgramError, sysvars::slot_hashes, AccountView, Address};
 
 use crate::error::VectorError;
 
@@ -37,7 +37,7 @@ pub const VECTOR_SEED: &[u8] = b"vector";
 pub struct VectorAccount {
     pub nonce: [u8; 32],
     pub seed: [u8; 32],
-    pub verifier: [u8; 32],
+    pub verifier: Address,
     pub created: [u8; 8],
     pub bump: u8,
     pub system_bump: u8,
@@ -75,7 +75,7 @@ impl VectorAccount {
             // SAFETY: the header is plain bytes.
             .and_then(|header| unsafe { cast::<Self>(header) })
             .ok_or(ProgramError::InvalidAccountData)?;
-        if header.verifier == [0; 32] {
+        if header.verifier == Address::default() {
             return Err(ProgramError::InvalidAccountData);
         }
         Ok(header)
@@ -162,7 +162,7 @@ pub const NONCE_TAG: &[u8] = b"nonce";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NonceAccount {
     pub nonce: [u8; 32],
-    pub vector: [u8; 32],
+    pub vector: Address,
     pub created: [u8; 8],
 }
 
@@ -187,7 +187,7 @@ impl NonceAccount {
     /// `vector`, past the slot it was created in.
     pub fn borrow<'a>(
         account: &'a mut AccountView,
-        vector: &[u8; 32],
+        vector: &Address,
         slot: u64,
     ) -> Result<RefMut<'a, Self>, ProgramError> {
         let nonce = Self::load(account)?;

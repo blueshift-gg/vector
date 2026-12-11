@@ -5,7 +5,7 @@ use pinocchio::{
         instructions::{Instructions, IntrospectedInstruction},
         Sysvar,
     },
-    AccountView, ProgramResult,
+    AccountView, Address, ProgramResult,
 };
 use solana_nostd_sha256::hashv;
 use vector_verifier::Entry;
@@ -156,7 +156,7 @@ impl<'a> Advance<'a> {
             let (nonce, rest) = rest.split_at_mut(has_nonce as usize);
             accounts = rest;
 
-            let address = vector.address().to_bytes();
+            let address = *vector.address();
             let listed = (0..advance.num_account_metas())
                 .filter(|&index| is_account(&advance, index, &address))
                 .count();
@@ -180,7 +180,7 @@ impl<'a> Advance<'a> {
             // verifier's own.
             let verified = instructions.load_instruction_at(verify.into())?;
             verify += 1;
-            if verified.get_program_id().as_array() != &header.verifier
+            if verified.get_program_id() != &header.verifier
                 || !is_account(&verified, 0, &address)
                 || !verified
                     .get_instruction_account_at(1)
@@ -219,8 +219,8 @@ impl<'a> Advance<'a> {
 }
 
 /// Whether the account at `index` of `instruction` is the one at `address`.
-fn is_account(instruction: &IntrospectedInstruction, index: usize, address: &[u8; 32]) -> bool {
+fn is_account(instruction: &IntrospectedInstruction, index: usize, address: &Address) -> bool {
     instruction
         .get_instruction_account_at(index)
-        .is_ok_and(|account| account.key.as_array() == address)
+        .is_ok_and(|account| &account.key == address)
 }

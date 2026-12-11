@@ -60,7 +60,7 @@ use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
 pub struct Initialize<'a> {
     payer: &'a AccountView,
     vector: &'a mut AccountView,
-    verifier: &'a [u8; 32],
+    verifier: Address,
     identity: &'a [u8],
     source: Option<&'a AccountView>,
 }
@@ -79,7 +79,8 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Initialize<'a> {
         // not a vector account.
         let (verifier, identity) = data
             .split_first_chunk()
-            .filter(|(verifier, _)| **verifier != [0; 32])
+            .map(|(verifier, identity)| (Address::from(*verifier), identity))
+            .filter(|(verifier, _)| *verifier != Address::default())
             .ok_or(ProgramError::InvalidInstructionData)?;
         // One identity: the source's, or the parameter.
         if source.is_some() && !identity.is_empty() {
@@ -102,14 +103,14 @@ impl<'a> Initialize<'a> {
     pub fn process(&mut self) -> ProgramResult {
         let source = self.source.map(AccountView::try_borrow).transpose()?;
         let identity = source.as_deref().unwrap_or(self.identity);
-        let seed = hashv(&[self.verifier, identity]);
+        let seed = hashv(&[self.verifier.as_ref(), identity]);
         let len = VectorAccount::HEADER_LEN + identity.len();
 
         if self.vector.owned_by(&crate::ID) {
             // It waits for the rest of an identity: this one, of the same
             // verifier, as the call that created it.
             let waiting = *VectorAccount::unfinished(&mut self.vector.try_borrow_mut()?)?.0;
-            if waiting.verifier != [0; 32] {
+            if waiting.verifier != Address::default() {
                 return Err(ProgramError::AccountAlreadyInitialized);
             }
             if waiting.seed != seed {
@@ -128,7 +129,7 @@ impl<'a> Initialize<'a> {
             .ok_or(ProgramError::InvalidAccountData)?;
         stored.copy_from_slice(fits);
         if rest.is_empty() {
-            account.verifier = *self.verifier;
+            account.verifier = self.verifier;
             account.nonce = hashv(&[&seed, &latest_slot_hash()?]);
             account.created = Clock::get()?.slot.to_le_bytes();
         }

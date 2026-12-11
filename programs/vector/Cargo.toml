@@ -14,7 +14,7 @@ no-entrypoint = []
 [dependencies]
 pinocchio = { workspace = true, features = ["account-resize", "cpi"] }
 pinocchio-system = { workspace = true, features = ["account-resize"] }
-solana-address = { workspace = true, features = ["curve25519"] }
+solana-address = { workspace = true, features = ["copy", "curve25519"] }
 solana-nostd-sha256 = { workspace = true }
 vector-verifier = { workspace = true }
 

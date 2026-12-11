@@ -1,7 +1,7 @@
 use pinocchio::{
     error::ProgramError,
     sysvars::{clock::Clock, Sysvar},
-    AccountView, ProgramResult,
+    AccountView, Address, ProgramResult,
 };
 use solana_nostd_sha256::hashv;
 
@@ -33,7 +33,7 @@ use crate::state::{latest_slot_hash, NonceAccount, VectorAccount, NONCE_TAG};
 /// - Vector: a vector account
 pub struct InitializeNonce<'a> {
     nonce: &'a mut AccountView,
-    vector: [u8; 32],
+    vector: Address,
 }
 
 impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for InitializeNonce<'a> {
@@ -56,14 +56,14 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for InitializeNonce<'a> {
             return Err(ProgramError::InvalidAccountData);
         }
         // A vector address is never zero, so a zero one is a new account.
-        if NonceAccount::load(nonce)?.vector != [0; 32] {
+        if NonceAccount::load(nonce)?.vector != Address::default() {
             return Err(ProgramError::AccountAlreadyInitialized);
         }
         VectorAccount::load(vector)?;
 
         Ok(Self {
             nonce,
-            vector: vector.address().to_bytes(),
+            vector: *vector.address(),
         })
     }
 }
@@ -72,9 +72,9 @@ impl<'a> InitializeNonce<'a> {
     pub const DISCRIMINATOR: &'a u8 = &5;
 
     pub fn process(&mut self) -> ProgramResult {
-        let address = self.nonce.address().to_bytes();
+        let address = *self.nonce.address();
         *NonceAccount::load(self.nonce)? = NonceAccount {
-            nonce: hashv(&[NONCE_TAG, &address, &latest_slot_hash()?]),
+            nonce: hashv(&[NONCE_TAG, address.as_ref(), &latest_slot_hash()?]),
             vector: self.vector,
             created: Clock::get()?.slot.to_le_bytes(),
         };

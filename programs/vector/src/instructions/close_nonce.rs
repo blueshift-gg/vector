@@ -51,7 +51,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for CloseNonce<'a> {
         // Only a vector account signs here: a nonce account's own keypair
         // can sign too, and it is not one.
         VectorAccount::load(vector)?;
-        NonceAccount::borrow(nonce, &vector.address().to_bytes(), Clock::get()?.slot)?;
+        NonceAccount::borrow(nonce, vector.address(), Clock::get()?.slot)?;
         Ok(Self { nonce, receiver })
     }
 }
