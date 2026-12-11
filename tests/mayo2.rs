@@ -14,6 +14,7 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_mayo2::{Mayo2Pubkey, MAYO2_PREPARED_PUBKEY_LEN};
+use solana_program_error::ProgramError;
 use vector_core::{
     advance_message, create_advance_instructions, create_initialize_instruction, find_vector_pda,
     AdvanceSigner, VectorAccount,
@@ -208,4 +209,44 @@ fn register_then_advance() {
         pieces[pieces.len() - 1],
         pieces.iter().sum::<u64>()
     );
+}
+
+/// A first `Initialize` carrying the public key and then bytes of the
+/// caller's choosing never makes an account: the verifier expands only an
+/// account created with exactly the public key. 7,200 extra bytes are the
+/// most an account's first 10 KiB leaves room for.
+#[test]
+fn an_account_created_with_more_than_the_public_key_never_completes() {
+    for extra in [1, 1024, 7200] {
+        let mut registration = Registration::new();
+        let mut key = registration.pk.to_vec();
+        key.resize(key.len() + extra, 0);
+        let (vector, _) = find_vector_pda(&MAYO2, &key);
+        registration.accounts[1].0 = vector;
+        let mut first = registration.first.clone();
+        first.accounts[1].pubkey = vector;
+        first.data = [&first.data[..1], &key].concat();
+        let mut later = registration.later.clone();
+        later.accounts[1].pubkey = vector;
+
+        let result = registration
+            .mollusk
+            .process_instruction(&first, &registration.accounts);
+        if result.program_result.is_ok() {
+            // No room for an `Expand` in the first call: every later one
+            // refuses, and the account never gets a nonce.
+            let result = registration
+                .mollusk
+                .process_instruction(&later, &result.resulting_accounts);
+            assert_eq!(
+                result.program_result,
+                mollusk_svm::result::ProgramResult::Failure(ProgramError::InvalidAccountData)
+            );
+            continue;
+        }
+        assert_eq!(
+            result.program_result,
+            mollusk_svm::result::ProgramResult::Failure(ProgramError::InvalidAccountData)
+        );
+    }
 }

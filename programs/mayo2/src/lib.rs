@@ -22,7 +22,7 @@ use solana_address::declare_id;
 use solana_mayo2::{
     Mayo2PreparedPubkey, Mayo2Pubkey, Mayo2Signature, MAYO2_PREPARED_PUBKEY_LEN, MAYO2_PUBKEY_LEN,
 };
-use vector_verifier::{signed, Entry, EXPAND_LEN, IDENTITY};
+use vector_verifier::{created_with, signed, Entry, EXPAND_LEN, IDENTITY};
 
 #[cfg(not(feature = "no-entrypoint"))]
 mod entrypoint {
@@ -50,23 +50,28 @@ const _: () = assert!((IDENTITY + PUBLIC_KEY_LEN).is_multiple_of(8));
 struct Piece([u8; EXPAND_LEN]);
 
 pub fn process_instruction(
-    _program_id: &Address,
+    program_id: &Address,
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
     match accounts {
-        [vector] => expand(vector),
+        [vector] => expand(program_id, vector),
         _ => vector_verifier::verify(accounts, instruction_data, verify),
     }
 }
 
 /// `Expand`: return what follows the identity `vector` holds so far.
-fn expand(vector: &AccountView) -> ProgramResult {
+fn expand(program_id: &Address, vector: &AccountView) -> ProgramResult {
     let account = vector.try_borrow()?;
     let (public_key, prepared) = account
         .get(IDENTITY..)
         .and_then(|identity| identity.split_at_checked(PUBLIC_KEY_LEN))
         .ok_or(ProgramError::InvalidAccountData)?;
+    // Created with exactly the public key, so all that follows it is what
+    // this returned: see `vector_verifier::created_with`.
+    if !created_with(&account, program_id, public_key) {
+        return Err(ProgramError::InvalidAccountData);
+    }
     let public_key =
         Mayo2Pubkey::try_from_slice(public_key).map_err(|_| ProgramError::InvalidAccountData)?;
 
