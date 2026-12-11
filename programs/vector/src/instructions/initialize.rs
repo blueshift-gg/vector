@@ -46,21 +46,21 @@ use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
 /// 1. payer:           [signer, mut]
 /// 2. vector:          [mut]
 /// 3. system_program:  [executable]
-/// 4. source:          optional: its data is the identity
+/// 4. verifier:        the program that checks the key's signatures
+/// 5. source:          optional: its data is the identity
 ///
 /// Parameters:
 ///
-/// - verifier: the address of the program that checks the key's signatures
-/// - identity: the key, as that verifier reads it; empty with a source
+/// - identity: the key, as the verifier reads it; empty with a source
 ///
 /// Account Checks:
 /// - Vector: at the address derived from the verifier and the identity
-/// - Source: none, since the address commits to what it holds
+/// - Verifier, Source: none, since the address commits to both
 /// - Payer, SystemProgram: no need to check since the CPIs fail
 pub struct Initialize<'a> {
     payer: &'a AccountView,
     vector: &'a mut AccountView,
-    verifier: Address,
+    verifier: &'a Address,
     identity: &'a [u8],
     source: Option<&'a AccountView>,
 }
@@ -69,29 +69,29 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Initialize<'a> {
     type Error = ProgramError;
 
     fn try_from((data, accounts): (&'a [u8], &'a mut [AccountView])) -> Result<Self, Self::Error> {
-        let (payer, vector, source) = match accounts {
-            [payer, vector, _system_program] => (payer, vector, None),
-            [payer, vector, _system_program, source] => (payer, vector, Some(&*source)),
+        let (payer, vector, verifier, source) = match accounts {
+            [payer, vector, _system_program, verifier] => (payer, vector, verifier, None),
+            [payer, vector, _system_program, verifier, source] => {
+                (payer, vector, verifier, Some(&*source))
+            }
             _ => return Err(ProgramError::NotEnoughAccountKeys),
         };
 
         // The zero address verifies nothing, and marks an account that is
         // not a vector account.
-        let (verifier, identity) = data
-            .split_first_chunk()
-            .map(|(verifier, identity)| (Address::from(*verifier), identity))
-            .filter(|(verifier, _)| *verifier != Address::default())
-            .ok_or(ProgramError::InvalidInstructionData)?;
+        if verifier.address() == &Address::default() {
+            return Err(ProgramError::IncorrectProgramId);
+        }
         // One identity: the source's, or the parameter.
-        if source.is_some() && !identity.is_empty() {
+        if source.is_some() && !data.is_empty() {
             return Err(ProgramError::InvalidInstructionData);
         }
 
         Ok(Self {
             payer,
             vector,
-            verifier,
-            identity,
+            verifier: verifier.address(),
+            identity: data,
             source,
         })
     }
@@ -129,7 +129,7 @@ impl<'a> Initialize<'a> {
             .ok_or(ProgramError::InvalidAccountData)?;
         stored.copy_from_slice(fits);
         if rest.is_empty() {
-            account.verifier = self.verifier;
+            account.verifier = *self.verifier;
             account.nonce = hashv(&[&seed, &latest_slot_hash()?]);
             account.created = Clock::get()?.slot.to_le_bytes();
         }

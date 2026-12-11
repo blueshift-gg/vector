@@ -237,6 +237,7 @@ fn keys_at_the_generator_initialize_and_sign() {
                 (payer, Account::new(1_000_000_000, 0, &system)),
                 (vector, Account::default()),
                 (system, system_account),
+                (SECP256K1, Account::default()),
             ],
         );
         assert!(result.program_result.is_ok(), "{identity:02x?}");

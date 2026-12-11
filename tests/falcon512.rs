@@ -104,6 +104,7 @@ fn initialize() {
         (payer, payer_account),
         (vector, Account::default()),
         (system_program, system_program_account),
+        (FALCON512, Account::default()),
     ];
 
     let result = mollusk.process_and_validate_instruction(

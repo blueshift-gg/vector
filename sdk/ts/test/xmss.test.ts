@@ -25,7 +25,7 @@ test("XMSS account and rotation message match Rust", () => {
 
   const initialize = createInitializeXmss(receiver, publicKey);
   expect(initialize.keys[1].pubkey.toString()).toBe(pda.toString());
-  expect(Array.from(initialize.data)).toEqual([2, ...XMSS.toBytes(), ...identity]);
+  expect(Array.from(initialize.data)).toEqual([2, ...identity]);
   expect(Array.from(identity)).toEqual([...publicKey, 0, 0, 0, 0]);
 
   const nextKey = xmssNextKey(new Uint8Array(41).fill(7), 0);

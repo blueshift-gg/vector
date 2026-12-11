@@ -16,10 +16,10 @@ use crate::scheme::{
 /// Build an `initialize` instruction for `identity`: the key the account is
 /// created with, as its verifier reads it.
 ///
-/// Accounts: `[payer, vector_pda, system_program]`. The program creates the
-/// account through the System program, so it has to be passed.
+/// Accounts: `[payer, vector_pda, system_program, verifier]`. The program
+/// creates the account through the System program, so it has to be passed.
 ///
-/// Data: `[INITIALIZE_DISCRIMINATOR, ...verifier, ...identity]`.
+/// Data: `[INITIALIZE_DISCRIMINATOR, ...identity]`.
 pub fn create_initialize_instruction(
     payer: &Address,
     scheme: &Address,
@@ -32,8 +32,9 @@ pub fn create_initialize_instruction(
             AccountMeta::new(*payer, true),
             AccountMeta::new(vector, false),
             AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+            AccountMeta::new_readonly(*scheme, false),
         ],
-        data: [&[INITIALIZE_DISCRIMINATOR], scheme.as_ref(), identity].concat(),
+        data: [&[INITIALIZE_DISCRIMINATOR], identity].concat(),
     }
 }
 
@@ -42,9 +43,9 @@ pub fn create_initialize_instruction(
 /// filled. An account grows by 10,240 bytes an instruction, so this is the
 /// same instruction as many times as that takes, for one transaction.
 ///
-/// Accounts: `[payer, vector_pda, system_program, source]`.
+/// Accounts: `[payer, vector_pda, system_program, verifier, source]`.
 ///
-/// Data: `[INITIALIZE_DISCRIMINATOR, ...verifier]`.
+/// Data: `[INITIALIZE_DISCRIMINATOR]`.
 pub fn create_initialize_from_instructions(
     payer: &Address,
     scheme: &Address,

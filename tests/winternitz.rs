@@ -73,6 +73,7 @@ fn initialize_and_client_encoding() {
         (payer, Account::new(1_000_000_000, 0, &system)),
         (vector, Account::default()),
         (system, system_account),
+        (WINTERNITZ, Account::default()),
     ];
     let initialize = create_initialize_winternitz(&payer, &public_key);
     let result = mollusk.process_and_validate_instruction(

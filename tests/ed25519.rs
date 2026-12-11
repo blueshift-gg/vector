@@ -46,6 +46,7 @@ fn initialize() {
         (payer, payer_account),
         (vector, vector_account),
         (system_program, system_program_account),
+        (ED25519, Account::default()),
     ];
 
     mollusk.process_and_validate_instruction(
@@ -357,6 +358,7 @@ fn initialize_a_funded_address() {
                 (payer, Account::new(1_000_000_000, 0, &system_program)),
                 (vector, Account::new(at_address, 0, &system_program)),
                 (system_program, system_program_account.clone()),
+                (ED25519, Account::default()),
             ],
             &[
                 Check::success(),

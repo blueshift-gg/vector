@@ -23,7 +23,7 @@ test("Winternitz account and rotation message match Rust", () => {
 
   const initialize = createInitializeWinternitz(receiver, publicKey);
   expect(initialize.keys[1].pubkey.toString()).toBe(pda.toString());
-  expect(Array.from(initialize.data)).toEqual([2, ...WINTERNITZ.toBytes(), ...identity]);
+  expect(Array.from(initialize.data)).toEqual([2, ...identity]);
 
   const nextKey = new Uint8Array(41).fill(7);
   const passthrough = createPassthroughInstruction([{ scheme: WINTERNITZ, identity }], [

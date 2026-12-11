@@ -33,8 +33,8 @@ export const MAX_PERMITTED_DATA_INCREASE = 10240;
  * Build an `initialize` instruction for `identity`: the key the account is
  * created with, as its verifier reads it.
  *
- * Accounts: `[payer, vector_pda, system_program]`.
- * Data: `[INITIALIZE_DISCRIMINATOR, ...verifier, ...identity]`.
+ * Accounts: `[payer, vector_pda, system_program, verifier]`.
+ * Data: `[INITIALIZE_DISCRIMINATOR, ...identity]`.
  */
 export function createInitializeInstruction(
   payer: PublicKey,
@@ -48,8 +48,9 @@ export function createInitializeInstruction(
       { pubkey: payer, isSigner: true, isWritable: true },
       { pubkey: vectorPda, isSigner: false, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: scheme, isSigner: false, isWritable: false },
     ],
-    data: concatBytes(Uint8Array.of(INITIALIZE_DISCRIMINATOR), scheme.toBytes(), identity),
+    data: concatBytes(Uint8Array.of(INITIALIZE_DISCRIMINATOR), identity),
   });
 }
 
@@ -59,8 +60,8 @@ export function createInitializeInstruction(
  * filled. An account grows by 10,240 bytes an instruction, so this is the
  * same instruction as many times as that takes, for one transaction.
  *
- * Accounts: `[payer, vector_pda, system_program, source]`.
- * Data: `[INITIALIZE_DISCRIMINATOR, ...verifier]`.
+ * Accounts: `[payer, vector_pda, system_program, verifier, source]`.
+ * Data: `[INITIALIZE_DISCRIMINATOR]`.
  */
 export function createInitializeFromInstructions(
   payer: PublicKey,

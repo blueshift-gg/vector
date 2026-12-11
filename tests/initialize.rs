@@ -87,6 +87,8 @@ impl Upload {
                 (vector, Account::new(at_address, 0, &system_program)),
                 (system_program, system_program_account),
                 (source, source_account),
+                (SCHEME, Account::default()),
+                (FALCON512, Account::default()),
             ],
         }
     }
@@ -249,12 +251,12 @@ fn initialize_refuses_a_later_source_that_holds_anything_else() {
         }
         // The same source, under another verifier.
         let mut other_verifier = upload.calls[0].clone();
-        other_verifier.data[1..].copy_from_slice(FALCON512.as_ref());
+        other_verifier.accounts[3].pubkey = FALCON512;
         upload.refuses(&other_verifier, ProgramError::InvalidSeeds);
         // And under none.
         let mut no_verifier = upload.calls[0].clone();
-        no_verifier.data[1..].fill(0);
-        upload.refuses(&no_verifier, ProgramError::InvalidInstructionData);
+        no_verifier.accounts[3].pubkey = Address::default();
+        upload.refuses(&no_verifier, ProgramError::IncorrectProgramId);
         // No source: an identity in the data, of some other key.
         let mut in_data = create_initialize_instruction(&upload.payers[0], &SCHEME, &[7; 32]);
         in_data.accounts[1].pubkey = upload.vector;
@@ -279,7 +281,7 @@ fn initialize_refuses_a_vector_that_is_not_the_address_of_the_verifier_and_the_s
     upload.refuses_source(identity[..GROWTH].to_vec(), ProgramError::InvalidSeeds);
 
     let mut other_verifier = upload.calls[0].clone();
-    other_verifier.data[1..].copy_from_slice(FALCON512.as_ref());
+    other_verifier.accounts[3].pubkey = FALCON512;
     upload.refuses(&other_verifier, ProgramError::InvalidSeeds);
 
     // Another address, with nothing at it.

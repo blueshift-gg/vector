@@ -35,6 +35,7 @@ fn initialize() {
         (payer, payer_account),
         (vector, vector_account),
         (system_program, system_program_account),
+        (EIP191, Account::default()),
     ];
 
     mollusk.process_and_validate_instruction(

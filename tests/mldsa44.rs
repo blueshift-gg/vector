@@ -83,6 +83,10 @@ impl Registration {
                 (scratch, Account::default()),
                 (vector, Account::default()),
                 (system_program, system_program_account),
+                (
+                    MLDSA44,
+                    mollusk_svm::program::create_program_account_loader_v3(&MLDSA44),
+                ),
             ],
             mollusk,
             sk,

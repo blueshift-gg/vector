@@ -653,6 +653,7 @@ fn closes<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Signatur
             (payer, Account::new(1_000_000_000, 0, &system)),
             (vector, Account::default()),
             (system, system_account),
+            (*scheme, Account::default()),
         ],
     );
     assert!(

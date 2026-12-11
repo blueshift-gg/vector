@@ -412,19 +412,19 @@ Two verifiers cannot share an address: the seed takes in the verifier, so the sa
 A Vector account is created via the `initialize` instruction. It allocates the `112 + identity_len` byte PDA.
 
 ```
-accounts: [payer, vector, system_program]
-data:     [2, verifier[32], identity]
+accounts: [payer, vector, system_program, verifier]
+data:     [2, identity]
 ```
 
 It refuses the zero address as a verifier, and a `vector` that is not the address of this verifier and identity.
 An address that already holds lamports can still be initialized: the payer
 funds only the shortfall.
 
-**An identity too long for a transaction** (ML-DSA-44's) is the data of a fourth account, the *source*, which its verifier filled:
+**An identity too long for a transaction** (ML-DSA-44's) is the data of a fifth account, the *source*, which its verifier filled:
 
 ```
-accounts: [payer, vector, system_program, source]
-data:     [2, verifier[32]]
+accounts: [payer, vector, system_program, verifier, source]
+data:     [2]
 ```
 
 The runtime lets an account grow by 10,240 bytes an instruction, so the same instruction is repeated, in one transaction, until the account holds the whole identity. The first creates the account, with the rent for all of it; each one checks that `sha256(verifier || source data)` is the seed of the address, and copies as much as fits. Nothing about the source is trusted or checked beyond that hash: the address commits to what it holds.
@@ -533,7 +533,7 @@ The message computed at sign time **is** the nonce after that advance lands, so 
 
 ## Build
 
-Build each program with `cargo build-sbf --arch v0 --manifest-path programs/<name>/Cargo.toml`: `vector`, and the verifiers `ed25519`, `secp256k1`, `eip191`, `falcon512`, `mldsa44`, `winternitz` and `xmss`. The Vector program is 38,880 bytes. The `--arch v0` matters from `cargo-build-sbf` 4.4 on, which builds SBPF v3 by default: dependencies call `sol_sha256`, `sol_keccak256`, `sol_curve_multiscalar_mul` and `sol_secp256k1_recover` as dynamic syscalls, which a v3 build does not link. None is deployed.
+Build each program with `cargo build-sbf --arch v0 --manifest-path programs/<name>/Cargo.toml`: `vector`, and the verifiers `ed25519`, `secp256k1`, `eip191`, `falcon512`, `mldsa44`, `winternitz` and `xmss`. The Vector program is 38,864 bytes. The `--arch v0` matters from `cargo-build-sbf` 4.4 on, which builds SBPF v3 by default: dependencies call `sol_sha256`, `sol_keccak256`, `sol_curve_multiscalar_mul` and `sol_secp256k1_recover` as dynamic syscalls, which a v3 build does not link. None is deployed.
 
 ## License
 MIT

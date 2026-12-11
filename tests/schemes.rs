@@ -50,6 +50,7 @@ fn initialize(
             (payer, Account::new(1_000_000_000, 0, &system_program)),
             (initialize.accounts[1].pubkey, Account::default()),
             (system_program, system_program_account),
+            (*scheme, Account::default()),
         ],
     )
 }
@@ -97,24 +98,7 @@ fn initialize_refuses_the_zero_verifier() {
     let scheme = Address::default();
     assert_eq!(
         initialize(&scheme, None).program_result,
-        ProgramResult::Failure(ProgramError::InvalidInstructionData)
-    );
-    // And data too short to name a verifier.
-    let (system_program, system_program_account) = keyed_account_for_system_program();
-    let payer = Address::new_unique();
-    let mut short = create_initialize_instruction(&payer, &ED25519, &[]);
-    short.data.pop();
-    let result = mollusk().process_instruction(
-        &short,
-        &[
-            (payer, Account::new(1_000_000_000, 0, &system_program)),
-            (short.accounts[1].pubkey, Account::default()),
-            (system_program, system_program_account),
-        ],
-    );
-    assert_eq!(
-        result.program_result,
-        ProgramResult::Failure(ProgramError::InvalidInstructionData)
+        ProgramResult::Failure(ProgramError::IncorrectProgramId)
     );
 }
 

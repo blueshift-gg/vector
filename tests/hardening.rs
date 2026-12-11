@@ -441,7 +441,7 @@ fn initialize_refuses_the_zero_verifier() {
     for (scheme, expected) in [
         (
             &nobody,
-            mollusk_svm::result::ProgramResult::Failure(ProgramError::InvalidInstructionData),
+            mollusk_svm::result::ProgramResult::Failure(ProgramError::IncorrectProgramId),
         ),
         (&ED25519, mollusk_svm::result::ProgramResult::Success),
     ] {
@@ -451,6 +451,7 @@ fn initialize_refuses_the_zero_verifier() {
             (payer, Account::new(1_000_000_000, 0, &system)),
             (vector, Account::default()),
             (system, system_account.clone()),
+            (*scheme, Account::default()),
         ];
         let result = mollusk().process_instruction(&init, &accounts);
         assert_eq!(result.program_result, expected);
