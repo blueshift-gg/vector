@@ -100,50 +100,35 @@ impl<'a> Advance<'a> {
         }
 
         let instructions = Instructions::try_from(self.instructions_sysvar)?;
-        let index = instructions.load_current_index();
+        let index = usize::from(instructions.load_current_index());
+        let advance = instructions.load_instruction_at(index)?;
         // The `Verify`s are the instructions right before this one, one for each
         // signer. The signers are the accounts that are not nonce accounts.
         let signers = self.vectors.iter().filter(|a| !NonceAccount::is(a)).count();
-        let mut verify = u16::try_from(signers)
-            .ok()
-            .and_then(|signers| index.checked_sub(signers))
-            .ok_or(ProgramError::MissingRequiredSignature)?;
-        let advance = instructions.load_instruction_at(index.into())?;
+        if signers > index {
+            return Err(ProgramError::MissingRequiredSignature);
+        }
+        let mut verify = index - signers;
 
         // The message every `Verify` names, read from the first. It is only a
         // claim until the hash below is complete and equal to it. The accounts
         // are written before that comparison: if it fails, the transaction fails
         // and none of those writes is kept.
         let named = instructions
-            .load_instruction_at(verify.into())?
+            .load_instruction_at(verify)?
             .get_instruction_account_at(1)?
             .key
             .to_bytes();
-        // The sysvar starts with the number of instructions and the offset of
-        // each (u16 LE each). The instructions follow, and the index of the one
-        // that is running comes last. Hashed here: from the first instruction up
-        // to the first `Verify`, and from this instruction to the end.
         let sysvar = self.instructions_sysvar.try_borrow()?;
-        let start = |index: u16| {
-            let offset = sysvar.get(2 + 2 * usize::from(index)..)?.first_chunk()?;
-            Some(usize::from(u16::from_le_bytes(*offset)))
-        };
-        let (Some(before), Some(after)) = (
-            start(0)
-                .zip(start(verify))
-                .and_then(|(first, verify)| sysvar.get(first..verify)),
-            start(index).and_then(|advance| sysvar.get(advance..)),
-        ) else {
+        let Some(transaction) = without_verifies(&sysvar, verify, index) else {
             return Err(ProgramError::InvalidInstructionData);
         };
-        let mut message = hashv(&[before, after]);
+        let mut message = hashv(&transaction);
 
-        let mut accounts = &mut *self.vectors;
-        while let [vector, rest @ ..] = core::mem::take(&mut accounts) {
+        let mut accounts = self.vectors.iter_mut().peekable();
+        while let Some(vector) = accounts.next() {
             // A nonce account right after the vector is the one it signs over.
-            let has_nonce = rest.first().is_some_and(NonceAccount::is);
-            let (nonce, rest) = rest.split_at_mut(has_nonce.into());
-            accounts = rest;
+            let nonce = accounts.next_if(|next| NonceAccount::is(next));
 
             let address = *vector.address();
             // Listed once: its one signature is for the whole transaction.
@@ -153,10 +138,10 @@ impl<'a> Advance<'a> {
             if listed != 1 {
                 return Err(VectorError::ListedTwice.into());
             }
-            let mut external = nonce
-                .first_mut()
-                .map(|nonce| NonceAccount::borrow(nonce, &address, slot))
-                .transpose()?;
+            let mut external = match nonce {
+                Some(nonce) => Some(NonceAccount::borrow(nonce, &address, slot)?),
+                None => None,
+            };
             if !vector.owned_by(&crate::ID) {
                 return Err(ProgramError::InvalidAccountOwner);
             }
@@ -168,7 +153,7 @@ impl<'a> Advance<'a> {
             // each part of one is either checked here or hashed below. The message
             // account's writable flag would be neither, so it must be off.
             // Accounts after the first two are the verifier's own business.
-            let verified = instructions.load_instruction_at(verify.into())?;
+            let verified = instructions.load_instruction_at(verify)?;
             verify += 1;
             if verified.get_program_id() != &header.verifier
                 || !is_account(&verified, 0, &address)
@@ -207,6 +192,24 @@ impl<'a> Advance<'a> {
         }
         Ok(())
     }
+}
+
+/// The transaction as the instructions sysvar holds it, without the
+/// instructions from `first_verify` up to `advance`.
+///
+/// The sysvar starts with the number of instructions and the offset of each
+/// (u16 LE each). The instructions follow, and the index of the one that is
+/// running comes last. So the two parts are: from the first instruction up to
+/// the first `Verify`, and from `advance` to the end.
+fn without_verifies(sysvar: &[u8], first_verify: usize, advance: usize) -> Option<[&[u8]; 2]> {
+    let start = |index: usize| {
+        let offset = sysvar.get(2 + 2 * index..)?.first_chunk()?;
+        Some(usize::from(u16::from_le_bytes(*offset)))
+    };
+    Some([
+        sysvar.get(start(0)?..start(first_verify)?)?,
+        sysvar.get(start(advance)?..)?,
+    ])
 }
 
 /// Whether the account at `index` of `instruction` is the one at `address`.
