@@ -51,6 +51,9 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for InitializeNonce<'a> {
             return Err(ProgramError::InvalidInstructionData);
         }
 
+        // Validates the nonce account: a signer, the program's and of a nonce
+        // account's length, and not initialized yet.
+
         if !nonce.is_signer() {
             return Err(ProgramError::MissingRequiredSignature);
         }
@@ -63,6 +66,8 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for InitializeNonce<'a> {
         if nonce_account.is_initialized() {
             return Err(ProgramError::AccountAlreadyInitialized);
         }
+
+        // Validates the vector account.
 
         check_account_owner(vector)?;
         // SAFETY: Scoped immutable borrow of the vector account data. The
@@ -80,6 +85,8 @@ impl<'a> InitializeNonce<'a> {
     pub const DISCRIMINATOR: &'a u8 = &5;
 
     pub fn process(&mut self) -> ProgramResult {
+        // Writes the first nonce, the vector and the slot.
+
         let address = *self.nonce.address();
         // SAFETY: Single mutable borrow of the nonce account data. No other
         // borrow of account data is alive.
@@ -87,6 +94,7 @@ impl<'a> InitializeNonce<'a> {
         nonce.nonce = hashv(&[NONCE_TAG, address.as_ref(), &latest_slot_hash()?]);
         nonce.vector = self.vector;
         nonce.set_created(Clock::get()?.slot);
+
         Ok(())
     }
 }

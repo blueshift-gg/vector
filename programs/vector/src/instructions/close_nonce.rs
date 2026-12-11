@@ -46,17 +46,21 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for CloseNonce<'a> {
             return Err(ProgramError::InvalidInstructionData);
         }
 
-        // `VectorAccount::load` and `NonceAccount::borrow` say what each of
-        // these checks rules out.
+        // Validates the vector account. The signer must be a vector account:
+        // see `VectorAccount::load`.
+
         check_account_owner(vector)?;
         // SAFETY: Scoped immutable borrow of the vector account data. No other
         // borrow of account data is alive.
         unsafe { VectorAccount::load(vector.borrow_unchecked())? };
 
+        // Validates the nonce account: see `validate_nonce_account`.
+
         // SAFETY: Scoped immutable borrow of the nonce account data. No other
         // borrow of account data is alive.
         let nonce_account = unsafe { NonceAccount::load_unchecked(nonce.borrow_unchecked())? };
         validate_nonce_account(nonce_account, vector.address(), Clock::get()?.slot)?;
+
         Ok(Self { nonce, receiver })
     }
 }

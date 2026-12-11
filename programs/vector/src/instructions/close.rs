@@ -45,7 +45,8 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Close<'a> {
             return Err(ProgramError::InvalidInstructionData);
         }
 
-        // The signer must be a vector account: see `VectorAccount::load`.
+        // Validates the vector account. The signer must be a vector account:
+        // see `VectorAccount::load`.
         //
         // It does not close in the slot it was created in. Its first nonce is
         // made of its seed and the latest slot hash, so an account closed and
@@ -58,6 +59,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Close<'a> {
         if created >= Clock::get()?.slot {
             return Err(VectorError::FreshVector.into());
         }
+
         Ok(Self { vector, receiver })
     }
 }

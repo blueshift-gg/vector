@@ -38,27 +38,30 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Withdraw<'a> {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
 
-        // The receiver is not checked: any account can be credited, and one
+        // Validates the vector account. It must be a signer, and a vector
+        // account: see `VectorAccount::load`.
+        //
+        // The receiver is not validated: any account can be credited, and one
         // that is the vector itself moves nothing.
+
         if !vector.is_signer() {
             return Err(ProgramError::MissingRequiredSignature);
         }
-
-        // The signer must be a vector account: see `VectorAccount::load`.
         check_account_owner(vector)?;
         // SAFETY: Scoped immutable borrow of the vector account data. No other
         // borrow of account data is alive.
         unsafe { VectorAccount::load(vector.borrow_unchecked())? };
 
-        let lamports = u64::from_le_bytes(
-            data.try_into()
-                .map_err(|_| ProgramError::InvalidInstructionData)?,
-        );
+        // Validates the instruction data.
+
+        let Ok(lamports) = <[u8; 8]>::try_from(data) else {
+            return Err(ProgramError::InvalidInstructionData);
+        };
 
         Ok(Self {
             vector,
             receiver,
-            lamports,
+            lamports: u64::from_le_bytes(lamports),
         })
     }
 }
@@ -67,18 +70,29 @@ impl<'a> Withdraw<'a> {
     pub const DISCRIMINATOR: &'a u8 = &3;
 
     pub fn process(&mut self) -> ProgramResult {
-        // Only what the account holds above its rent. So it is never emptied,
-        // which would be a `Close` without its check of the slot the account
-        // was created in.
+        // Validates the amount: only what the account holds above its rent.
+        // So it is never emptied, which would be a `Close` without its check
+        // of the slot the account was created in.
+
         let rent = Rent::get()?.try_minimum_balance(self.vector.data_len())?;
         if self.lamports > self.vector.lamports().saturating_sub(rent) {
             return Err(ProgramError::InsufficientFunds);
         }
 
+        // Moves the lamports out of the vector account.
+        //
+        // Note: The subtraction cannot underflow, since the amount is at most
+        // what the account holds above its rent.
         self.vector
             .set_lamports(self.vector.lamports() - self.lamports);
+
+        // Moves the lamports to the receiver.
+        //
+        // Note: The addition cannot overflow, since the total lamports supply
+        // is bound to `u64::MAX`.
         self.receiver
             .set_lamports(self.receiver.lamports() + self.lamports);
+
         Ok(())
     }
 }

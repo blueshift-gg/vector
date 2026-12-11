@@ -90,11 +90,16 @@ impl<'a> Initialize<'a> {
     pub fn process(&mut self) -> ProgramResult {
         // How far this instruction can grow the account. A new account has no
         // data yet, so it grows from nothing.
+        //
+        // Note: The addition cannot overflow, since an account holds at most
+        // 10 MiB.
         let limit = self.vector.data_len() + MAX_PERMITTED_DATA_INCREASE;
 
         if self.vector.owned_by(&crate::ID) {
-            // The account exists. It must be incomplete, and is continued only
-            // with the verifier it was created with, and without a key.
+            // Validates the vector account. It exists, so it must be incomplete,
+            // and is continued only with the verifier it was created with, and
+            // without a key.
+
             // SAFETY: Scoped mutable borrow of the vector account data. No
             // other borrow of account data is alive.
             let (waiting, _) =
@@ -109,11 +114,14 @@ impl<'a> Initialize<'a> {
                 return Err(ProgramError::InvalidInstructionData);
             }
         } else {
+            // Creates the vector account.
+
             self.create()?;
         }
 
-        // Ask the verifier's `Expand` for what follows the identity so far, as
-        // long as the account can still take a whole answer.
+        // Appends what the verifier's `Expand` returns to the identity so far,
+        // as long as the account can still take a whole answer.
+
         let vector = *self.vector.address();
         let expand = InstructionView {
             program_id: &self.verifier,
@@ -141,8 +149,10 @@ impl<'a> Initialize<'a> {
             unsafe { self.vector.borrow_unchecked_mut()[len..].copy_from_slice(more.as_slice()) };
         };
 
-        // Each call leaves the account with the rent for its length now. The
-        // next call may be another payer's, in another transaction.
+        // Tops up the rent. Each call leaves the account with the rent for its
+        // length now: the next call may be another payer's, in another
+        // transaction.
+
         let shortfall = Rent::get()?
             .try_minimum_balance(self.vector.data_len())?
             .saturating_sub(self.vector.lamports());
@@ -155,6 +165,8 @@ impl<'a> Initialize<'a> {
             .invoke()?;
         }
 
+        // Writes the first nonce and the slot, once the identity is complete.
+
         if complete {
             // SAFETY: Single mutable borrow of the vector account data, after
             // every CPI. No other borrow of account data is alive.
@@ -163,10 +175,11 @@ impl<'a> Initialize<'a> {
             account.nonce = hashv(&[&account.seed, &latest_slot_hash()?]);
             account.set_created(Clock::get()?.slot);
         }
+
         Ok(())
     }
 
-    /// Create the account holding the key, at the address derived from
+    /// Creates the account holding the key, at the address derived from
     /// `SHA256(verifier || key)`. The address commits to both.
     fn create(&mut self) -> ProgramResult {
         let seed = hashv(&[self.verifier.as_ref(), self.key]);
@@ -193,6 +206,8 @@ impl<'a> Initialize<'a> {
             &[Signer::from(&seeds)],
         )?;
 
+        // Writes the header and the key.
+
         let (_, system_bump) = Address::find_program_address(&[address.as_ref()], &crate::ID);
 
         // SAFETY: Single mutable borrow of the vector account data, after the
@@ -203,7 +218,10 @@ impl<'a> Initialize<'a> {
         account.verifier = self.verifier;
         account.bump = bump;
         account.system_bump = system_bump;
+        // Note: The lengths are equal, since the account was created with the
+        // header's length and the key's.
         identity.copy_from_slice(self.key);
+
         Ok(())
     }
 }

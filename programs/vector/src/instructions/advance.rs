@@ -70,13 +70,17 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Advance<'a> {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
 
-        // Account Checks: `Instructions` checks the sysvar's address.
+        // The sysvar's address is validated by `Instructions`, in `process`.
+
         if vectors.is_empty() {
             return Err(ProgramError::NotEnoughAccountKeys);
         }
 
-        let valid_until = <[u8; VALID_UNTIL_LEN]>::try_from(data)
-            .map_err(|_| ProgramError::InvalidInstructionData)?;
+        // Validates the instruction data.
+
+        let Ok(valid_until) = <[u8; VALID_UNTIL_LEN]>::try_from(data) else {
+            return Err(ProgramError::InvalidInstructionData);
+        };
 
         Ok(Self {
             vectors,
@@ -90,25 +94,29 @@ impl<'a> Advance<'a> {
     pub const DISCRIMINATOR: &'a u8 = &0;
 
     pub fn process(&mut self) -> ProgramResult {
-        // Checked before anything is hashed, so an expired transaction fails
-        // cheaply.
+        // Validates the slot, before anything is hashed, so an expired
+        // transaction fails cheaply.
+
         let slot = Clock::get()?.slot;
         if slot > self.valid_until {
             return Err(VectorError::Expired.into());
         }
 
+        // Finds the `Verify`s: the instructions right before this one, one for
+        // each signer. The signers are the accounts that are not nonce accounts.
+
         let instructions = Instructions::try_from(self.instructions_sysvar)?;
         let index = usize::from(instructions.load_current_index());
         let advance = instructions.load_instruction_at(index)?;
-        // The `Verify`s are the instructions right before this one, one for each
-        // signer. The signers are the accounts that are not nonce accounts.
         let signers = self.vectors.iter().filter(|a| !is_nonce_account(a)).count();
         if signers > index {
             return Err(ProgramError::MissingRequiredSignature);
         }
+        // Note: The subtraction cannot underflow, since `signers` is at most
+        // `index`.
         let mut verify = index - signers;
 
-        // The message every `Verify` names, read from the first. It is only a
+        // Reads the message every `Verify` names, from the first. It is only a
         // claim until the hash below is complete and equal to it. The accounts
         // are written before that comparison: if it fails, the transaction fails
         // and none of those writes is kept.
@@ -117,11 +125,16 @@ impl<'a> Advance<'a> {
             .get_instruction_account_at(1)?
             .key
             .to_bytes();
+
+        // Hashes the transaction, without the `Verify`s.
+
         let sysvar = self.instructions_sysvar.try_borrow()?;
         let Some(transaction) = without_verifies(&sysvar, verify, index) else {
             return Err(ProgramError::InvalidInstructionData);
         };
         let mut message = hashv(&transaction);
+
+        // Validates and advances each signer.
 
         let mut accounts = self.vectors.iter_mut().peekable();
         while let Some(vector) = accounts.next() {
@@ -129,13 +142,19 @@ impl<'a> Advance<'a> {
             let nonce = accounts.next_if(|next| is_nonce_account(next));
 
             let address = *vector.address();
-            // Listed once: its one signature is for the whole transaction.
+
+            // Validates that the vector is listed once: its one signature is
+            // for the whole transaction.
+
             let listed = (0..advance.num_account_metas())
                 .filter(|&index| is_account(&advance, index, &address))
                 .count();
             if listed != 1 {
                 return Err(VectorError::ListedTwice.into());
             }
+
+            // Validates the nonce account: see `validate_nonce_account`.
+
             if let Some(nonce) = &nonce {
                 // SAFETY: Scoped immutable borrow of the nonce account data. The
                 // only other borrow alive is the instructions sysvar's, and it
@@ -143,6 +162,9 @@ impl<'a> Advance<'a> {
                 let nonce = unsafe { NonceAccount::load_unchecked(nonce.borrow_unchecked())? };
                 validate_nonce_account(nonce, &address, slot)?;
             }
+
+            // Validates the vector account.
+
             check_account_owner(vector)?;
             // SAFETY: Single mutable borrow of the vector account data. The only
             // other borrow alive is the instructions sysvar's, which is another
@@ -150,11 +172,12 @@ impl<'a> Advance<'a> {
             let (header, identity) =
                 unsafe { VectorAccount::load_mut(vector.borrow_unchecked_mut())? };
 
-            // This signer's `Verify` must be of its verifier, on this account and
-            // on the message. The `Verify`s are not part of what is hashed, so
+            // Validates this signer's `Verify`: of its verifier, on this account
+            // and on the message. The `Verify`s are not part of what is hashed, so
             // each part of one is either checked here or hashed below. The message
             // account's writable flag would be neither, so it must be off.
             // Accounts after the first two are the verifier's own business.
+
             let verified = instructions.load_instruction_at(verify)?;
             verify += 1;
             if verified.get_program_id() != &header.verifier
@@ -169,7 +192,9 @@ impl<'a> Advance<'a> {
             let entry = Entry::parse(&named, data, identity.len())
                 .ok_or(ProgramError::InvalidInstructionData)?;
 
-            // The nonce this signature is over, and where the next one is stored.
+            // Finds the nonce this signature is over, and where the next one is
+            // stored.
+
             let (nonce, next) = match nonce {
                 Some(nonce) => {
                     // SAFETY: Single mutable borrow of the nonce account data.
@@ -184,26 +209,37 @@ impl<'a> Advance<'a> {
                 }
                 None => (header.nonce, &mut header.nonce),
             };
-            // Hash in that nonce and the `Verify`'s data without the signature.
-            // A next key is part of that data, so the message covers it.
+
+            // Hashes in that nonce and the `Verify`'s data without the
+            // signature. A next key is part of that data, so the message covers
+            // it.
+            //
+            // Note: The subtraction cannot underflow, since the signature is a
+            // part of `data`.
             let signed = &data[..data.len() - entry.signature.len()];
             message = hashv(&[&message, &nonce, signed]);
 
+            // Stores the next key, if one was sent, and the next nonce.
+
             if let Some(next_key) = entry.next_key {
-                // As long as the identity: `parse` took that many.
+                // Note: The lengths are equal, since `parse` took as many bytes
+                // as the identity is long.
                 identity.copy_from_slice(next_key);
             }
             *next = named;
         }
 
+        // Validates that the hash is the message every signer signed.
+
         if message != named {
             return Err(ProgramError::MissingRequiredSignature);
         }
+
         Ok(())
     }
 }
 
-/// The transaction as the instructions sysvar holds it, without the
+/// Returns the transaction as the instructions sysvar holds it, without the
 /// instructions from `first_verify` up to `advance`.
 ///
 /// The sysvar starts with the number of instructions and the offset of each

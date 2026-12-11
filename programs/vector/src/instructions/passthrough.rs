@@ -98,6 +98,8 @@ impl<'a> Passthrough<'a> {
     pub const DISCRIMINATOR: &'a u8 = &1;
 
     pub fn process(&self) -> ProgramResult {
+        // Finds the transaction's first `Advance`.
+
         let instructions = Instructions::try_from(self.instructions_sysvar)?;
         let advance = (0..instructions.load_current_index())
             .filter_map(|index| instructions.load_instruction_at(index.into()).ok())
@@ -107,8 +109,9 @@ impl<'a> Passthrough<'a> {
             })
             .ok_or(VectorError::NotAdvanced)?;
 
-        // Each signer's header is checked against that `Advance`, and copied:
+        // Validates each signer against that `Advance`, and copies its header:
         // the signing seeds then point at bytes no invoked program can change.
+
         let mut headers = [const { MaybeUninit::uninit() }; MAX_SIGNERS];
         let headers = fill(
             &mut headers,
@@ -137,6 +140,8 @@ impl<'a> Passthrough<'a> {
                 ),
             )?;
 
+        // Invokes each instruction.
+
         let Some((num_instructions, mut data)) = self.instructions.split_first() else {
             return Err(ProgramError::InvalidInstructionData);
         };
@@ -161,9 +166,12 @@ impl<'a> Passthrough<'a> {
             invoke(program, instruction_accounts, instruction_data, authorities)?;
         }
 
+        // Validates that no data and no account is left over.
+
         if !data.is_empty() || !accounts.is_empty() {
             return Err(ProgramError::InvalidInstructionData);
         }
+
         Ok(())
     }
 }
@@ -225,7 +233,7 @@ impl<'a> Authority<'a> {
     }
 }
 
-/// Invoke one instruction, each authority signing wherever it appears: at
+/// Invokes one instruction, each authority signing wherever it appears: at
 /// most `MAX_STATIC_CPI_ACCOUNTS` (64) accounts, all on the stack.
 #[inline(never)]
 fn invoke(
@@ -279,7 +287,7 @@ fn call(
     invoke_signed_with_bounds::<MAX_STATIC_CPI_ACCOUNTS, _>(instruction, accounts, signers)
 }
 
-/// Write `items` to the front of `buffer` and return them, or the first
+/// Writes `items` to the front of `buffer` and returns them, or the first
 /// error. More items than `buffer` holds is `InvalidArgument`.
 fn fill<T>(
     buffer: &mut [MaybeUninit<T>],

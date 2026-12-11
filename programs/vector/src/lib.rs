@@ -36,25 +36,28 @@ pub fn process_instruction(
     instruction_data: &[u8],
 ) -> ProgramResult {
     match instruction_data.split_first() {
-        // Signing: verify the transaction, then act for the account.
+        // 0 - Advance
         Some((Advance::DISCRIMINATOR, data)) => Advance::try_from((data, accounts))?.process(),
+        // 1 - Passthrough
         Some((Passthrough::DISCRIMINATOR, data)) => {
             Passthrough::try_from((data, accounts))?.process()
         }
-
-        // Account lifecycle.
+        // 2 - Initialize
         Some((Initialize::DISCRIMINATOR, data)) => {
             Initialize::try_from((data, accounts))?.process()
         }
+        // 3 - Withdraw
         Some((Withdraw::DISCRIMINATOR, data)) => Withdraw::try_from((data, accounts))?.process(),
+        // 4 - Close
         Some((Close::DISCRIMINATOR, data)) => Close::try_from((data, accounts))?.process(),
+        // 5 - InitializeNonce
         Some((InitializeNonce::DISCRIMINATOR, data)) => {
             InitializeNonce::try_from((data, accounts))?.process()
         }
+        // 6 - CloseNonce
         Some((CloseNonce::DISCRIMINATOR, data)) => {
             CloseNonce::try_from((data, accounts))?.process()
         }
-
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
