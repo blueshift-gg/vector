@@ -788,3 +788,83 @@ fn advance_with_mldsa44_and_ed25519_needs_both_signatures() {
     without_ed25519.remove(1);
     refused(&without_ed25519, 1);
 }
+
+/// A first `Initialize` stores whatever key it carries. One carrying the
+/// public key and then polynomials of the caller's choosing would read as a
+/// prepared key already under way, and the rest would be appended to it: an
+/// account showing this public key with a prepared key that is not its own.
+/// The verifier refuses to expand an account not created with exactly the
+/// public key, so such an account never gets a nonce. The most a first call
+/// can carry is 8 polynomials: an account grows by 10 KiB at most in one
+/// instruction.
+#[test]
+fn an_account_created_with_more_than_the_public_key_never_completes() {
+    for polynomials in [1, 8] {
+        let mut registration = Registration::new();
+        let mut key = registration.pk.to_vec();
+        key.resize(key.len() + polynomials * 1024, 0);
+        let (vector, _) = find_vector_pda(&MLDSA44, &key);
+        registration.accounts[VECTOR].0 = vector;
+        let mut first = registration.instructions[0].clone();
+        let mut next = registration.instructions[1].clone();
+        first.accounts[1].pubkey = vector;
+        next.accounts[1].pubkey = vector;
+        first.data = [&first.data[..1], &key].concat();
+
+        // With one, the first call's own `Expand` refuses. With eight, there
+        // is no room for one, so the account is created; every later call
+        // refuses.
+        if polynomials == 1 {
+            assert_eq!(
+                registration.send(&first),
+                ProgramResult::Failure(ProgramError::InvalidAccountData)
+            );
+            continue;
+        }
+        assert_eq!(registration.send(&first), ProgramResult::Success);
+        assert_eq!(
+            registration.send(&next),
+            ProgramResult::Failure(ProgramError::InvalidAccountData)
+        );
+        assert_eq!(registration.vector().data[..32], [0; 32]);
+    }
+}
+
+/// Anyone can open the account for a known public key: `Initialize` needs
+/// no signature. Whoever sends which calls, the account ends with the key
+/// prepared as its owner would have, and only the owner's key advances it.
+/// The owner's own registration then fails, as it carries the key to an
+/// account that exists; the remaining calls, without it, complete it.
+#[test]
+fn an_account_opened_by_someone_else_holds_its_owners_key() {
+    for calls in [1, 2, 3] {
+        let mut registration = Registration::new();
+        let stranger = registration.accounts[OTHER_PAYER].0;
+        for call in &registration.instructions.clone()[..calls] {
+            let mut call = call.clone();
+            call.accounts[0] = AccountMeta::new(stranger, true);
+            assert_eq!(registration.send(&call), ProgramResult::Success);
+        }
+
+        let owners = registration.mollusk.process_transaction_instructions(
+            &registration.instructions,
+            &registration.accounts,
+            None,
+        );
+        assert!(owners.program_result.is_err());
+        while registration.vector().data[..32] == [0; 32] {
+            let next = registration.instructions[1].clone();
+            assert_eq!(registration.send(&next), ProgramResult::Success);
+        }
+
+        let prepared = VerifyingKey::<false>::from_bytes(&registration.pk).prepare();
+        assert_eq!(
+            registration.vector().data[VectorAccount::HEADER_LEN..],
+            [&registration.pk[..], prepared.as_bytes()].concat()
+        );
+        assert_eq!(
+            registration.advance().program_result,
+            TransactionProgramResult::Success
+        );
+    }
+}

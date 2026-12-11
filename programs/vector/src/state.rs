@@ -50,6 +50,8 @@ const _: () = assert!(align_of::<VectorAccount>() == 1 && align_of::<NonceAccoun
 // longer than a nonce account, so the length tells the two apart: neither
 // loads as the other.
 const _: () = assert!(VectorAccount::HEADER_LEN == vector_verifier::IDENTITY);
+// The seed is where the verifiers read it.
+const _: () = assert!(core::mem::offset_of!(VectorAccount, seed) == vector_verifier::SEED.start);
 const _: () = assert!(VectorAccount::HEADER_LEN > NonceAccount::LEN);
 
 impl VectorAccount {

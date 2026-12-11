@@ -30,10 +30,15 @@
 //! identity is then complete. The account's length tells the verifier how far
 //! along it is. Most verifiers add nothing, which [`verify`] answers for
 //! them. One whose verification needs the key expanded (ML-DSA-44's) returns
-//! the expansion a piece at a time, each computed from the account alone.
+//! the expansion a piece at a time, each computed from the key the account
+//! was created with. It checks that key with [`created_with`] first: the
+//! first `Initialize` stores whatever it carries, so an account could start
+//! as the key and then bytes of its creator's choosing, which would read as
+//! an expansion already under way.
 #![no_std]
 
-use pinocchio::{error::ProgramError, AccountView, ProgramResult};
+use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
+use solana_nostd_sha256::hashv;
 
 /// What every signature starts with. A key signs `vector:` and then the
 /// message, never the message alone, so a signature made for some other
@@ -56,6 +61,16 @@ pub fn signed(message: &[u8; 32]) -> [u8; SIGNED_LEN] {
 /// multiple of 8, as account data is aligned, so a verifier may read the
 /// identity in place.
 pub const IDENTITY: usize = 112;
+
+/// Where a vector account holds its seed: `SHA256(verifier || key)` of the
+/// key its first `Initialize` carried. The account's address commits to it.
+pub const SEED: core::ops::Range<usize> = 32..64;
+
+/// Whether the vector account holding `account` was created with exactly
+/// `key`, for the verifier at `verifier`.
+pub fn created_with(account: &[u8], verifier: &Address, key: &[u8]) -> bool {
+    account.get(SEED) == Some(&hashv(&[verifier.as_ref(), key])[..])
+}
 
 /// The most an `Expand` returns: all the return data the runtime carries.
 pub const EXPAND_LEN: usize = pinocchio::cpi::MAX_RETURN_DATA;
