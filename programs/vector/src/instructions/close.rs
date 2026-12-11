@@ -4,12 +4,12 @@ use pinocchio::{
     AccountView, ProgramResult,
 };
 
-use crate::{error::VectorError, instructions::drain, state::VectorAccount};
+use crate::{error::VectorError, instructions::close_account, state::VectorAccount};
 
 /// # Close
 ///
-/// Send all of a vector account's lamports to the receiver, which removes the
-/// account. Nothing else does: `Withdraw` always leaves some.
+/// Close a vector account, sending all of its lamports to the receiver.
+/// Nothing else removes one: `Withdraw` leaves it its rent.
 ///
 /// It runs inside a `Passthrough`, which is what makes the vector a signer.
 ///
@@ -59,7 +59,6 @@ impl<'a> Close<'a> {
     pub const DISCRIMINATOR: &'a u8 = &4;
 
     pub fn process(&mut self) -> ProgramResult {
-        drain(self.vector, self.receiver);
-        Ok(())
+        close_account(self.vector, self.receiver)
     }
 }

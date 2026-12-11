@@ -240,7 +240,12 @@ fn close_via_advance() {
         &accounts,
         &[
             Check::success(),
-            Check::account(&vector).lamports(0).build(),
+            // Empty and the System program's: no longer an account of Vector's.
+            Check::account(&vector)
+                .lamports(0)
+                .space(0)
+                .owner(&Address::default())
+                .build(),
             Check::account(&eoa)
                 .lamports(eoa_starting_lamports + vector_lamports)
                 .build(),

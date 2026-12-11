@@ -1,4 +1,4 @@
-use pinocchio::{error::ProgramError, AccountView};
+use pinocchio::{error::ProgramError, AccountView, ProgramResult};
 
 pub mod advance;
 pub use advance::{Advance, NEVER_EXPIRES, VALID_UNTIL_LEN};
@@ -39,9 +39,10 @@ fn top_level_only() -> Result<(), ProgramError> {
     Ok(())
 }
 
-/// Send all of `account`'s lamports to `receiver`. The runtime removes an
-/// account that has none when the transaction ends.
-fn drain(account: &mut AccountView, receiver: &mut AccountView) {
+/// Close `account`: its lamports go to `receiver`, and it is left empty and
+/// the System program's, so nothing later in the transaction takes it for an
+/// account of this program.
+fn close_account(account: &mut AccountView, receiver: &mut AccountView) -> ProgramResult {
     receiver.set_lamports(receiver.lamports() + account.lamports());
-    account.set_lamports(0);
+    account.close()
 }
