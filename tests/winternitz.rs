@@ -56,7 +56,8 @@ fn initialize_and_client_encoding() {
             &[passthrough],
             None,
             None,
-        ),
+        )
+        .1,
         [
             117, 233, 168, 103, 158, 189, 224, 48, 156, 51, 115, 174, 96, 216, 236, 129, 46, 20,
             169, 193, 31, 170, 101, 223, 223, 21, 80, 249, 46, 1, 186, 51
@@ -114,7 +115,7 @@ fn signature_binds_withdrawal_and_rejects_replay() {
     let withdraw = create_withdraw_subinstruction(&WINTERNITZ, &identity, &receiver, 5_000_000);
     let passthrough = create_passthrough_instruction(&WINTERNITZ, &identity, &[withdraw]);
     let next_key = [7; 41];
-    let digest = rotating_advance_vector_digest(
+    let (message, digest) = rotating_advance_vector_digest(
         &WINTERNITZ,
         &NONCE,
         &identity,
@@ -133,7 +134,7 @@ fn signature_binds_withdrawal_and_rejects_replay() {
             &WINTERNITZ,
             &identity,
             &next_key,
-            &digest,
+            &message,
             signature,
             None,
         )
@@ -235,7 +236,7 @@ fn advance_with(
     nonce: &[u8; 32],
     next_key: &[u8],
 ) -> (TransactionProgramResult, Account, [u8; 32]) {
-    let digest = rotating_advance_vector_digest(
+    let (message, digest) = rotating_advance_vector_digest(
         &WINTERNITZ,
         nonce,
         identity,
@@ -256,7 +257,7 @@ fn advance_with(
         &WINTERNITZ,
         identity,
         next_key,
-        &digest,
+        &message,
         signature.as_bytes(),
         None,
     );
@@ -312,7 +313,7 @@ fn wrong_length_next_key_or_signature_is_refused() {
     let mollusk = mollusk();
     let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
     let account = build_vector_account(NONCE, &WINTERNITZ, &identity, rent(), &identity);
-    let digest = rotating_advance_vector_digest(
+    let (message, digest) = rotating_advance_vector_digest(
         &WINTERNITZ,
         &NONCE,
         &identity,
@@ -333,12 +334,12 @@ fn wrong_length_next_key_or_signature_is_refused() {
         &WINTERNITZ,
         &identity,
         &next_key,
-        &digest,
+        &message,
         signature.as_bytes(),
         None,
     );
-    // A `Verify` is `[digest, 1, next_key, signature]`.
-    let key_end = 33 + next_key.len();
+    // A `Verify` is `[1, next_key, signature]`.
+    let key_end = 1 + next_key.len();
     for edit in 0..4 {
         let mut invalid = advance[0].clone();
         match edit {
@@ -369,7 +370,8 @@ fn a_verify_without_a_next_key_is_refused() {
     let identity = key.verifying_key().to_bytes();
     let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
     let account = build_vector_account(NONCE, &WINTERNITZ, &identity, rent(), &identity);
-    let digest = advance_vector_digest(&WINTERNITZ, &NONCE, &identity, &[], &[], None, None);
+    let (message, digest) =
+        advance_vector_digest(&WINTERNITZ, &NONCE, &identity, &[], &[], None, None);
     let signature = key
         .sign_at(
             0,
@@ -378,8 +380,8 @@ fn a_verify_without_a_next_key_is_refused() {
         )
         .unwrap();
     let advance =
-        create_advance_instructions(&WINTERNITZ, &identity, &digest, signature.as_bytes(), None);
-    assert_eq!(advance[0].data[32], 0);
+        create_advance_instructions(&WINTERNITZ, &identity, &message, signature.as_bytes(), None);
+    assert_eq!(advance[0].data[0], 0);
     process_transaction(
         &mollusk(),
         &advance.iter().collect::<Vec<_>>(),

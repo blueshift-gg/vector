@@ -49,7 +49,7 @@ pub fn sign_advance_instructions_secp256k1_ecdsa(
     valid_until: Option<u64>,
 ) -> Vec<Instruction> {
     let identity = secp256k1_compressed_pubkey(signing_key);
-    let digest = advance_vector_digest(
+    let (message, digest) = advance_vector_digest(
         &SECP256K1,
         nonce,
         &identity,
@@ -62,5 +62,5 @@ pub fn sign_advance_instructions_secp256k1_ecdsa(
         .sign_prehash(&Sha256::digest(signed(&digest)))
         .expect("secp256k1 signing failed");
     let signature = signature.to_bytes();
-    create_advance_instructions(&SECP256K1, &identity, &digest, &signature, valid_until)
+    create_advance_instructions(&SECP256K1, &identity, &message, &signature, valid_until)
 }

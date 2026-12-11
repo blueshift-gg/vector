@@ -84,7 +84,7 @@ export function signAdvanceInstructionsWinternitz(
   feePayer?: PublicKey,
   validUntil?: bigint | number
 ): TransactionInstruction[] {
-  const digest = rotatingAdvanceVectorDigest(
+  const { message, digest } = rotatingAdvanceVectorDigest(
     WINTERNITZ,
     nonce,
     identity,
@@ -96,7 +96,8 @@ export function signAdvanceInstructionsWinternitz(
   );
   const signature = signDigestWinternitz(signer, digest);
   return createMultiAdvanceInstructions(
-    [{ scheme: WINTERNITZ, identity, nextKey, digest, signature }],
+    message,
+    [{ scheme: WINTERNITZ, identity, nextKey, signature }],
     validUntil
   );
 }

@@ -57,7 +57,8 @@ fn initialize_checks_pda() {
             &[passthrough],
             None,
             None,
-        ),
+        )
+        .1,
         [
             245, 198, 1, 163, 49, 10, 214, 84, 51, 63, 43, 205, 59, 162, 56, 134, 240, 22, 101,
             198, 8, 224, 245, 120, 181, 68, 172, 220, 213, 167, 100, 46
@@ -117,14 +118,14 @@ fn advance_rejects_replay_wrong_key_and_malformed_signatures() {
     // The same key next keeps it: leaf 0 signs, so leaf 1 is the lowest
     // that may sign next.
     let next = xmss_next_key(&public_key, signer.next_leaf() + 1);
-    let digest =
+    let (message, digest) =
         rotating_advance_vector_digest(&XMSS, &NONCE, &identity, &next, &[], &[], None, None);
     let signature = signer.sign(&crate::common::signed_hash(&digest)).unwrap();
     let advance = create_rotating_advance_instructions(
         &XMSS,
         &identity,
         &next,
-        &digest,
+        &message,
         signature.as_bytes(),
         None,
     );
@@ -188,7 +189,7 @@ fn advance_rejects_replay_wrong_key_and_malformed_signatures() {
         ),
     ] {
         let invalid =
-            create_rotating_advance_instructions(&XMSS, &identity, &next, &digest, bytes, None);
+            create_rotating_advance_instructions(&XMSS, &identity, &next, &message, bytes, None);
         process_transaction(
             &mollusk,
             &refs(&invalid),
@@ -223,7 +224,7 @@ fn advance_binds_and_authorizes_withdrawal() {
     let passthrough = create_passthrough_instruction(&XMSS, &identity, &[withdraw]);
     // The advance names the leaf after the one that signs it.
     let next = xmss_next_key(&public_key, signer.next_leaf() + 1);
-    let digest = rotating_advance_vector_digest(
+    let (message, digest) = rotating_advance_vector_digest(
         &XMSS,
         &NONCE,
         &identity,
@@ -239,7 +240,7 @@ fn advance_binds_and_authorizes_withdrawal() {
         &XMSS,
         &identity,
         &next,
-        &digest,
+        &message,
         signature.as_bytes(),
         None,
     );
@@ -285,7 +286,7 @@ fn advance_at(
     next: (&[u8; 41], u32),
 ) -> (TransactionProgramResult, Account, [u8; 32]) {
     let next = xmss_next_key(next.0, next.1);
-    let digest =
+    let (message, digest) =
         rotating_advance_vector_digest(&XMSS, nonce, identity, &next, &[], &[], None, None);
     let signature = key
         .sign_at(
@@ -298,7 +299,7 @@ fn advance_at(
         &XMSS,
         identity,
         &next,
-        &digest,
+        &message,
         signature.as_bytes(),
         None,
     );
@@ -393,7 +394,7 @@ fn tampered_signature_fields_are_rejected_and_leave_the_account_unchanged() {
     let stored = xmss_next_key(&public_key, 1);
     let account = build_vector_account(NONCE, &XMSS, &identity, rent, &stored);
     let next = xmss_next_key(&public_key, 2);
-    let digest =
+    let (message, digest) =
         rotating_advance_vector_digest(&XMSS, &NONCE, &identity, &next, &[], &[], None, None);
     let signature = signer
         .sign(&crate::common::signed_hash(&digest))
@@ -430,8 +431,9 @@ fn tampered_signature_fields_are_rejected_and_leave_the_account_unchanged() {
             0x103 => tampered[3] ^= 2,
             _ => tampered[offset] ^= 1,
         }
-        let advance =
-            create_rotating_advance_instructions(&XMSS, &identity, &next, &digest, &tampered, None);
+        let advance = create_rotating_advance_instructions(
+            &XMSS, &identity, &next, &message, &tampered, None,
+        );
         process_transaction(
             &mollusk,
             &refs(&advance),
@@ -457,19 +459,19 @@ fn wrong_length_next_key_or_signature_is_invalid_instruction_data() {
     let (vector, _) = find_vector_pda(&XMSS, &identity);
     let account = build_vector_account(NONCE, &XMSS, &identity, rent(), &identity);
     let next = xmss_next_key(&public_key, 1);
-    let digest =
+    let (message, digest) =
         rotating_advance_vector_digest(&XMSS, &NONCE, &identity, &next, &[], &[], None, None);
     let signature = signer.sign(&crate::common::signed_hash(&digest)).unwrap();
     let advance = create_rotating_advance_instructions(
         &XMSS,
         &identity,
         &next,
-        &digest,
+        &message,
         signature.as_bytes(),
         None,
     );
-    // A `Verify` is `[digest, 1, next_key, signature]`.
-    let key_end = 33 + next.len();
+    // A `Verify` is `[1, next_key, signature]`.
+    let key_end = 1 + next.len();
     for edit in 0..4 {
         let mut invalid = advance[0].clone();
         match edit {
@@ -500,7 +502,7 @@ fn a_verify_without_a_next_key_is_refused() {
     let identity = xmss_identity(&key.verifying_key().to_bytes());
     let (vector, _) = find_vector_pda(&XMSS, &identity);
     let account = build_vector_account(NONCE, &XMSS, &identity, rent(), &identity);
-    let digest = advance_vector_digest(&XMSS, &NONCE, &identity, &[], &[], None, None);
+    let (message, digest) = advance_vector_digest(&XMSS, &NONCE, &identity, &[], &[], None, None);
     let signature = key
         .sign_at(
             0,
@@ -509,8 +511,8 @@ fn a_verify_without_a_next_key_is_refused() {
         )
         .unwrap();
     let advance =
-        create_advance_instructions(&XMSS, &identity, &digest, signature.as_bytes(), None);
-    assert_eq!(advance[0].data[32], 0);
+        create_advance_instructions(&XMSS, &identity, &message, signature.as_bytes(), None);
+    assert_eq!(advance[0].data[0], 0);
     process_transaction(
         &mollusk(),
         &refs(&advance),

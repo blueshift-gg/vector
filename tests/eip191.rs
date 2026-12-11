@@ -70,7 +70,7 @@ fn advance_empty() {
     let advance_ixs =
         sign_advance_instructions_secp256k1_eip191(&key, &NONCE, &[], &[], None, None);
 
-    let next_nonce = advance_vector_digest(&EIP191, &NONCE, &identity, &[], &[], None, None);
+    let (_, next_nonce) = advance_vector_digest(&EIP191, &NONCE, &identity, &[], &[], None, None);
     let expected_vector_data = expected_advanced_data(next_nonce, &EIP191, &identity, &identity);
 
     let accounts = vec![(vector, vector_account)];

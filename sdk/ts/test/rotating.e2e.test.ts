@@ -102,7 +102,7 @@ describe("vector-rotating", () => {
         feePayer.publicKey
       );
       // The Verify: the digest, the tag, the next key, then the signature.
-      const signature = advance[0].data.subarray(33 + pub[0].length);
+      const signature = advance[0].data.subarray(1 + pub[0].length);
       const digest = verifyAdvanceSignature(
         { scheme: WINTERNITZ, identity, nextKey: pub[signer + 1], current: await onChain(connection, pda) },
         nonce,
@@ -175,7 +175,7 @@ describe("vector-rotating", () => {
           nonce,
           [],
           post,
-          ixs[0].data.subarray(33 + identity.length),
+          ixs[0].data.subarray(1 + identity.length),
           feePayer.publicKey
         );
       return { transaction: [...ixs, ...post], check };

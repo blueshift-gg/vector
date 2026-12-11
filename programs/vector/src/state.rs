@@ -235,6 +235,6 @@ impl NonceAccount {
 
     /// What the vector's key signs over: `SHA256(nonce || vector's nonce)`.
     pub fn signed(&self, vector_nonce: &[u8; 32]) -> [u8; 32] {
-        hashv(&[&self.nonce, vector_nonce])
+        vector_verifier::signed_nonce(&self.nonce, vector_nonce)
     }
 }

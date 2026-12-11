@@ -134,7 +134,7 @@ describe("vector-ed25519", () => {
       [],
       [passthroughIx],
       feePayer.publicKey
-    );
+    ).digest;
 
     const after = await connection.getAccountInfo(vectorPda);
     expect(after).not.toBeNull();
@@ -183,7 +183,7 @@ describe("vector-ed25519", () => {
       [],
       [passthroughIx],
       feePayer.publicKey
-    );
+    ).digest;
 
     expect(Number(await connection.getBalance(systemPda))).toBe(3_000_000);
     expect(Number(await connection.getBalance(receiver))).toBe(2_000_000);

@@ -99,25 +99,27 @@ export type AdvanceSigner = {
 };
 
 /**
- * One signer of an advance with what it signed: its `signerDigest`, and its
- * signature over `signedMessage` of it.
+ * One signer of an advance with its signature, over `signedMessage` of its
+ * `signerDigest`.
  */
-export type Signed = AdvanceSigner & { digest: Uint8Array; signature: Uint8Array };
+export type Signed = AdvanceSigner & { signature: Uint8Array };
 
 /**
  * Build the instructions of an advance by one signer, whose key never
  * changes: its `Verify`, then the `advance`. Put them together, in this
  * order, after the transaction's pre-instructions. The advance moves the
  * nonce; pair it with {@link createPassthroughInstruction} to act.
+ * `message` and the digest that `signature` is over are
+ * `advanceVectorDigest`'s, made with the same `validUntil`.
  */
 export function createAdvanceInstructions(
   scheme: Scheme,
   identity: Uint8Array,
-  digest: Uint8Array,
+  message: Uint8Array,
   signature: Uint8Array,
   validUntil?: bigint | number
 ): TransactionInstruction[] {
-  return createMultiAdvanceInstructions([{ scheme, identity, digest, signature }], validUntil);
+  return createMultiAdvanceInstructions(message, [{ scheme, identity, signature }], validUntil);
 }
 
 /**
@@ -130,12 +132,13 @@ export function createRotatingAdvanceInstructions(
   scheme: Scheme,
   identity: Uint8Array,
   nextKey: Uint8Array,
-  digest: Uint8Array,
+  message: Uint8Array,
   signature: Uint8Array,
   validUntil?: bigint | number
 ): TransactionInstruction[] {
   return createMultiAdvanceInstructions(
-    [{ scheme, identity, nextKey, digest, signature }],
+    message,
+    [{ scheme, identity, nextKey, signature }],
     validUntil
   );
 }
@@ -143,39 +146,43 @@ export function createRotatingAdvanceInstructions(
 /**
  * Build the instructions of an advance by several signers: the `Verify` of
  * each, in order, then the `advance`. Every signer signs its own
- * `signerDigest` of the one `advanceMessage`.
+ * `signerDigest` of the one `message`, their `advanceMessage`.
  *
  * `validUntil` is the last slot the transaction may land in, for every
  * signer: the message covers it, so no one can extend it alone. The default
  * never expires.
  */
 export function createMultiAdvanceInstructions(
+  message: Uint8Array,
   signed: Signed[],
   validUntil?: bigint | number
 ): TransactionInstruction[] {
   return [
-    ...signed.map((signer) => createVerifyInstruction(signer, signer.digest, signer.signature)),
+    ...signed.map((signer) => createVerifyInstruction(signer, message, signer.signature)),
     createAdvanceInstruction(signed, validUntil),
   ];
 }
 
 /**
- * Build one signer's `Verify`: its verifier checks `signature` over `digest`
- * there.
+ * Build one signer's `Verify`: its verifier checks `signature` there, over
+ * the signer's digest of `message`.
  *
- * Accounts: `[vector_pda]`, read-only. Data:
- * `[...digest, 0]`, or `[...digest, 1, ...nextKey]`, then the signature.
+ * Accounts, read-only: `[vector_pda, message, nonceAccount?]`. The message
+ * is an address only: no account is there. Data: `[0]`, or
+ * `[1, ...nextKey]`, then the signature.
  */
 export function createVerifyInstruction(
   signer: AdvanceSigner,
-  digest: Uint8Array,
+  message: Uint8Array,
   signature: Uint8Array
 ): TransactionInstruction {
-  const { scheme, identity, nextKey = new Uint8Array() } = signer;
+  const { scheme, identity, nonceAccount, nextKey = new Uint8Array() } = signer;
+  const accounts = [findVectorPda(scheme, identity)[0], new PublicKey(message)];
+  if (nonceAccount) accounts.push(nonceAccount);
   return new TransactionInstruction({
     programId: scheme.verifier,
-    keys: [{ pubkey: findVectorPda(scheme, identity)[0], isSigner: false, isWritable: false }],
-    data: concatBytes(digest, Uint8Array.of(Number(nextKey.length !== 0)), nextKey, signature),
+    keys: accounts.map((pubkey) => ({ pubkey, isSigner: false, isWritable: false })),
+    data: concatBytes(Uint8Array.of(Number(nextKey.length !== 0)), nextKey, signature),
   });
 }
 

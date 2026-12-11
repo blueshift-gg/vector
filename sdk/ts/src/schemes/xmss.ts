@@ -131,7 +131,7 @@ export function signAdvanceInstructionsXmss(
   feePayer?: PublicKey,
   validUntil?: bigint | number
 ): TransactionInstruction[] {
-  const digest = rotatingAdvanceVectorDigest(
+  const { message, digest } = rotatingAdvanceVectorDigest(
     XMSS,
     nonce,
     identity,
@@ -143,7 +143,8 @@ export function signAdvanceInstructionsXmss(
   );
   const signature = signDigestXmss(signer, digest);
   return createMultiAdvanceInstructions(
-    [{ scheme: XMSS, identity, nextKey, digest, signature }],
+    message,
+    [{ scheme: XMSS, identity, nextKey, signature }],
     validUntil
   );
 }

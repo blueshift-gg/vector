@@ -4,21 +4,25 @@
 //! scheme. Vector checks no signature itself.
 //!
 //! ```text
-//! account:  header (112, the verifier in it) || identity
-//! Verify:   digest (32) || 0, or 1 || next_key || signature
+//! account:  nonce (32) || the rest of the header (112 in all) || identity
+//! Verify:   0, or 1 || next_key || signature
+//!           accounts: vector, message, and the nonce account signed over
 //! ```
 //!
-//! `Verify` is the verifier's instruction, with the vector account as its
-//! first account. It fails unless `signature` is the identity's over
-//! [`signed`] of `digest`, and the identity may become `next_key`. It writes
-//! nothing.
+//! `Verify` is the verifier's instruction. The address of its second
+//! account is the message: the hash of the transaction, which every signer
+//! of it shares. The verifier makes the [`digest`] of the message for this
+//! account, and fails unless `signature` is the identity's over [`signed`]
+//! of it, and the identity may become `next_key`. It writes nothing.
 //!
 //! `Advance` checks the rest: that the instructions right before it are the
-//! `Verify`s of its signers, each of its account's verifier, and that each
-//! `digest` is the one this transaction makes. Both land or neither does.
+//! `Verify`s of its signers, each of its account's verifier and on its
+//! account, and that the message is the one this transaction makes. Both
+//! land or neither does.
 #![no_std]
 
 use pinocchio::{error::ProgramError, AccountView, ProgramResult};
+use solana_nostd_sha256::hashv;
 
 /// What every signature starts with. A key signs `vector:` and then the
 /// digest, never the digest alone, so a signature made for some other
@@ -42,7 +46,25 @@ pub fn signed(digest: &[u8; 32]) -> [u8; SIGNED_LEN] {
 /// identity in place.
 pub const IDENTITY: usize = 112;
 
-/// The data of a `Verify`: one signer's part of an advance.
+/// What one signer signs, behind [`SIGNED_PREFIX`]: the transaction's
+/// `message`, its account's `nonce` and `address`, and its next key if the
+/// key changes. `Advance` stores it as the account's next nonce.
+pub fn digest(
+    message: &[u8; 32],
+    nonce: &[u8; 32],
+    address: &[u8; 32],
+    next_key: Option<&[u8]>,
+) -> [u8; 32] {
+    hashv(&[message, nonce, address, next_key.unwrap_or_default()])
+}
+
+/// The nonce a signer signs over a nonce account: both nonces, so moving
+/// the vector's own cancels what is signed over any of its nonce accounts.
+pub fn signed_nonce(nonce_account_nonce: &[u8; 32], vector_nonce: &[u8; 32]) -> [u8; 32] {
+    hashv(&[nonce_account_nonce, vector_nonce])
+}
+
+/// One signer's part of an advance, as its verifier checks it.
 #[derive(Clone, Copy, Debug)]
 pub struct Entry<'a> {
     /// What the signature is over, behind [`SIGNED_PREFIX`].
@@ -53,45 +75,68 @@ pub struct Entry<'a> {
     pub signature: &'a [u8],
 }
 
-impl<'a> Entry<'a> {
-    /// Read the data of a `Verify` for an identity of `identity_len` bytes.
-    pub fn parse(data: &'a [u8], identity_len: usize) -> Option<Self> {
-        let (digest, rest) = data.split_first_chunk()?;
-        let (next_key, signature) = match rest.split_first()? {
-            (0, signature) => (None, signature),
-            (1, rest) => {
-                let (next_key, signature) = rest.split_at_checked(identity_len)?;
-                (Some(next_key), signature)
-            }
-            _ => return None,
-        };
-        Some(Self {
-            digest,
-            next_key,
-            signature,
-        })
+/// Read the data of a `Verify` for an identity of `identity_len` bytes: the
+/// next key, if any, and the signature.
+pub fn parse(data: &[u8], identity_len: usize) -> Option<(Option<&[u8]>, &[u8])> {
+    match data.split_first()? {
+        (0, signature) => Some((None, signature)),
+        (1, rest) => {
+            let (next_key, signature) = rest.split_at_checked(identity_len)?;
+            Some((Some(next_key), signature))
+        }
+        _ => None,
     }
 }
 
 /// A verifier's `Verify`: `check` the identity of the vector account
-/// against `data`, its [`Entry`].
+/// against the [`Entry`] that `data` and the accounts make.
 ///
 /// Accounts:
 ///
 /// 1. vector
+/// 2. message: its address is the hash of the transaction
+/// 3. nonce account, when the signature is over one
 ///
-/// Any account will do: what a `Verify` says is only worth something to the
-/// `Advance` after it, which checks it was about its own account.
+/// Any accounts will do: what a `Verify` says is only worth something to
+/// the `Advance` after it, which checks each of them against its own.
 pub fn verify(
     accounts: &[AccountView],
     data: &[u8],
     check: impl FnOnce(&[u8], &Entry) -> ProgramResult,
 ) -> ProgramResult {
-    let vector = accounts.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
+    let [vector, message, nonce_account @ ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
     let account = vector.try_borrow()?;
-    let identity = account
-        .get(IDENTITY..)
+    let (nonce, identity) = account
+        .first_chunk()
+        .zip(account.get(IDENTITY..))
         .ok_or(ProgramError::InvalidAccountData)?;
-    let entry = Entry::parse(data, identity.len()).ok_or(ProgramError::InvalidInstructionData)?;
-    check(identity, &entry)
+    let (next_key, signature) =
+        parse(data, identity.len()).ok_or(ProgramError::InvalidInstructionData)?;
+
+    let nonce = match nonce_account.first() {
+        Some(nonce_account) => {
+            let nonce_account = nonce_account.try_borrow()?;
+            let of_account = nonce_account
+                .first_chunk()
+                .ok_or(ProgramError::InvalidAccountData)?;
+            signed_nonce(of_account, nonce)
+        }
+        None => *nonce,
+    };
+    let digest = digest(
+        message.address().as_array(),
+        &nonce,
+        vector.address().as_array(),
+        next_key,
+    );
+    check(
+        identity,
+        &Entry {
+            digest: &digest,
+            next_key,
+            signature,
+        },
+    )
 }

@@ -120,9 +120,10 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
         .unwrap();
     let mut transaction = create_multi_advance_instructions(
         NEVER_EXPIRES,
+        &message,
         &[
-            (signers[0], &alice_digest, &alice_signature[..]),
-            (signers[1], &bob_digest, bob_signature.as_bytes()),
+            (signers[0], &alice_signature[..]),
+            (signers[1], bob_signature.as_bytes()),
         ],
     );
     transaction.push(passthrough);

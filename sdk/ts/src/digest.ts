@@ -155,7 +155,14 @@ export function signerDigest(
   return sha256(message, nonce, vector.toBytes(), nextKey);
 }
 
-/** {@link signerDigest} for an advance with one signer, whose key never changes. */
+/** A message, and one signer's digest of it. */
+export type MessageDigest = { message: Uint8Array; digest: Uint8Array };
+
+/**
+ * The {@link advanceMessage} of an advance with one signer, whose key never
+ * changes, and its {@link signerDigest}: the message goes in the
+ * instructions, and the key signs the digest.
+ */
 export function advanceVectorDigest(
   scheme: Scheme,
   nonce: Uint8Array,
@@ -164,7 +171,7 @@ export function advanceVectorDigest(
   postInstructions: TransactionInstruction[],
   feePayer?: PublicKey,
   validUntil?: bigint | number
-): Uint8Array {
+): MessageDigest {
   return rotatingAdvanceVectorDigest(
     scheme,
     nonce,
@@ -192,7 +199,7 @@ export function rotatingAdvanceVectorDigest(
   postInstructions: TransactionInstruction[],
   feePayer?: PublicKey,
   validUntil?: bigint | number
-): Uint8Array {
+): MessageDigest {
   const message = advanceMessage(
     [{ scheme, identity, nextKey }],
     preInstructions,
@@ -200,11 +207,12 @@ export function rotatingAdvanceVectorDigest(
     feePayer,
     validUntil
   );
-  return signerDigest(message, nonce, findVectorPda(scheme, identity)[0], { nextKey });
+  const digest = signerDigest(message, nonce, findVectorPda(scheme, identity)[0], { nextKey });
+  return { message, digest };
 }
 
 /**
- * The digest of an advance with nothing around it. Landing that advance only
+ * The message and digest of an advance with nothing around it. Landing that advance only
  * moves the nonce, which cancels everything signed against the old one. It
  * and its `Verify` are the only instructions of their transaction.
  */
@@ -213,6 +221,6 @@ export function revocationDigest(
   nonce: Uint8Array,
   identity: Uint8Array,
   validUntil?: bigint | number
-): Uint8Array {
+): MessageDigest {
   return advanceVectorDigest(scheme, nonce, identity, [], [], undefined, validUntil);
 }

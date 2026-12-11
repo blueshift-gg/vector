@@ -33,22 +33,23 @@ test("Winternitz account and rotation digest match Rust", () => {
     createCloseSubinstruction(WINTERNITZ, identity, receiver),
   ]);
   const nonce = new Uint8Array(32).fill(255);
-  const digest = rotatingAdvanceVectorDigest(WINTERNITZ, nonce, identity, nextKey, [], [passthrough]);
+  const { message, digest } = rotatingAdvanceVectorDigest(WINTERNITZ, nonce, identity, nextKey, [], [passthrough]);
   expect(Buffer.from(digest).toString("hex")).toBe(
     "75e9a8679ebde0309c3373ae60d8ec812e14a9c11faa65dfdf1550f92e01ba33"
   );
 
-  // The Verify carries the digest, the next key and the signature; the
-  // advance only the expiry (u64 LE, here never).
+  // The Verify names the message and carries the next key and the
+  // signature; the advance only the expiry (u64 LE, here never).
   const signature = new Uint8Array(849).fill(5);
-  const [verify, advance] = createRotatingAdvanceInstructions(WINTERNITZ, identity, nextKey, digest, signature);
+  const [verify, advance] = createRotatingAdvanceInstructions(WINTERNITZ, identity, nextKey, message, signature);
   expect(verify.programId.equals(WINTERNITZ.verifier)).toBe(true);
-  expect(verify.keys).toEqual([{ pubkey: pda, isSigner: false, isWritable: false }]);
-  expect(Array.from(verify.data)).toEqual([...digest, 1, ...nextKey, ...signature]);
+  expect(verify.keys.map((key) => key.pubkey)).toEqual([pda, new PublicKey(message)]);
+  expect(verify.keys.some((key) => key.isSigner || key.isWritable)).toBe(false);
+  expect(Array.from(verify.data)).toEqual([1, ...nextKey, ...signature]);
   expect(Array.from(advance.data)).toEqual([0, ...new Array(8).fill(255)]);
   expect(advance.keys[0]).toEqual({ pubkey: pda, isSigner: false, isWritable: true });
   expect(
-    createRotatingAdvanceInstructions(WINTERNITZ, identity, nextKey, digest, signature, 77n)[1].data.subarray(1)
+    createRotatingAdvanceInstructions(WINTERNITZ, identity, nextKey, message, signature, 77n)[1].data.subarray(1)
   ).toEqual(Uint8Array.of(77, 0, 0, 0, 0, 0, 0, 0));
 
   // A key that changes signs over its own nonce only, as on chain.

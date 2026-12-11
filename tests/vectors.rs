@@ -160,25 +160,31 @@ impl Setup {
         let alone = signers
             .iter()
             .map(|signer| match signer.next_key.is_empty() {
-                true => advance_vector_digest(
-                    &signer.scheme,
-                    &signer.nonce,
-                    &signer.identity,
-                    &[],
-                    &post,
-                    Some(&self.fee_payer),
-                    None,
-                ),
-                false => rotating_advance_vector_digest(
-                    &signer.scheme,
-                    &signer.nonce,
-                    &signer.identity,
-                    &signer.next_key,
-                    &[],
-                    &post,
-                    Some(&self.fee_payer),
-                    None,
-                ),
+                true => {
+                    advance_vector_digest(
+                        &signer.scheme,
+                        &signer.nonce,
+                        &signer.identity,
+                        &[],
+                        &post,
+                        Some(&self.fee_payer),
+                        None,
+                    )
+                    .1
+                }
+                false => {
+                    rotating_advance_vector_digest(
+                        &signer.scheme,
+                        &signer.nonce,
+                        &signer.identity,
+                        &signer.next_key,
+                        &[],
+                        &post,
+                        Some(&self.fee_payer),
+                        None,
+                    )
+                    .1
+                }
             })
             .collect();
         (message, digests, alone)
@@ -189,12 +195,11 @@ impl Setup {
         let signed: Vec<Signed> = self
             .advance_signers(signers)
             .into_iter()
-            .zip(&digests)
             .zip(signatures)
-            .map(|((signer, digest), signature)| (signer, digest, &signature[..]))
+            .map(|(signer, signature)| (signer, &signature[..]))
             .collect();
         // The `Verify` of each signer, in order, then the advance.
-        let mut verifies = create_multi_advance_instructions(VALID_UNTIL, &signed);
+        let mut verifies = create_multi_advance_instructions(VALID_UNTIL, &message, &signed);
         let advance = verifies.pop().unwrap();
         json!({
             "validUntil": VALID_UNTIL.to_string(),

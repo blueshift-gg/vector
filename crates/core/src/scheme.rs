@@ -18,8 +18,9 @@ pub use vector::ID as PROGRAM_ID;
 pub use vector::MAX_SIGNERS as MAX_PASSTHROUGH_SIGNERS;
 /// How an `Advance` expires.
 pub use vector::NEVER_EXPIRES;
-/// What a key signs, `"vector:" || digest`, and what a `Verify` carries.
-pub use vector_verifier::{signed, Entry, SIGNED_LEN, SIGNED_PREFIX};
+/// What a key signs, `"vector:" || digest`, over a nonce account's nonce or
+/// the vector's own, and what a verifier checks.
+pub use vector_verifier::{signed, signed_nonce, Entry, SIGNED_LEN, SIGNED_PREFIX};
 /// An advance's `valid_until` for an optional last slot: [`NEVER_EXPIRES`]
 /// for `None`.
 pub fn expiry(valid_until: Option<u64>) -> u64 {
@@ -63,17 +64,6 @@ pub fn vector_seed(scheme: &Scheme, identity: &[u8]) -> [u8; 32] {
 /// header. Seeds: `["vector", sha256(verifier || identity)]`.
 pub fn find_vector_pda(scheme: &Scheme, identity: &[u8]) -> (Address, u8) {
     Address::find_program_address(&[VECTOR_SEED, &vector_seed(scheme, identity)], &PROGRAM_ID)
-}
-
-/// What a signature over a nonce account is over, in place of a nonce:
-/// `SHA256(nonce account's nonce || vector's own nonce)`. Moving the vector's
-/// own nonce changes it for every nonce account of the vector.
-pub fn signed_nonce(nonce_account_nonce: &[u8; 32], vector_nonce: &[u8; 32]) -> [u8; 32] {
-    Sha256::new()
-        .chain_update(nonce_account_nonce)
-        .chain_update(vector_nonce)
-        .finalize()
-        .into()
 }
 
 /// Derive the vector account's system PDA, `[vector]`, and its bump. It

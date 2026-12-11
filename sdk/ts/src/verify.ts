@@ -173,6 +173,8 @@ export type SignerResult = {
   digest: Uint8Array;
   /**
    * Whose nonce moves to `digest`: the nonce account's, or the vector's own.
+   * Listed twice, an account signs both times over the nonce as it was, and
+   * that nonce moves twice: the second time to the digest of the first.
    */
   moves: PublicKey;
   /** The signature verifies. */
@@ -256,11 +258,6 @@ export function verifyAdvanceTransaction(params: {
     vectors.map((vector) => [findVectorPda(vector.scheme, vector.identity)[0].toBase58(), vector])
   );
   const nonceByAddress = new Map(nonceAccounts.map((n) => [n.address.toBase58(), n]));
-  // Each account's nonce as the chain advances through this instruction: an
-  // account listed twice signs its second signature over the first's digest.
-  const current = new Map<string, Uint8Array>();
-  for (const [address, vector] of vectorByAddress) current.set(address, vector.nonce);
-  for (const [address, nonce] of nonceByAddress) current.set(address, nonce.nonce);
 
   // Accounts: every vector, each optionally followed by its nonce account,
   // then the instructions sysvar.
@@ -307,21 +304,26 @@ export function verifyAdvanceTransaction(params: {
         `instruction ${first + i} is not the Verify of ${vectorAddress.toBase58()} by its verifier`
       );
     }
-    // `digest || 0 || signature`, or `digest || 1 || nextKey || signature`.
-    const rotates = verify.data[32];
-    const body = 33 + (rotates === 1 ? identity.length : 0);
+    // `0 || signature`, or `1 || nextKey || signature`.
+    const rotates = verify.data[0];
+    const body = 1 + (rotates === 1 ? identity.length : 0);
     if (rotates > 1 || verify.data.length < body) {
       throw new MalformedSignatureError(`instruction ${first + i} is not laid out as a Verify`);
     }
-    const nextKey = rotates === 1 ? verify.data.subarray(33, body) : undefined;
+    const nextKey = rotates === 1 ? verify.data.subarray(1, body) : undefined;
     const signature = verify.data.subarray(body);
 
+    // Every `Verify` runs before the advance: each is over the nonces as
+    // they are now, also for an account listed twice.
     const moves = nonce ? nonce.address : vectorAddress;
-    const signedOver = nonce
-      ? signedNonce(current.get(moves.toBase58())!, current.get(vectorAddress.toBase58())!)
-      : current.get(vectorAddress.toBase58())!;
+    const signedOver = nonce ? signedNonce(nonce.nonce, vector.nonce) : vector.nonce;
     const digest = signerDigest(message, signedOver, vectorAddress, { nextKey });
-    current.set(moves.toBase58(), digest);
+    // Its verifier makes that digest from the `Verify`'s accounts, so they
+    // are the vector, the message, and the nonce account the advance lists.
+    const accounts = [vectorAddress, new PublicKey(message), ...(nonce ? [nonce.address] : [])];
+    const onItsAccounts =
+      verify.keys.length === accounts.length &&
+      accounts.every((account, at) => verify.keys[at].pubkey.equals(account));
 
     const result: SignerResult = {
       vector: vectorAddress,
@@ -338,9 +340,7 @@ export function verifyAdvanceTransaction(params: {
       if (slot !== undefined && BigInt(slot) > validUntil) {
         throw new ExpiredError(`the transaction is valid until slot ${validUntil}, past ${slot}`);
       }
-      if (!bytesEqual(verify.data.subarray(0, 32), digest)) {
-        throw new SignatureVerificationError(SIGNATURE_INVALID);
-      }
+      if (!onItsAccounts) throw new SignatureVerificationError(SIGNATURE_INVALID);
       const listedTwice = listed.filter(({ pubkey }) => pubkey.equals(vectorAddress)).length !== 1;
       checkEntryOf(
         scheme,

@@ -140,10 +140,11 @@ impl Registration {
     fn advance(&self) -> TransactionResult {
         let account = self.account(&self.vector).clone();
         let nonce: [u8; 32] = account.data[..32].try_into().unwrap();
-        let digest = advance_vector_digest(&MLDSA44, &nonce, &self.identity, &[], &[], None, None);
+        let (message, digest) =
+            advance_vector_digest(&MLDSA44, &nonce, &self.identity, &[], &[], None, None);
         let signature = sign(&digest, &self.sk);
         let advance =
-            create_advance_instructions(&MLDSA44, &self.identity, &digest, &signature, None);
+            create_advance_instructions(&MLDSA44, &self.identity, &message, &signature, None);
         process_transaction(
             &self.mollusk,
             &advance.iter().collect::<Vec<_>>(),
@@ -422,13 +423,15 @@ fn verify_refuses_the_account_of_another_key() {
     );
 }
 
-/// An account at `NONCE`, and the digest an empty advance on it signs.
+/// An account at `NONCE`, and the message and digest of an empty advance
+/// on it.
 struct World {
     mollusk: Mollusk,
     sk: ml_dsa_44::PrivateKey,
     identity: Vec<u8>,
     vector: Address,
     account: Account,
+    message: [u8; 32],
     digest: [u8; 32],
 }
 
@@ -446,13 +449,15 @@ impl World {
             mollusk.sysvars.rent.minimum_balance(account_len(&identity)),
             &identity,
         );
-        let digest = advance_vector_digest(&MLDSA44, &NONCE, &identity, &[], &[], None, None);
+        let (message, digest) =
+            advance_vector_digest(&MLDSA44, &NONCE, &identity, &[], &[], None, None);
         Self {
             mollusk,
             sk,
             identity,
             vector,
             account,
+            message,
             digest,
         }
     }
@@ -463,7 +468,7 @@ impl World {
 
     fn advance(&self, signature: &[u8]) -> TransactionResult {
         let advance =
-            create_advance_instructions(&MLDSA44, &self.identity, &self.digest, signature, None);
+            create_advance_instructions(&MLDSA44, &self.identity, &self.message, signature, None);
         process_transaction(
             &self.mollusk,
             &advance.iter().collect::<Vec<_>>(),
@@ -509,7 +514,7 @@ fn advance_empty() {
         Ok(world.digest)
     );
     let [verify, advance]: [_; 2] =
-        create_advance_instructions(&MLDSA44, &world.identity, &world.digest, &signature, None)
+        create_advance_instructions(&MLDSA44, &world.identity, &world.message, &signature, None)
             .try_into()
             .unwrap();
     let expected = expected_advanced_data(world.digest, &MLDSA44, &world.identity, &world.identity);
@@ -525,7 +530,7 @@ fn advance_empty() {
     );
     println!("mldsa44 advance: {} CUs", result.compute_units_consumed);
 
-    // The same two again: the signature still verifies, over a digest the
+    // The same two again: the signature is over a digest of the nonce the
     // account has moved past.
     let replay = process_transaction(
         &world.mollusk,
@@ -535,7 +540,7 @@ fn advance_empty() {
     );
     assert_eq!(
         replay.program_result,
-        TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature)
+        TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
     );
     assert_eq!(replay.resulting_accounts, result.resulting_accounts);
 
@@ -577,7 +582,7 @@ fn client_encoding_matches_typescript() {
             &MLDSA44, &identity, &receiver, 1234,
         )],
     );
-    let digest = advance_vector_digest(&MLDSA44, &NONCE, &identity, &[], &[post], None, None);
+    let (_, digest) = advance_vector_digest(&MLDSA44, &NONCE, &identity, &[], &[post], None, None);
     assert_eq!(
         digest,
         [
@@ -592,8 +597,9 @@ fn advance_round_trips_spl_mint_authority() {
     let (pk, sk) = keypair();
     let identity = mldsa44_identity(&pk);
     run_round_trip_spl(&MLDSA44, &identity, |nonce, pre, post| {
-        let digest = advance_vector_digest(&MLDSA44, nonce, &identity, pre, post, None, None);
-        create_advance_instructions(&MLDSA44, &identity, &digest, &sign(&digest, &sk), None)
+        let (message, digest) =
+            advance_vector_digest(&MLDSA44, nonce, &identity, pre, post, None, None);
+        create_advance_instructions(&MLDSA44, &identity, &message, &sign(&digest, &sk), None)
     });
 }
 

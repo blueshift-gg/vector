@@ -77,7 +77,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
     // The key changes in the `Advance`; the CPI still signs as the same
     // account.
     let next_key = store(second.verifying_key().as_ref()).to_vec();
-    let digest = rotating_advance_vector_digest(
+    let (message, digest) = rotating_advance_vector_digest(
         scheme,
         &NONCE,
         &identity,
@@ -89,7 +89,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
     );
     let signature = wire(first.sign(&crate::common::signed_hash(&digest)).unwrap());
     let advance = create_rotating_advance_instructions(
-        scheme, &identity, &next_key, &digest, &signature, None,
+        scheme, &identity, &next_key, &message, &signature, None,
     );
 
     // Without an `Advance`, nothing rotates and nothing moves.
@@ -99,13 +99,13 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
         TransactionProgramResult::Failure(0, VectorError::NotAdvanced.into())
     );
     assert_eq!(result.resulting_accounts, accounts);
-    // The signature covers the next key: with another one, the digest the
-    // key signed is not the advance's.
+    // The signature covers the next key: with another one, the digest its
+    // verifier makes is not the one the key signed.
     let changed = create_rotating_advance_instructions(
         scheme,
         &identity,
         &store(third.verifying_key().as_ref()),
-        &digest,
+        &message,
         &signature,
         None,
     );
@@ -117,7 +117,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
     );
     assert_eq!(
         result.program_result,
-        TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature)
+        TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
     );
     assert_eq!(result.resulting_accounts, accounts);
 
@@ -165,7 +165,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
     let withdraw = create_withdraw_subinstruction(scheme, &identity, &receiver, rent + 3_000_000);
     let passthrough = create_passthrough_instruction(scheme, &identity, &[withdraw]);
     let next_key = store(third.verifying_key().as_ref()).to_vec();
-    let next_digest = rotating_advance_vector_digest(
+    let (next_message, next_digest) = rotating_advance_vector_digest(
         scheme,
         &digest,
         &identity,
@@ -184,7 +184,7 @@ fn round_trip<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signa
         scheme,
         &identity,
         &next_key,
-        &next_digest,
+        &next_message,
         &next_signature,
         None,
     );
@@ -282,7 +282,7 @@ fn winternitz_key_signs_once() {
         build_vector_account(NONCE, &WINTERNITZ, &identity, rent, &identity),
     )];
     let mut send = |next_key: &[u8]| {
-        let digest = rotating_advance_vector_digest(
+        let (message, digest) = rotating_advance_vector_digest(
             &WINTERNITZ,
             &NONCE,
             &identity,
@@ -299,7 +299,7 @@ fn winternitz_key_signs_once() {
             &WINTERNITZ,
             &identity,
             next_key,
-            &digest,
+            &message,
             signature.as_bytes(),
             None,
         );
@@ -324,25 +324,22 @@ fn winternitz_key_signs_once() {
     );
 
     // Listed twice in one `Advance`, the account is refused: every `Verify`
-    // runs before the advance, so both would be checked against the one key,
-    // which would then have signed two digests.
+    // runs before the advance, so both are checked against the one key.
     let signer = AdvanceSigner {
         next_key: &next_key,
         ..AdvanceSigner::new(&WINTERNITZ, &identity)
     };
     let message = advance_message(NEVER_EXPIRES, &[signer, signer], &[], &[], None);
-    let first_digest = signer_digest(&message, &NONCE, &vector, &next_key);
-    let second_digest = signer_digest(&message, &first_digest, &vector, &next_key);
-    let mut sign = |digest| {
-        key.sign_at(0, &crate::common::signed_hash(digest), fill(&mut state))
-            .unwrap()
-    };
-    let (first, second) = (sign(&first_digest), sign(&second_digest));
+    let digest = signer_digest(&message, &NONCE, &vector, &next_key);
+    let signature = key
+        .sign_at(0, &crate::common::signed_hash(&digest), fill(&mut state))
+        .unwrap();
     let twice = create_multi_advance_instructions(
         NEVER_EXPIRES,
+        &message,
         &[
-            (signer, &first_digest, first.as_bytes()),
-            (signer, &second_digest, second.as_bytes()),
+            (signer, signature.as_bytes()),
+            (signer, signature.as_bytes()),
         ],
     );
     // Both `Verify`s pass: it is the `Advance`, the third instruction, that
@@ -399,7 +396,8 @@ fn a_key_that_rotates_never_signs_over_a_nonce_account() {
         .unwrap();
     let advance = create_multi_advance_instructions(
         NEVER_EXPIRES,
-        &[(signer, &digest, signature.as_bytes())],
+        &message,
+        &[(signer, signature.as_bytes())],
     );
     let result = process_transaction(&mollusk, &refs(&advance), &accounts, &[]);
     assert_eq!(
@@ -432,7 +430,7 @@ fn xmss_leaf_signs_once_and_the_last_leaf_must_rotate() {
     // The account at `next_leaf`; `leaf` signs, naming `next` as what it
     // holds after.
     let mut send = |next_leaf, leaf, next: [u8; 45]| {
-        let digest =
+        let (message, digest) =
             rotating_advance_vector_digest(&XMSS, &NONCE, &identity, &next, &[], &[], None, None);
         let signature = key
             .sign_at(leaf, &crate::common::signed_hash(&digest), fill(&mut state))
@@ -441,7 +439,7 @@ fn xmss_leaf_signs_once_and_the_last_leaf_must_rotate() {
             &XMSS,
             &identity,
             &next,
-            &digest,
+            &message,
             signature.as_bytes(),
             None,
         );
@@ -564,7 +562,7 @@ fn closes<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signature
             &identity,
             &[action(scheme, &identity, &receiver, lamports)],
         );
-        let digest = rotating_advance_vector_digest(
+        let (message, digest) = rotating_advance_vector_digest(
             scheme,
             &NONCE,
             &identity,
@@ -576,7 +574,7 @@ fn closes<K: OneTime>(scheme: &Scheme, identity: Identity, wire: fn(K::Signature
         );
         let signature = wire(key.sign(&crate::common::signed_hash(&digest)).unwrap());
         let advance = create_rotating_advance_instructions(
-            scheme, &identity, &next_key, &digest, &signature, None,
+            scheme, &identity, &next_key, &message, &signature, None,
         );
         let result = process_transaction(
             &mollusk,

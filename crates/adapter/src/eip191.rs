@@ -62,7 +62,7 @@ pub fn sign_advance_instructions_secp256k1_eip191(
     valid_until: Option<u64>,
 ) -> Vec<Instruction> {
     let identity = secp256k1_eip191_eth_address(signing_key);
-    let digest = advance_vector_digest(
+    let (message, digest) = advance_vector_digest(
         &EIP191,
         nonce,
         &identity,
@@ -77,5 +77,5 @@ pub fn sign_advance_instructions_secp256k1_eip191(
     let mut signature = [0u8; 65];
     signature[..64].copy_from_slice(&rs.to_bytes());
     signature[64] = recid.to_byte();
-    create_advance_instructions(&EIP191, &identity, &digest, &signature, valid_until)
+    create_advance_instructions(&EIP191, &identity, &message, &signature, valid_until)
 }

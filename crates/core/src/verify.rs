@@ -109,8 +109,9 @@ impl<'a> AdvanceEntry<'a> {
 /// signers approve (it covers `valid_until`), and for each entry its digest, then check its signature
 /// as the program would. Returns each entry's digest, which is the next nonce
 /// of its nonce account, or of its own account. Entries are in the advance's
-/// order, and one account listed twice signs the second time over the nonce
-/// the first returned.
+/// order. Every `Verify` runs before the advance, so an account listed
+/// twice signs both times over the nonce as it was; the advance then moves
+/// that nonce twice, the second time to the digest of the first digest.
 ///
 /// `slot` is the slot the transaction would land in. With it, a
 /// `valid_until` before it is [`VerifyError::Expired`]; with `None`, expiry

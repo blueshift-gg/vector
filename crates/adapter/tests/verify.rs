@@ -45,10 +45,10 @@ fn fixed_ix_lists() -> (Vec<Instruction>, Vec<Instruction>) {
     (vec![pre], vec![post])
 }
 
-/// The signature a signed advance carries: in its `Verify`, after the
-/// digest and the byte that says the key stays.
+/// The signature a signed advance carries: in its `Verify`, after the byte
+/// that says the key stays.
 fn signature_of(advance_ixs: &[Instruction]) -> &[u8] {
-    &advance_ixs[0].data[33..]
+    &advance_ixs[0].data[1..]
 }
 
 fn malleate_high_s(sig: &k256::ecdsa::Signature) -> k256::ecdsa::Signature {
@@ -163,7 +163,7 @@ fn ed25519_round_trip() {
     )
     .expect("round trip must verify");
 
-    let expected = advance_vector_digest(&ED25519, &NONCE, &pubkey, &pre, &post, None, None);
+    let (_, expected) = advance_vector_digest(&ED25519, &NONCE, &pubkey, &pre, &post, None, None);
     assert_eq!(digest, expected, "returned digest is the next nonce");
 }
 
@@ -225,7 +225,7 @@ fn digest_matches_the_cross_language_pin() {
     let pubkey = ed25519_pubkey(&key);
     let (pre, post) = fixed_ix_lists();
 
-    let digest = advance_vector_digest(&ED25519, &NONCE, &pubkey, &pre, &post, None, None);
+    let (_, digest) = advance_vector_digest(&ED25519, &NONCE, &pubkey, &pre, &post, None, None);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(hex, PINNED_DIGEST_HEX);
 
@@ -274,7 +274,7 @@ fn revocation_round_trip_and_cross_language_pin() {
     )
     .expect("revocation round trip must verify");
 
-    assert_eq!(digest, revocation_digest(&ED25519, &NONCE, &pubkey, None));
+    assert_eq!(digest, revocation_digest(&ED25519, &NONCE, &pubkey, None).1);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(hex, PINNED_REVOCATION_DIGEST_HEX);
 }
@@ -382,23 +382,27 @@ mod multi {
         assert_ne!(digests[0], digests[1]);
 
         // What the transaction carries agrees with what is checked: a
-        // `Verify` for each signer, with its digest and signature, then the
-        // advance.
+        // `Verify` for each signer, on its account and the message, with
+        // its signature, then the advance.
+        let message = advance_message(NEVER_EXPIRES, &signers, &two.pre, &two.post, None);
         let signed: Vec<_> = signers
             .iter()
-            .zip(&digests)
             .zip(&signatures)
-            .map(|((&signer, digest), signature)| (signer, digest, &signature[..]))
+            .map(|(&signer, signature)| (signer, &signature[..]))
             .collect();
-        let [alice, bob, advance] = &create_multi_advance_instructions(NEVER_EXPIRES, &signed)[..]
+        let [alice, bob, advance] =
+            &create_multi_advance_instructions(NEVER_EXPIRES, &message, &signed)[..]
         else {
             panic!("two verifies and the advance");
         };
         assert_eq!(advance.accounts.len(), 3);
-        for (verify, (digest, signature)) in
-            [alice, bob].iter().zip(digests.iter().zip(&signatures))
+        for (verify, (account, signature)) in [alice, bob]
+            .iter()
+            .zip(advance.accounts.iter().zip(&signatures))
         {
-            assert_eq!(verify.data, [&digest[..], &[0], signature].concat());
+            let accounts: Vec<_> = verify.accounts.iter().map(|meta| meta.pubkey).collect();
+            assert_eq!(accounts, [account.pubkey, Address::from(message)]);
+            assert_eq!(verify.data, [&[0], &signature[..]].concat());
         }
 
         // Each signature is good for its own signer only.

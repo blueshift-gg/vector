@@ -92,25 +92,26 @@ impl<'a> AdvanceSigner<'a> {
     }
 }
 
-/// One signer of an advance with what it signed: its
-/// [`signer_digest`](crate::signer_digest), and its signature over
-/// [`signed`](crate::signed) of it.
-pub type Signed<'a> = (AdvanceSigner<'a>, &'a [u8; 32], &'a [u8]);
+/// One signer of an advance with its signature, over
+/// [`signed`](crate::signed) of its [`signer_digest`](crate::signer_digest).
+pub type Signed<'a> = (AdvanceSigner<'a>, &'a [u8]);
 
 /// Build the instructions of an advance by one signer, whose key never
 /// changes: its `Verify`, then the `advance`. Put them together, in this
 /// order, after the transaction's `pre_instructions`. The advance moves the
 /// nonce; pair it with [`create_passthrough_instruction`] to act.
-/// `valid_until` is the one the digest was made with.
+/// `message` and the digest that `signature` is over are
+/// [`advance_vector_digest`](crate::advance_vector_digest)'s, made with the
+/// same `valid_until`.
 pub fn create_advance_instructions(
     scheme: &Scheme,
     identity: &[u8],
-    digest: &[u8; 32],
+    message: &[u8; 32],
     signature: &[u8],
     valid_until: Option<u64>,
 ) -> Vec<Instruction> {
     let signer = AdvanceSigner::new(scheme, identity);
-    create_multi_advance_instructions(expiry(valid_until), &[(signer, digest, signature)])
+    create_multi_advance_instructions(expiry(valid_until), message, &[(signer, signature)])
 }
 
 /// [`create_advance_instructions`] for an account whose key changes
@@ -121,7 +122,7 @@ pub fn create_rotating_advance_instructions(
     scheme: &Scheme,
     identity: &[u8],
     next_key: &[u8],
-    digest: &[u8; 32],
+    message: &[u8; 32],
     signature: &[u8],
     valid_until: Option<u64>,
 ) -> Vec<Instruction> {
@@ -129,45 +130,58 @@ pub fn create_rotating_advance_instructions(
         next_key,
         ..AdvanceSigner::new(scheme, identity)
     };
-    create_multi_advance_instructions(expiry(valid_until), &[(signer, digest, signature)])
+    create_multi_advance_instructions(expiry(valid_until), message, &[(signer, signature)])
 }
 
 /// Build the instructions of an advance by several signers: the `Verify` of
 /// each, in order, then the `advance`. Every signer signs its own
-/// [`signer_digest`](crate::signer_digest) of the one
+/// [`signer_digest`](crate::signer_digest) of the one `message`, their
 /// [`advance_message`](crate::advance_message).
 ///
 /// `valid_until` is the last slot the transaction may land in, for every
 /// signer: after it, `Advance` fails with `VectorError::Expired`. The message
 /// covers it, so no one can extend it without every signer signing again.
 /// [`NEVER_EXPIRES`] for none.
-pub fn create_multi_advance_instructions(valid_until: u64, signed: &[Signed]) -> Vec<Instruction> {
-    let signers: Vec<AdvanceSigner> = signed.iter().map(|(signer, ..)| *signer).collect();
+pub fn create_multi_advance_instructions(
+    valid_until: u64,
+    message: &[u8; 32],
+    signed: &[Signed],
+) -> Vec<Instruction> {
+    let signers: Vec<AdvanceSigner> = signed.iter().map(|(signer, _)| *signer).collect();
     signed
         .iter()
-        .map(|(signer, digest, signature)| create_verify_instruction(signer, digest, signature))
+        .map(|(signer, signature)| create_verify_instruction(signer, message, signature))
         .chain([create_advance_instruction(valid_until, &signers)])
         .collect()
 }
 
-/// Build one signer's `Verify`: its verifier checks `signature` over
-/// `digest` there.
+/// Build one signer's `Verify`: its verifier checks `signature` there, over
+/// the signer's digest of `message`.
 ///
-/// Accounts: `[vector_pda]`, read-only. Data:
-/// `[...digest, 0]`, or `[...digest, 1, ...next_key]`, then the signature.
+/// Accounts, read-only: `[vector_pda, message, nonce_account?]`. The
+/// message is an address only: no account is there. Data: `[0]`, or
+/// `[1, ...next_key]`, then the signature.
 pub fn create_verify_instruction(
     signer: &AdvanceSigner,
-    digest: &[u8; 32],
+    message: &[u8; 32],
     signature: &[u8],
 ) -> Instruction {
     let (vector, _) = find_vector_pda(signer.scheme, signer.identity);
-    let mut data = digest.to_vec();
-    data.push(!signer.next_key.is_empty() as u8);
+    let accounts = [
+        Some(vector),
+        Some(Address::from(*message)),
+        signer.nonce_account,
+    ];
+    let mut data = vec![!signer.next_key.is_empty() as u8];
     data.extend_from_slice(signer.next_key);
     data.extend_from_slice(signature);
     Instruction {
         program_id: signer.scheme.verifier,
-        accounts: vec![AccountMeta::new_readonly(vector, false)],
+        accounts: accounts
+            .into_iter()
+            .flatten()
+            .map(|account| AccountMeta::new_readonly(account, false))
+            .collect(),
         data,
     }
 }

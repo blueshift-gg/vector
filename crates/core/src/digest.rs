@@ -104,17 +104,14 @@ pub fn signer_digest(
     vector: &Address,
     next_key: &[u8],
 ) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(message);
-    hasher.update(nonce);
-    hasher.update(vector);
-    hasher.update(next_key);
-    hasher.finalize().into()
+    let next_key = (!next_key.is_empty()).then_some(next_key);
+    vector_verifier::digest(message, nonce, vector.as_array(), next_key)
 }
 
-/// [`signer_digest`] for an advance with one signer, whose key never
-/// changes (for any other, build the [`AdvanceSigner`]s and use
-/// [`advance_message`] and [`signer_digest`]).
+/// The [`advance_message`] of an advance with one signer, whose key never
+/// changes, and then its [`signer_digest`]: the message goes in the
+/// instructions, and the key signs the digest. (For any other advance,
+/// build the [`AdvanceSigner`]s and use those two.)
 ///
 /// `valid_until` is the last slot the transaction may land in; `None` for
 /// no expiry. The advance must be built with the same one.
@@ -130,7 +127,7 @@ pub fn advance_vector_digest(
     post_instructions: &[Instruction],
     fee_payer: Option<&Address>,
     valid_until: Option<u64>,
-) -> [u8; 32] {
+) -> ([u8; 32], [u8; 32]) {
     rotating_advance_vector_digest(
         scheme,
         nonce,
@@ -158,7 +155,7 @@ pub fn rotating_advance_vector_digest(
     post_instructions: &[Instruction],
     fee_payer: Option<&Address>,
     valid_until: Option<u64>,
-) -> [u8; 32] {
+) -> ([u8; 32], [u8; 32]) {
     let signer = AdvanceSigner {
         next_key,
         ..AdvanceSigner::new(scheme, identity)
@@ -170,15 +167,11 @@ pub fn rotating_advance_vector_digest(
         post_instructions,
         fee_payer,
     );
-    signer_digest(
-        &message,
-        nonce,
-        &find_vector_pda(scheme, identity).0,
-        next_key,
-    )
+    let vector = find_vector_pda(scheme, identity).0;
+    (message, signer_digest(&message, nonce, &vector, next_key))
 }
 
-/// The digest of an advance with nothing around it. Landing that advance only
+/// The message and digest of an advance with nothing around it. Landing that advance only
 /// moves the nonce, which cancels everything signed against the old one. It
 /// and its `Verify` must be the only instructions of their transaction.
 pub fn revocation_digest(
@@ -186,6 +179,6 @@ pub fn revocation_digest(
     nonce: &[u8; 32],
     identity: &[u8],
     valid_until: Option<u64>,
-) -> [u8; 32] {
+) -> ([u8; 32], [u8; 32]) {
     advance_vector_digest(scheme, nonce, identity, &[], &[], None, valid_until)
 }

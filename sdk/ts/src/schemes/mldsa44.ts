@@ -191,7 +191,7 @@ export function signAdvanceInstructionsMlDsa44(
   validUntil?: bigint | number
 ): TransactionInstruction[] {
   const identity = mldsa44Identity(keypair.publicKey);
-  const digest = advanceVectorDigest(
+  const { message, digest } = advanceVectorDigest(
     MLDSA44,
     nonce,
     identity,
@@ -201,5 +201,9 @@ export function signAdvanceInstructionsMlDsa44(
     validUntil
   );
   const signature = signDigestMlDsa44(keypair, digest);
-  return createMultiAdvanceInstructions([{ scheme: MLDSA44, identity, digest, signature }], validUntil);
+  return createMultiAdvanceInstructions(
+    message,
+    [{ scheme: MLDSA44, identity, signature }],
+    validUntil
+  );
 }

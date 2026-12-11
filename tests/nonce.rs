@@ -6,7 +6,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use mollusk_svm::result::types::TransactionProgramResult;
 use solana_account::Account;
 use solana_address::Address;
-use solana_instruction::Instruction;
+use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use vector_adapter::{ed25519_pubkey, ED25519};
 use vector_core::{
@@ -119,11 +119,11 @@ impl World {
             .collect();
         let advance = create_multi_advance_instructions(
             NEVER_EXPIRES,
+            &message,
             &signers
                 .iter()
-                .zip(&digests)
                 .zip(&signatures)
-                .map(|((&signer, digest), signature)| (signer, digest, &signature[..]))
+                .map(|(&signer, signature)| (signer, &signature[..]))
                 .collect::<Vec<_>>(),
         );
         ([advance, post.to_vec()].concat(), digests)
@@ -280,10 +280,11 @@ fn transactions_over_different_nonce_accounts_land_in_any_order() {
             };
             assert_eq!(nonce_of(&after, &address), expected);
         }
+        // Its verifier makes another digest now, of the nonce that moved.
         world.refused(
             transaction,
             &after,
-            1,
+            0,
             ProgramError::MissingRequiredSignature,
         );
         accounts = after;
@@ -343,6 +344,77 @@ fn a_nonce_account_serves_its_own_vector_only() {
     world.refused(&transaction, &accounts, 2, VectorError::ForeignNonce.into());
 }
 
+/// A `Verify` makes its digest from its accounts, which nobody signs, so
+/// `Advance` takes it only on its own signer's: the vector, this
+/// transaction's message, and the nonce account it lists. Each `Verify`
+/// here passes, over a digest the key did sign: it is the `Advance`, the
+/// second instruction, that refuses.
+#[test]
+fn advance_refuses_a_verify_on_other_accounts_than_its_signers() {
+    let world = World::new();
+    let [zero, one] = world.nonces;
+    let meta = |address| AccountMeta::new_readonly(address, false);
+    let refused = |transaction: &[Instruction]| {
+        world.refused(
+            transaction,
+            &world.accounts,
+            1,
+            ProgramError::MissingRequiredSignature,
+        )
+    };
+
+    // On the message of another transaction, as its `Verify` would be.
+    let (other, _) = world.sign(&[(None, NONCE)], &[world.withdraw(1)]);
+    let (mut another_message, _) = world.sign(&[(None, NONCE)], &[]);
+    another_message[0] = other[0].clone();
+    refused(&another_message);
+
+    // On nonce account 0, where the `Advance` lists nonce account 1: both
+    // hold the same nonce, so the digest is the same.
+    let (mut another_nonce_account, _) = world.sign(&[World::over(one)], &[]);
+    another_nonce_account[0].accounts[2] = meta(zero);
+    refused(&another_nonce_account);
+
+    // On a nonce account, where the `Advance` lists none.
+    let (mut a_nonce_account, _) = world.sign(&[(None, signed_nonce(&FIRST, &NONCE))], &[]);
+    a_nonce_account[0].accounts.push(meta(zero));
+    refused(&a_nonce_account);
+
+    // On no nonce account, where the `Advance` lists one.
+    let (mut no_nonce_account, _) = world.sign(&[(Some(zero), NONCE)], &[]);
+    no_nonce_account[0].accounts.pop();
+    refused(&no_nonce_account);
+
+    // On one account more, which no verifier reads.
+    let (mut one_more, _) = world.sign(&[World::over(zero)], &[]);
+    one_more[0].accounts.push(meta(world.receiver));
+    refused(&one_more);
+}
+
+/// Every `Verify` runs before the `Advance`, so a vector listed twice signs
+/// both times over the nonce as it was: one signature, in two `Verify`s.
+/// The `Advance` then moves the nonce twice.
+#[test]
+fn a_vector_listed_twice_signs_over_the_nonce_as_it_was() {
+    let world = World::new();
+    let (transaction, digests) = world.sign(&[(None, NONCE), (None, NONCE)], &[]);
+    assert_eq!(transaction[0], transaction[1]);
+    let (result, after) = world.run(&transaction, &world.accounts);
+    assert_eq!(result, TransactionProgramResult::Success);
+
+    let message = transaction[0].accounts[1].pubkey.to_bytes();
+    assert_eq!(
+        nonce_of(&after, &world.vector),
+        signer_digest(&message, &digests[0], &world.vector, &[])
+    );
+    world.refused(
+        &transaction,
+        &after,
+        0,
+        ProgramError::MissingRequiredSignature,
+    );
+}
+
 /// Moving the vector's own nonce, with one entry, cancels every signature
 /// outstanding over it and over every nonce account of the vector.
 #[test]
@@ -362,7 +434,7 @@ fn moving_the_vectors_nonce_cancels_every_nonce_account() {
         world.refused(
             transaction,
             &after,
-            1,
+            0,
             ProgramError::MissingRequiredSignature,
         );
     }

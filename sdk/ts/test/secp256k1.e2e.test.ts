@@ -89,7 +89,7 @@ describe("vector-secp256k1", () => {
       [],
       [],
       feePayer.publicKey
-    );
+    ).digest;
 
     const account = await fetchVectorAccount(
       connection,
@@ -164,7 +164,7 @@ describe("vector-secp256k1", () => {
       [],
       [passthroughIx],
       feePayer.publicKey
-    );
+    ).digest;
 
     const after = await connection.getAccountInfo(vectorPda);
     expect(after).not.toBeNull();

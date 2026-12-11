@@ -110,7 +110,7 @@ impl World {
         let digest = signer_digest(&message, &NONCE, &self.vector, &[]);
         let signature = sign_over(&digest);
         let advance =
-            create_multi_advance_instructions(valid_until, &[(signer, &digest, &signature[..])]);
+            create_multi_advance_instructions(valid_until, &message, &[(signer, &signature[..])]);
         [pre.to_vec(), advance, post.to_vec()].concat()
     }
 
@@ -369,7 +369,7 @@ fn ed25519_verify_refuses_small_order_non_canonical_and_off_curve_keys() {
             vector,
             build_vector_account(NONCE, &ED25519, &key, 10_000_000_000, &key),
         )];
-        let digest = advance_vector_digest(&ED25519, &NONCE, &key, &[], &[], None, None);
+        let (message, digest) = advance_vector_digest(&ED25519, &NONCE, &key, &[], &[], None, None);
         // No one holds a secret for these keys, and no one needs one: with
         // `s = 0` and `R` a small-order point, the equation a verifier
         // checks holds for about one `R` in eight. Dalek's `verify` is such
@@ -384,7 +384,7 @@ fn ed25519_verify_refuses_small_order_non_canonical_and_off_curve_keys() {
             });
         forged += signature.is_some() as usize;
         let signature = signature.unwrap_or(vec![0; 64]);
-        let transaction = create_advance_instructions(&ED25519, &key, &digest, &signature, None);
+        let transaction = create_advance_instructions(&ED25519, &key, &message, &signature, None);
         let result = process_transaction(
             &mollusk,
             &transaction.iter().collect::<Vec<_>>(),
@@ -528,11 +528,12 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
             &world.identity,
         ),
     )];
-    let digest = advance_vector_digest(&other, &NONCE, &world.identity, &[], &[], None, None);
+    let (message, digest) =
+        advance_vector_digest(&other, &NONCE, &world.identity, &[], &[], None, None);
     let mut transaction = create_advance_instructions(
         &other,
         &world.identity,
-        &digest,
+        &message,
         &world.signs(&digest),
         None,
     );
@@ -550,8 +551,9 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
     );
 }
 
-/// A `Verify` about another account of the same key passes: the key did
-/// sign that digest. It says nothing about the account the `Advance` lists.
+/// A `Verify` on another account of the same key passes: the key did sign
+/// this message for that account. It says nothing about the account the
+/// `Advance` lists.
 #[test]
 fn advance_refuses_a_verify_about_another_account() {
     let world = World::new();
@@ -573,7 +575,11 @@ fn advance_refuses_a_verify_about_another_account() {
         ),
     ));
 
-    let mut transaction = world.signed_advance();
+    let signer = AdvanceSigner::new(&ED25519, &world.identity);
+    let message = advance_message(NEVER_EXPIRES, &[signer], &[], &[], None);
+    let signature = world.signs(&signer_digest(&message, &NONCE, &twin, &[]));
+    let mut transaction =
+        create_multi_advance_instructions(NEVER_EXPIRES, &message, &[(signer, &signature[..])]);
     transaction[0].accounts[0].pubkey = twin;
     assert_eq!(
         world.run(&transaction, &accounts),
@@ -614,10 +620,11 @@ fn advance_refuses_a_digest_of_another_order_of_the_instructions() {
     assert_eq!(world.run(&twice, &accounts), failure(1));
 }
 
-/// The nonce moves to the digest, so a `Verify` lands once: it still passes
-/// afterwards, over a digest that is no longer the account's.
+/// The nonce moves to the digest, so a `Verify` lands once: afterwards its
+/// verifier makes another digest, of the nonce the account holds now, and
+/// the signature is not over that one.
 #[test]
-fn advance_refuses_a_verify_replayed_after_the_nonce_moved() {
+fn verify_refuses_a_signature_replayed_after_the_nonce_moved() {
     let world = World::new();
     let transaction = world.signed_advance();
     let landed = process_transaction(
@@ -628,7 +635,7 @@ fn advance_refuses_a_verify_replayed_after_the_nonce_moved() {
     );
     assert_eq!(
         world.run(&transaction, &landed.resulting_accounts),
-        TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature)
+        TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
     );
 }
 
@@ -652,48 +659,46 @@ fn advance_refuses_data_that_is_not_eight_bytes() {
     }
 }
 
-/// After the digest a `Verify` says whether a next key follows, 0 or 1.
-/// Anything else is no `Verify`.
+/// A `Verify` starts by saying whether a next key follows, 0 or 1. Anything
+/// else is no `Verify`.
 #[test]
 fn verify_refuses_an_unknown_next_key_tag() {
     let world = World::new();
     let mut transaction = world.signed_advance();
-    assert_eq!(transaction[0].data[32], 0);
-    transaction[0].data[32] = 2;
+    assert_eq!(transaction[0].data[0], 0);
+    transaction[0].data[0] = 2;
     assert_eq!(
         world.run(&transaction, &world.accounts),
         TransactionProgramResult::Failure(0, ProgramError::InvalidInstructionData)
     );
 }
 
-/// What a `Verify` holds is not signed: it is the signature. `Advance` takes
-/// from it the program, the first account, the digest and the next key, and
-/// a verifier reads only what it checks. So an account added to a `Verify`
-/// after signing changes nothing: the transaction lands as signed. (Added
-/// writable or as a signer, it would change that account's flags in every
-/// instruction, which the digest covers.)
+/// What a `Verify` holds is not signed, and its verifier makes the digest
+/// from its accounts. An account added to a `Verify` after signing is read
+/// as the nonce account the signature is over, which it is not. (One the
+/// signature is over, that the `Advance` does not list, is in
+/// `nonce::advance_refuses_a_verify_on_other_accounts_than_its_signers`.)
 #[test]
-fn an_account_added_to_a_verify_after_signing_changes_nothing() {
+fn verify_refuses_an_account_added_after_signing() {
     let world = World::new();
     let stranger = Address::new_unique();
-    let mut accounts = world.accounts.clone();
-    accounts.push((stranger, Account::new(1_000_000, 0, &Address::default())));
-
     let mut transaction = world.signed_advance();
-    let as_signed = process_transaction(
-        &at(1),
-        &transaction.iter().collect::<Vec<_>>(),
-        &accounts,
-        &[Check::success()],
-    );
     transaction[0]
         .accounts
         .push(AccountMeta::new_readonly(stranger, false));
-    let with_more = process_transaction(
-        &at(1),
-        &transaction.iter().collect::<Vec<_>>(),
-        &accounts,
-        &[Check::success()],
-    );
-    assert_eq!(with_more.resulting_accounts, as_signed.resulting_accounts);
+    for (data, error) in [
+        (vec![], ProgramError::InvalidAccountData),
+        (vec![0x11; 72], ProgramError::MissingRequiredSignature),
+    ] {
+        let mut accounts = world.accounts.clone();
+        let account = Account {
+            data,
+            ..Account::new(1_000_000, 0, &Address::default())
+        };
+        accounts.push((stranger, account));
+        assert_eq!(
+            world.run(&transaction, &accounts),
+            TransactionProgramResult::Failure(0, error)
+        );
+    }
 }

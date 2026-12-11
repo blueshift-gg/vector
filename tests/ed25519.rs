@@ -82,7 +82,7 @@ fn advance_empty() {
 
     let advance_ixs = sign_advance_instructions_ed25519(&key, &NONCE, &[], &[], None, None);
 
-    let next_nonce = advance_vector_digest(&ED25519, &NONCE, &pubkey, &[], &[], None, None);
+    let (_, next_nonce) = advance_vector_digest(&ED25519, &NONCE, &pubkey, &[], &[], None, None);
     let expected_vector_data = expected_advanced_data(next_nonce, &ED25519, &pubkey, &pubkey);
 
     let accounts = vec![(vector, vector_account)];
@@ -139,7 +139,7 @@ fn revocation_orphans_presigned_advance() {
     // Kill-switch: an inert advance signed at the same nonce, broadcast as
     // a transaction of its `Verify` and the advance, and nothing else.
     let revocation_ixs = sign_revocation_instructions_ed25519(&key, &NONCE, None);
-    let next_nonce = revocation_digest(&ED25519, &NONCE, &pubkey, None);
+    let (_, next_nonce) = revocation_digest(&ED25519, &NONCE, &pubkey, None);
     let expected_vector_data = expected_advanced_data(next_nonce, &ED25519, &pubkey, &pubkey);
 
     let revocation: Vec<_> = revocation_ixs.iter().collect();
@@ -308,6 +308,9 @@ fn withdraw_to_the_fee_payer() {
         let mut transaction =
             sign_advance_instructions_ed25519(&key, &NONCE, &[], post, fee_payer, None);
         transaction.push(passthrough.clone());
+        // The message the `Verify` names: an address with no account.
+        let message = (transaction[0].accounts[1].pubkey, Account::default());
+        let accounts = [&accounts[..], &[message]].concat();
         let result =
             mollusk.process_transaction_instructions(&transaction, &accounts, Some(&payer));
         assert_eq!(result.program_result.is_ok(), succeeds);
@@ -364,8 +367,8 @@ fn refused(stored: &[u8; 32], signature: &[u8; 64], error: ProgramError) {
     let mollusk = mollusk();
     let (vector, _) = find_vector_pda(&ED25519, stored);
     let account = build_vector_account(NONCE, &ED25519, stored, 10_000_000, stored);
-    let digest = advance_vector_digest(&ED25519, &NONCE, stored, &[], &[], None, None);
-    let ixs = create_advance_instructions(&ED25519, stored, &digest, signature, None);
+    let (message, _) = advance_vector_digest(&ED25519, &NONCE, stored, &[], &[], None, None);
+    let ixs = create_advance_instructions(&ED25519, stored, &message, signature, None);
     process_transaction(
         &mollusk,
         &ixs.iter().collect::<Vec<_>>(),
@@ -414,7 +417,7 @@ fn a_small_order_key_never_verifies() {
     ] {
         refused(&key, &forgery, ProgramError::MissingRequiredSignature);
         // Nor does a real key's signature pass for it.
-        let digest = advance_vector_digest(&ED25519, &NONCE, &key, &[], &[], None, None);
+        let (_, digest) = advance_vector_digest(&ED25519, &NONCE, &key, &[], &[], None, None);
         let signature = signing_key().sign(&signed(&digest)).to_bytes();
         refused(&key, &signature, ProgramError::MissingRequiredSignature);
     }
@@ -431,7 +434,7 @@ fn a_key_that_is_not_a_point_never_verifies() {
         })
         .find(|key| !solana_address::bytes_are_curve_point(key))
         .unwrap();
-    let digest = advance_vector_digest(&ED25519, &NONCE, &key, &[], &[], None, None);
+    let (_, digest) = advance_vector_digest(&ED25519, &NONCE, &key, &[], &[], None, None);
     let signature = signing_key().sign(&signed(&digest)).to_bytes();
     refused(&key, &signature, ProgramError::MissingRequiredSignature);
     refused(&key, &[0; 64], ProgramError::MissingRequiredSignature);
@@ -447,11 +450,11 @@ fn a_next_key_is_refused() {
     let next_key = ed25519_pubkey(&SigningKey::from_bytes(&[7; 32]));
     let (vector, _) = find_vector_pda(&ED25519, &pubkey);
     let account = build_vector_account(NONCE, &ED25519, &pubkey, 10_000_000, &pubkey);
-    let digest =
+    let (message, digest) =
         rotating_advance_vector_digest(&ED25519, &NONCE, &pubkey, &next_key, &[], &[], None, None);
     let signature = key.sign(&signed(&digest)).to_bytes();
     let ixs = create_rotating_advance_instructions(
-        &ED25519, &pubkey, &next_key, &digest, &signature, None,
+        &ED25519, &pubkey, &next_key, &message, &signature, None,
     );
     process_transaction(
         &mollusk,

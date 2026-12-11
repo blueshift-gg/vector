@@ -111,7 +111,7 @@ describe("vector-mldsa44", () => {
   test("advance with empty payload", async () => {
     const advance = signAdvanceInstructionsMlDsa44(KP, currentNonce, [], [], feePayer.publicKey);
     await sendTx(connection, advance, [feePayer]);
-    currentNonce = advanceVectorDigest(MLDSA44, currentNonce, IDENTITY, [], [], feePayer.publicKey);
+    currentNonce = advanceVectorDigest(MLDSA44, currentNonce, IDENTITY, [], [], feePayer.publicKey).digest;
     const account = await fetchVectorAccount(connection, MLDSA44, IDENTITY);
     expect(account.nonce).toEqual(currentNonce);
   });
@@ -160,7 +160,7 @@ describe("vector-mldsa44", () => {
       [],
       [passthrough],
       feePayer.publicKey
-    );
+    ).digest;
     const after = (await connection.getAccountInfo(vectorPda))!.lamports;
     expect(Number(after)).toBe(Number(before) - 1_000);
   });
@@ -184,9 +184,9 @@ describe("vector-mldsa44", () => {
     ];
     await sendTx(
       connection,
-      createMultiAdvanceInstructions([
-        { ...signers[0], digest: digests[0], signature: signDigestFalcon512(FALCON_KP, digests[0]) },
-        { ...signers[1], digest: digests[1], signature: signDigestMlDsa44(KP, digests[1]) },
+      createMultiAdvanceInstructions(message, [
+        { ...signers[0], signature: signDigestFalcon512(FALCON_KP, digests[0]) },
+        { ...signers[1], signature: signDigestMlDsa44(KP, digests[1]) },
       ]),
       [feePayer]
     );

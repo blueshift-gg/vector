@@ -231,7 +231,7 @@ export async function splMintAuthorityRoundTrip(
     extraPreInstructions,
     postIxs,
     feePayer.publicKey
-  );
+  ).digest;
 
   const account = await fetchVectorAccount(connection, scheme, identity);
   expect(Buffer.from(account.nonce)).toEqual(Buffer.from(nextNonce));

@@ -56,9 +56,9 @@ export const VECTOR_PDA_SEED = new TextEncoder().encode("vector");
 // ── Schemes ──────────────────────────────────────────────────────────
 
 /**
- * The data of a `Verify`, one signer's part of an advance: the digest, what
- * the identity becomes (none for a key that stays; the digest covers it) and
- * the signature over `"vector:" || digest`.
+ * One signer's part of an advance, as its verifier checks it: the digest the
+ * verifier makes, what the identity becomes (none for a key that stays; the
+ * digest covers it) and the signature over `"vector:" || digest`.
  */
 export type Entry = { digest: Uint8Array; nextKey?: Uint8Array; signature: Uint8Array };
 

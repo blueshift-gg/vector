@@ -96,17 +96,10 @@ impl World {
         let bob_signature = self.bob.sign(&vector_core::signed(&bob_digest)).to_bytes();
         let mut transaction = create_multi_advance_instructions(
             valid_until,
+            &message,
             &[
-                (
-                    AdvanceSigner::new(&ED25519, &alice),
-                    &alice_digest,
-                    &alice_signature[..],
-                ),
-                (
-                    AdvanceSigner::new(&ED25519, &bob),
-                    &bob_digest,
-                    &bob_signature[..],
-                ),
+                (AdvanceSigner::new(&ED25519, &alice), &alice_signature[..]),
+                (AdvanceSigner::new(&ED25519, &bob), &bob_signature[..]),
             ],
         );
         transaction.extend(post);
@@ -170,23 +163,25 @@ fn two_schemes_sign_one_advance() {
     assert_eq!(account(&bob_vector).lamports, FUNDS - 2_000_000_000);
     assert_eq!(account(&world.receiver).lamports, 1_000_000 + 3_000_000_000);
 
-    // Both nonces moved, so the same transaction cannot land twice: each
-    // `Verify` still passes, over a digest that is no longer the account's.
+    // Both nonces moved, so the same transaction cannot land twice: the
+    // signatures are over digests of the nonces the accounts held.
     let (replay, _) = world.run(&transaction, &after);
     assert_eq!(
         replay,
-        TransactionProgramResult::Failure(2, ProgramError::MissingRequiredSignature)
+        TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
     );
 }
 
-/// The message covers every instruction but the `Verify`s; a `Verify` is
-/// its digest, which is of that message, and a signature that only verifies
-/// as it is. So no single change to the transaction survives.
+/// The message covers every instruction but the `Verify`s; a `Verify` is on
+/// that message and its signer's account, and holds a signature that only
+/// verifies as it is. So no single change to the transaction survives, but
+/// one that changes nothing: whether the message's address is writable.
 #[test]
 fn every_change_to_the_transaction_is_rejected() {
     let world = World::new();
     let (transaction, ..) = world.alice_and_bob();
     let stranger = Address::new_unique();
+    let message = transaction[0].accounts[1].pubkey;
 
     for i in 0..transaction.len() {
         for byte in 0..transaction[i].data.len() {
@@ -222,7 +217,18 @@ fn every_change_to_the_transaction_is_rejected() {
                         meta.is_writable = !writable;
                     }
                 }
-                world.assert_rejected(&changed, &what);
+                if key == message {
+                    // The message is an account of the `Verify`s alone, so
+                    // no signature covers its flag. No account is there and
+                    // nobody can write to it: the transaction lands as signed.
+                    assert_eq!(
+                        world.run(&changed, &world.accounts),
+                        world.run(&transaction, &world.accounts),
+                        "{what}"
+                    );
+                } else {
+                    world.assert_rejected(&changed, &what);
+                }
             }
             let mut changed = transaction.clone();
             changed[i].accounts.remove(account);

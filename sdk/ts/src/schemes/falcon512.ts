@@ -177,7 +177,7 @@ export function signAdvanceInstructionsFalcon512(
   validUntil?: bigint | number
 ): TransactionInstruction[] {
   const identity = falcon512Identity(keypair.publicKey);
-  const digest = advanceVectorDigest(
+  const { message, digest } = advanceVectorDigest(
     FALCON512,
     nonce,
     identity,
@@ -188,7 +188,8 @@ export function signAdvanceInstructionsFalcon512(
   );
   const signature = signDigestFalcon512(keypair, digest);
   return createMultiAdvanceInstructions(
-    [{ scheme: FALCON512, identity, digest, signature }],
+    message,
+    [{ scheme: FALCON512, identity, signature }],
     validUntil
   );
 }

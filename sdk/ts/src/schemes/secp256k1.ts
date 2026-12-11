@@ -66,7 +66,7 @@ export function signAdvanceInstructionsSecp256k1(
   validUntil?: bigint | number
 ): TransactionInstruction[] {
   const identity = secp256k1CompressedPubkey(privateKey);
-  const digest = advanceVectorDigest(
+  const { message, digest } = advanceVectorDigest(
     SECP256K1,
     nonce,
     identity,
@@ -77,7 +77,8 @@ export function signAdvanceInstructionsSecp256k1(
   );
   const signature = signDigestSecp256k1(privateKey, digest);
   return createMultiAdvanceInstructions(
-    [{ scheme: SECP256K1, identity, digest, signature }],
+    message,
+    [{ scheme: SECP256K1, identity, signature }],
     validUntil
   );
 }

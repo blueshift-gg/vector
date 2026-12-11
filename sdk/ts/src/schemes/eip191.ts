@@ -100,7 +100,7 @@ export function signAdvanceInstructionsEip191(
   validUntil?: bigint | number
 ): TransactionInstruction[] {
   const identity = eip191EthAddress(privateKey);
-  const digest = advanceVectorDigest(
+  const { message, digest } = advanceVectorDigest(
     EIP191,
     nonce,
     identity,
@@ -111,7 +111,8 @@ export function signAdvanceInstructionsEip191(
   );
   const signature = signDigestEip191(privateKey, digest);
   return createMultiAdvanceInstructions(
-    [{ scheme: EIP191, identity, digest, signature }],
+    message,
+    [{ scheme: EIP191, identity, signature }],
     validUntil
   );
 }

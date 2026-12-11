@@ -79,8 +79,10 @@ const passthrough = createPassthroughInstruction(ED25519, listed[0].identity, [
   createWithdrawSubinstruction(ED25519, listed[0].identity, feePayer, 1_000n),
 ]);
 
+const message = advanceMessage(signers, [], [passthrough], feePayer, validUntil);
 const instructions = createMultiAdvanceInstructions(
-  listed.map((s: any, i: number) => ({ ...signers[i], digest: s.digest, signature: s.signature })),
+  message,
+  listed.map((s: any, i: number) => ({ ...signers[i], signature: s.signature })),
   validUntil
 );
 const verifies = instructions.slice(0, -1);
@@ -93,7 +95,6 @@ test("every scheme's account, digest and instruction bytes match Rust", () => {
   expect(verifies.map(json)).toEqual(fixture.verifies);
   expect(json(advance)).toEqual(fixture.advance);
 
-  const message = advanceMessage(signers, [], [passthrough], feePayer, validUntil);
   expect(hex(message)).toBe(fixture.message);
 
   for (const s of listed) {
@@ -108,7 +109,7 @@ test("every scheme's account, digest and instruction bytes match Rust", () => {
     );
     const alone =
       s.nextKey.length === 0
-        ? advanceVectorDigest(s.scheme, s.nonce, s.identity, [], [passthrough], feePayer)
+        ? advanceVectorDigest(s.scheme, s.nonce, s.identity, [], [passthrough], feePayer).digest
         : rotatingAdvanceVectorDigest(
             s.scheme,
             s.nonce,
@@ -117,7 +118,7 @@ test("every scheme's account, digest and instruction bytes match Rust", () => {
             [],
             [passthrough],
             feePayer
-          );
+          ).digest;
     expect(hex(alone)).toBe(s.json.aloneDigest);
   }
 });

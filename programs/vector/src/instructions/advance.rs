@@ -8,7 +8,6 @@ use pinocchio::{
     AccountView, ProgramResult,
 };
 use solana_nostd_sha256::hashv;
-use vector_verifier::Entry;
 
 use crate::{
     error::VectorError,
@@ -29,10 +28,10 @@ pub const NEVER_EXPIRES: u64 = u64::MAX;
 ///
 /// The program checks no signature. Each account names a verifier program,
 /// and the instructions right before this one are the verifiers' `Verify`s,
-/// one for each signer, in order: each carries a digest, the signature over
-/// it and the signer's next key, and fails unless the signature is the
-/// account's (see [`vector_verifier`]). `Advance` checks that each digest is
-/// the one this transaction makes.
+/// one for each signer, in order. Each names the message as an account,
+/// makes the signer's digest of it, and fails unless its signature is the
+/// account's over that digest (see [`vector_verifier`]). `Advance` checks
+/// that the message is the one this transaction makes.
 ///
 /// Every signer signs the same message: every instruction of the
 /// transaction but those `Verify`s, which hold the signatures, and then the
@@ -41,9 +40,10 @@ pub const NEVER_EXPIRES: u64 = u64::MAX;
 ///
 /// > Check the slot is not past `valid_until`
 /// > Hash the transaction without the `Verify`s into the message
-/// > For each account, check that its `Verify` is of its verifier, about
-/// >   it, and over `digest = SHA256(message || nonce || address || next_key)`
-/// > Store that digest as the account's next nonce, and its next key
+/// > For each account, check that its `Verify` is of its verifier, on it,
+/// >   the message and its nonce account
+/// > Store `SHA256(message || nonce || address || next_key)`, the digest
+/// >   that `Verify` checked, as the account's next nonce, and its next key
 ///
 /// A signer signs over its account's own nonce, or over a nonce account of
 /// its vector listed right after it: `SHA256(nonce account's nonce ||
@@ -53,11 +53,12 @@ pub const NEVER_EXPIRES: u64 = u64::MAX;
 /// nonce cancels them all.
 ///
 /// An account listed twice is advanced twice, and needs a `Verify` for
-/// each: the second is over the nonce the first stored.
+/// each. Every `Verify` ran before this instruction, so both are over the
+/// nonce as it was.
 ///
-/// A next key replaces the identity. Every `Verify` ran before this
-/// instruction, against the identity as it was: so an account that takes a
-/// next key is listed once, and signs over its own nonce.
+/// A next key replaces the identity, and both were against the identity as
+/// it was: so an account that takes a next key is listed once, and signs
+/// over its own nonce.
 ///
 /// Accounts:
 ///
@@ -137,6 +138,12 @@ impl<'a> Advance<'a> {
             accounts = rest;
 
             let address = vector.address().to_bytes();
+            // What this signer's `Verify` is on.
+            let verified_accounts = [
+                Some(address),
+                Some(message),
+                nonce.first().map(|nonce| nonce.address().to_bytes()),
+            ];
             let mut external = nonce
                 .first_mut()
                 .map(|nonce| NonceAccount::borrow(nonce, &address, slot))
@@ -144,32 +151,30 @@ impl<'a> Advance<'a> {
             let mut account = VectorAccount::borrow(vector)?;
             let (header, identity) = VectorAccount::split(&mut account)?;
 
-            // This signer's `Verify`: of its verifier, about this account.
+            // This signer's `Verify`: of its verifier, on these accounts
+            // and no other. The verifier made the digest from them.
             let verified = instructions.load_instruction_at(verify.into())?;
             verify += 1;
+            let accounts = verified_accounts.iter().flatten();
             if verified.get_program_id().as_array() != &header.verifier
-                || !is_account(&verified, 0, &address)
+                || verified.num_account_metas() != accounts.clone().count()
+                || !accounts
+                    .enumerate()
+                    .all(|(index, address)| is_account(&verified, index, address))
             {
                 return Err(ProgramError::MissingRequiredSignature);
             }
-            let entry = Entry::parse(verified.get_instruction_data(), identity.len())
-                .ok_or(ProgramError::InvalidInstructionData)?;
+            let (next_key, _) =
+                vector_verifier::parse(verified.get_instruction_data(), identity.len())
+                    .ok_or(ProgramError::InvalidInstructionData)?;
 
             let nonce = match &mut external {
                 Some(external) => external.signed(&header.nonce),
                 None => header.nonce,
             };
-            let digest = hashv(&[
-                &message,
-                &nonce,
-                &address,
-                entry.next_key.unwrap_or_default(),
-            ]);
-            if *entry.digest != digest {
-                return Err(ProgramError::MissingRequiredSignature);
-            }
+            let digest = vector_verifier::digest(&message, &nonce, &address, next_key);
 
-            if let Some(next_key) = entry.next_key {
+            if let Some(next_key) = next_key {
                 // Its `Verify` read the identity this replaces: a second
                 // one, or one over another nonce, would be the same key
                 // signing again.
@@ -179,7 +184,7 @@ impl<'a> Advance<'a> {
                 if listed != 1 || external.is_some() {
                     return Err(VectorError::KeyRotates.into());
                 }
-                // As long as the identity: `Entry::parse` took that many.
+                // As long as the identity: `parse` took that many.
                 identity.copy_from_slice(next_key);
             }
             match &mut external {

@@ -36,22 +36,23 @@ test("XMSS account and rotation digest match Rust", () => {
     createWithdrawSubinstruction(XMSS, identity, receiver, 1234n),
   ]);
   const nonce = new Uint8Array(32).fill(255);
-  const digest = rotatingAdvanceVectorDigest(XMSS, nonce, identity, nextKey, [], [passthrough]);
+  const { message, digest } = rotatingAdvanceVectorDigest(XMSS, nonce, identity, nextKey, [], [passthrough]);
   expect(Buffer.from(digest).toString("hex")).toBe(
     "f5c601a3310ad654333f2bcd3ba23886f01665c608e0f578b544acdcd5a7642e"
   );
 
-  // The Verify carries the digest, the next key and the signature; the
-  // advance only the expiry (u64 LE, here never).
+  // The Verify names the message and carries the next key and the
+  // signature; the advance only the expiry (u64 LE, here never).
   const signature = new Uint8Array(1037).fill(5);
-  const [verify, advance] = createRotatingAdvanceInstructions(XMSS, identity, nextKey, digest, signature);
+  const [verify, advance] = createRotatingAdvanceInstructions(XMSS, identity, nextKey, message, signature);
   expect(verify.programId.equals(XMSS.verifier)).toBe(true);
-  expect(verify.keys).toEqual([{ pubkey: pda, isSigner: false, isWritable: false }]);
-  expect(Array.from(verify.data)).toEqual([...digest, 1, ...nextKey, ...signature]);
+  expect(verify.keys.map((key) => key.pubkey)).toEqual([pda, new PublicKey(message)]);
+  expect(verify.keys.some((key) => key.isSigner || key.isWritable)).toBe(false);
+  expect(Array.from(verify.data)).toEqual([1, ...nextKey, ...signature]);
   expect(Array.from(advance.data)).toEqual([0, ...new Array(8).fill(255)]);
   expect(advance.keys[0]).toEqual({ pubkey: pda, isSigner: false, isWritable: true });
   expect(
-    createRotatingAdvanceInstructions(XMSS, identity, nextKey, digest, signature, 77n)[1].data.subarray(1)
+    createRotatingAdvanceInstructions(XMSS, identity, nextKey, message, signature, 77n)[1].data.subarray(1)
   ).toEqual(Uint8Array.of(77, 0, 0, 0, 0, 0, 0, 0));
 
   // A key that changes signs over its own nonce only, as on chain.

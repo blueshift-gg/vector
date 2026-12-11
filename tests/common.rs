@@ -40,19 +40,22 @@ pub const SECP256K1_PRIVKEY: [u8; 32] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
 ];
 
+/// Each verifier program, and its ELF.
+const VERIFIERS: [(Address, &str); 7] = [
+    (ED25519_VERIFIER, "../target/deploy/vector_ed25519"),
+    (MLDSA44_VERIFIER, "../target/deploy/vector_mldsa44"),
+    (FALCON512_VERIFIER, "../target/deploy/vector_falcon512"),
+    (SECP256K1_VERIFIER, "../target/deploy/vector_secp256k1"),
+    (EIP191_VERIFIER, "../target/deploy/vector_eip191"),
+    (WINTERNITZ_VERIFIER, "../target/deploy/vector_winternitz"),
+    (XMSS_VERIFIER, "../target/deploy/vector_xmss"),
+];
+
 /// Construct a freshly-loaded `Mollusk` instance with the program's ELF,
 /// and each verifier's.
 pub fn mollusk() -> Mollusk {
     let mut mollusk = Mollusk::new(&PROGRAM_ID, "../target/deploy/vector");
-    for (verifier, elf) in [
-        (ED25519_VERIFIER, "../target/deploy/vector_ed25519"),
-        (MLDSA44_VERIFIER, "../target/deploy/vector_mldsa44"),
-        (FALCON512_VERIFIER, "../target/deploy/vector_falcon512"),
-        (SECP256K1_VERIFIER, "../target/deploy/vector_secp256k1"),
-        (EIP191_VERIFIER, "../target/deploy/vector_eip191"),
-        (WINTERNITZ_VERIFIER, "../target/deploy/vector_winternitz"),
-        (XMSS_VERIFIER, "../target/deploy/vector_xmss"),
-    ] {
+    for (verifier, elf) in VERIFIERS {
         mollusk.add_program(&verifier, elf);
     }
     mollusk
@@ -67,7 +70,9 @@ pub fn account_len(identity: &[u8]) -> usize {
 /// instructions sysvar then holds all of them with message-level flags, as
 /// on a cluster; Mollusk's instruction chains give each instruction a sysvar
 /// of its own. The fee payer is an account of none of the instructions and
-/// is left out of the resulting accounts.
+/// is left out of the resulting accounts. So is the message a `Verify`
+/// names, its second account: an address where no account is, which Mollusk
+/// still wants one for.
 pub fn process_transaction(
     mollusk: &Mollusk,
     instructions: &[&Instruction],
@@ -77,6 +82,19 @@ pub fn process_transaction(
     let instructions: Vec<Instruction> = instructions.iter().map(|&ix| ix.clone()).collect();
     let payer = Address::new_unique();
     let mut accounts = accounts.to_vec();
+    let given = accounts.len();
+    for instruction in &instructions {
+        let verify = VERIFIERS
+            .iter()
+            .any(|(id, _)| *id == instruction.program_id);
+        let message = instruction.accounts.get(1).map(|meta| meta.pubkey);
+        if let Some(message) = message
+            .filter(|message| verify && accounts.iter().all(|(address, _)| address != message))
+        {
+            accounts.push((message, Account::default()));
+        }
+    }
+    let messages: Vec<Address> = accounts[given..].iter().map(|(key, _)| *key).collect();
     accounts.push((payer, Account::new(10_000_000_000, 0, &Address::default())));
     let mut result = mollusk.process_and_validate_transaction_instructions(
         &instructions,
@@ -84,7 +102,9 @@ pub fn process_transaction(
         checks,
         Some(&payer),
     );
-    result.resulting_accounts.retain(|(key, _)| *key != payer);
+    result
+        .resulting_accounts
+        .retain(|(key, _)| *key != payer && !messages.contains(key));
     result
 }
 
@@ -225,7 +245,8 @@ where
     ];
     let advance_ixs = sign_advance(&NONCE, &[], &post_ixs);
 
-    let next_nonce = advance_vector_digest(scheme, &NONCE, identity, &[], &post_ixs, None, None);
+    let (_, next_nonce) =
+        advance_vector_digest(scheme, &NONCE, identity, &[], &post_ixs, None, None);
 
     let expected_vector_data =
         expected_advanced_data(next_nonce, scheme, identity, stored_identity);

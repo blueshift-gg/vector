@@ -43,7 +43,7 @@ pub fn sign_advance_instructions_ed25519(
     valid_until: Option<u64>,
 ) -> Vec<Instruction> {
     let identity = ed25519_pubkey(signing_key);
-    let digest = advance_vector_digest(
+    let (message, digest) = advance_vector_digest(
         &ED25519,
         nonce,
         &identity,
@@ -53,7 +53,7 @@ pub fn sign_advance_instructions_ed25519(
         valid_until,
     );
     let signature = signing_key.sign(&signed(&digest)).to_bytes();
-    create_advance_instructions(&ED25519, &identity, &digest, &signature, valid_until)
+    create_advance_instructions(&ED25519, &identity, &message, &signature, valid_until)
 }
 
 /// Sign an advance with nothing around it. Landing it only moves the nonce,

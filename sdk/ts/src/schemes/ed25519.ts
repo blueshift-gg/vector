@@ -56,7 +56,7 @@ export function signAdvanceInstructionsEd25519(
   validUntil?: bigint | number
 ): TransactionInstruction[] {
   const identity = ed25519Identity(signingKey);
-  const digest = advanceVectorDigest(
+  const { message, digest } = advanceVectorDigest(
     ED25519,
     nonce,
     identity,
@@ -67,7 +67,8 @@ export function signAdvanceInstructionsEd25519(
   );
   const signature = signDigestEd25519(signingKey, digest);
   return createMultiAdvanceInstructions(
-    [{ scheme: ED25519, identity, digest, signature }],
+    message,
+    [{ scheme: ED25519, identity, signature }],
     validUntil
   );
 }

@@ -143,10 +143,10 @@ describe("vector-multi", () => {
     const carolDigest = signerDigest(message, carol.nonce, carolPda);
     // Each signer's `Verify`, where its verifier checks its signature, then
     // the advance.
-    const advance = createMultiAdvanceInstructions([
-      { ...signers[0], digest: aliceDigest, signature: signDigestEd25519(ALICE_KEY, aliceDigest) },
-      { ...signers[1], digest: bobDigest, signature: signDigestSecp256k1(BOB_KEY, bobDigest) },
-      { ...signers[2], digest: carolDigest, signature: signDigestEip191(CAROL_KEY, carolDigest) },
+    const advance = createMultiAdvanceInstructions(message, [
+      { ...signers[0], signature: signDigestEd25519(ALICE_KEY, aliceDigest) },
+      { ...signers[1], signature: signDigestSecp256k1(BOB_KEY, bobDigest) },
+      { ...signers[2], signature: signDigestEip191(CAROL_KEY, carolDigest) },
     ]);
 
     // The client verifier agrees with the program before anything is sent.
@@ -224,10 +224,10 @@ describe("vector-multi", () => {
       signerDigest(message, bob.nonce, bobPda),
       signerDigest(message, dave.nonce, davePda),
     ];
-    const advance = createMultiAdvanceInstructions([
-      { ...signers[0], digest: digests[0], signature: signDigestEd25519(ALICE_KEY, digests[0]) },
-      { ...signers[1], digest: digests[1], signature: signDigestSecp256k1(BOB_KEY, digests[1]) },
-      { ...signers[2], digest: digests[2], signature: signDigestFalcon512(DAVE_KP, digests[2]) },
+    const advance = createMultiAdvanceInstructions(message, [
+      { ...signers[0], signature: signDigestEd25519(ALICE_KEY, digests[0]) },
+      { ...signers[1], signature: signDigestSecp256k1(BOB_KEY, digests[1]) },
+      { ...signers[2], signature: signDigestFalcon512(DAVE_KP, digests[2]) },
     ]);
 
     // Too little: it fails, and nothing moves.
