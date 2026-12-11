@@ -2565,6 +2565,7 @@ dependencies = [
 [[package]]
 name = "solana-mayo2"
 version = "0.0.1"
+source = "git+https://github.com/blueshift-gg/solana-mayo2?rev=ac8a344#ac8a344e7c774af4ce2ae5c6d722e7d41171a037"
 dependencies = [
  "solana-define-syscall 5.4.0",
  "solana-program-error",

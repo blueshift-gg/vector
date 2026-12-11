@@ -96,4 +96,4 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"
 [patch.crates-io]
 solana-ml-dsa = { git = "https://github.com/blueshift-gg/solana-ml-dsa", rev = "5a9aec2" }
 # Proof of concept: `prepare_range_into`, not yet in a release.
-solana-mayo2 = { path = "../solana-mayo2-window" }
+solana-mayo2 = { git = "https://github.com/blueshift-gg/solana-mayo2", rev = "ac8a344" }
