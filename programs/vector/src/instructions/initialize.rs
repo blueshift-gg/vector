@@ -100,10 +100,9 @@ impl<'a> Initialize<'a> {
             // and is continued only with the verifier it was created with, and
             // without a key.
 
-            // SAFETY: Scoped mutable borrow of the vector account data. No
+            // SAFETY: Scoped immutable borrow of the vector account data. No
             // other borrow of account data is alive.
-            let (waiting, _) =
-                unsafe { VectorAccount::load_mut_unchecked(self.vector.borrow_unchecked_mut())? };
+            let waiting = unsafe { VectorAccount::load_unchecked(self.vector.borrow_unchecked())? };
             if waiting.is_initialized() {
                 return Err(ProgramError::AccountAlreadyInitialized);
             }
@@ -153,14 +152,14 @@ impl<'a> Initialize<'a> {
         // length now: the next call may be another payer's, in another
         // transaction.
 
-        let shortfall = Rent::get()?
-            .try_minimum_balance(self.vector.data_len())?
-            .saturating_sub(self.vector.lamports());
-        if shortfall > 0 {
+        let rent = Rent::get()?.try_minimum_balance(self.vector.data_len())?;
+        if self.vector.lamports() < rent {
             Transfer {
                 from: self.payer,
                 to: self.vector,
-                lamports: shortfall,
+                // Note: The subtraction cannot underflow, since the account
+                // holds less than the rent.
+                lamports: rent - self.vector.lamports(),
             }
             .invoke()?;
         }

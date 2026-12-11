@@ -88,17 +88,25 @@ impl VectorAccount {
     /// when `Passthrough` signs for it.
     #[inline(always)]
     pub fn load(bytes: &[u8]) -> Result<&Self, ProgramError> {
-        if bytes.len() < Self::HEADER_LEN {
-            return Err(ProgramError::InvalidAccountData);
-        }
-        // SAFETY: `bytes` holds at least `HEADER_LEN` bytes, and any bytes
-        // are a valid `VectorAccount`.
-        let header = unsafe { &*(bytes.as_ptr().cast::<Self>()) };
+        let header = Self::load_unchecked(bytes)?;
 
         if !header.is_initialized() {
             return Err(ProgramError::InvalidAccountData);
         }
         Ok(header)
+    }
+
+    /// Returns the header of a vector account from its data.
+    ///
+    /// This function does not check if the account is initialized.
+    #[inline(always)]
+    pub fn load_unchecked(bytes: &[u8]) -> Result<&Self, ProgramError> {
+        if bytes.len() < Self::HEADER_LEN {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        // SAFETY: `bytes` holds at least `HEADER_LEN` bytes, and any bytes
+        // are a valid `VectorAccount`.
+        Ok(unsafe { &*(bytes.as_ptr().cast::<Self>()) })
     }
 
     /// Returns the header and the identity of an initialized vector account
