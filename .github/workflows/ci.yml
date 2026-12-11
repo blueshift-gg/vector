@@ -53,7 +53,7 @@ jobs:
       - name: build-sbf (v0, no frame overflow)
         run: |
           set -o pipefail
-          for program in vector ed25519 mldsa44 falcon512 secp256k1 eip191 winternitz xmss; do
+          for program in vector ed25519 mldsa44 falcon512 secp256k1 eip191 winternitz xmss mayo2; do
             cargo build-sbf --arch v0 --manifest-path programs/$program/Cargo.toml 2>&1 | tee -a build.log
           done
           ! grep -q 'overflows the maximum allowed frame space' build.log
