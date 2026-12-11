@@ -21,14 +21,6 @@ pub use vector_verifier::{signed, SIGNED_LEN, SIGNED_PREFIX};
 pub const SYSTEM_PROGRAM_ID: Address = address!("11111111111111111111111111111111");
 pub const INSTRUCTIONS_SYSVAR_ID: Address = address!("Sysvar1nstructions1111111111111111111111111");
 
-pub const INITIALIZE_DISCRIMINATOR: u8 = *vector::Initialize::DISCRIMINATOR;
-pub const ADVANCE_DISCRIMINATOR: u8 = *vector::Advance::DISCRIMINATOR;
-pub const CLOSE_DISCRIMINATOR: u8 = *vector::Close::DISCRIMINATOR;
-pub const CLOSE_NONCE_DISCRIMINATOR: u8 = *vector::CloseNonce::DISCRIMINATOR;
-pub const WITHDRAW_DISCRIMINATOR: u8 = *vector::Withdraw::DISCRIMINATOR;
-pub const PASSTHROUGH_DISCRIMINATOR: u8 = *vector::Passthrough::DISCRIMINATOR;
-pub const INITIALIZE_NONCE_DISCRIMINATOR: u8 = *vector::InitializeNonce::DISCRIMINATOR;
-
 /// The PDA seed of the account of `scheme` and `identity`: the SHA-256 of
 /// the verifier and the identity.
 pub fn vector_seed(scheme: &Address, identity: &[u8]) -> [u8; 32] {

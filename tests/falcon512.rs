@@ -18,16 +18,11 @@ use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
 use vector_core::{
-    advance_message, create_advance_instructions, create_close_subinstruction,
-    create_initialize_falcon512, create_passthrough_instruction, create_withdraw_subinstruction,
-    ed25519_pubkey, falcon512_identity, find_vector_pda, AdvanceSigner, PassthroughSigner, Signed,
-    VectorAccount, ED25519, FALCON512, FALCON512_SIGNATURE_LEN, PROGRAM_ID,
+    advance_message, create_advance_instructions, ed25519_pubkey, falcon512_identity,
+    find_vector_pda, AdvanceSigner, Signed, ED25519, FALCON512, FALCON512_SIGNATURE_LEN,
 };
 
-use crate::common::{
-    account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction,
-    run_round_trip_spl, NONCE,
-};
+use crate::common::{account_len, build_vector_account, mollusk, process_transaction, Key, NONCE};
 
 /// Sign via PQClean and zero-pad the variable-length detached signature to
 /// the wire-format 666 bytes the verifier expects.
@@ -49,6 +44,17 @@ fn keypair() -> (falcon512::SecretKey, Vec<u8>) {
             .unwrap()
             .to_vec(),
     )
+}
+
+/// The scenarios every scheme shares, with a new key.
+fn with_key(run: impl FnOnce(Key)) {
+    let (sk, identity) = keypair();
+    run(Key {
+        name: "falcon512",
+        scheme: &FALCON512,
+        identity: &identity,
+        sign: &|message| sign(message, &sk),
+    });
 }
 
 /// `[verify, advance]` for `identity`, on `message` and carrying `signature`.
@@ -85,50 +91,7 @@ fn signed_advance(
 
 #[test]
 fn initialize() {
-    let mollusk = mollusk();
-
-    let (pk, _sk) = falcon512::keypair();
-    let key = pk.as_bytes().try_into().unwrap();
-    let identity = falcon512_identity(key).unwrap();
-
-    let (system_program, system_program_account) = keyed_account_for_system_program();
-    let (payer, payer_account) = (
-        Address::new_unique(),
-        Account::new(1_000_000_000, 0, &system_program),
-    );
-    let (vector, _bump) = find_vector_pda(&FALCON512, &identity);
-
-    let init_ix = create_initialize_falcon512(&payer, key).unwrap();
-
-    let accounts = vec![
-        (payer, payer_account),
-        (vector, Account::default()),
-        (system_program, system_program_account),
-        (
-            FALCON512,
-            mollusk_svm::program::create_program_account_loader_v3(&FALCON512),
-        ),
-    ];
-
-    let result = mollusk.process_and_validate_instruction(
-        &init_ix,
-        &accounts,
-        &[
-            Check::success(),
-            Check::account(&vector)
-                .owner(&PROGRAM_ID)
-                .space(account_len(&identity))
-                .build(),
-        ],
-    );
-    // The header names the verifier, and the key follows it as given.
-    let data = &result.get_account(&vector).unwrap().data;
-    assert_eq!(data[VectorAccount::HEADER_LEN..], identity);
-    assert_eq!(&data[64..96], FALCON512.as_ref());
-    println!(
-        "falcon512 initialize: {} CUs",
-        result.compute_units_consumed
-    );
+    with_key(|key| key.initialize());
 }
 
 /// An account at `NONCE` with nothing to do but advance.
@@ -192,121 +155,22 @@ impl World {
 
 #[test]
 fn advance_empty() {
-    let world = World::new();
-    let ([verify, advance], message) = signed_advance(&world.identity, &world.sk, &NONCE, &[]);
-
-    let expected = expected_advanced_data(message, &FALCON512, &world.identity, &world.identity);
-    let result = process_transaction(
-        &world.mollusk,
-        &[&verify, &advance],
-        &[(world.vector, world.account.clone())],
-        &[
-            Check::success(),
-            Check::account(&world.vector).data(&expected).build(),
-        ],
-    );
-    println!("falcon512 advance: {} CUs", result.compute_units_consumed);
+    with_key(|key| key.advance_empty());
 }
 
 #[test]
 fn advance_round_trips_spl_mint_authority() {
-    let (sk, identity) = keypair();
-    run_round_trip_spl(&FALCON512, &identity, |nonce, pre, post| {
-        let message = advance_message(
-            &[(AdvanceSigner::new(&FALCON512, &identity), *nonce)],
-            pre,
-            post,
-            None,
-            None,
-        );
-        create_advance_instructions(
-            &message,
-            &[(
-                AdvanceSigner::new(&FALCON512, &identity),
-                &sign(&message, &sk),
-            )],
-            None,
-        )
-    });
+    with_key(|key| key.round_trip_spl());
 }
 
 #[test]
 fn close_via_advance() {
-    let world = World::new();
-    let vector_lamports = world.account.lamports;
-
-    let eoa_starting_lamports = 10_000_000_000_u64;
-    let (eoa, eoa_account) = (
-        Address::new_unique(),
-        Account::new(eoa_starting_lamports, 0, &Address::default()),
-    );
-
-    let close_sub = create_close_subinstruction(&FALCON512, &world.identity, &eoa);
-    let passthrough = create_passthrough_instruction(
-        &[PassthroughSigner::vector(&FALCON512, &world.identity)],
-        &[close_sub],
-    );
-    let ([verify, advance], _) = signed_advance(
-        &world.identity,
-        &world.sk,
-        &NONCE,
-        std::slice::from_ref(&passthrough),
-    );
-
-    process_transaction(
-        &world.mollusk,
-        &[&verify, &advance, &passthrough],
-        &[(world.vector, world.account.clone()), (eoa, eoa_account)],
-        &[
-            Check::success(),
-            Check::account(&world.vector).lamports(0).build(),
-            Check::account(&eoa)
-                .lamports(eoa_starting_lamports + vector_lamports)
-                .build(),
-        ],
-    );
+    with_key(|key| key.close_via_advance());
 }
 
 #[test]
 fn withdraw_via_advance() {
-    let mut world = World::new();
-    world.account.lamports += 5_000_000;
-    let starting_vector_lamports = world.account.lamports;
-    let withdraw_amount = 3_000_000u64;
-
-    let eoa_starting_lamports = 10_000_000_000_u64;
-    let (eoa, eoa_account) = (
-        Address::new_unique(),
-        Account::new(eoa_starting_lamports, 0, &Address::default()),
-    );
-
-    let withdraw_sub =
-        create_withdraw_subinstruction(&FALCON512, &world.identity, &eoa, withdraw_amount);
-    let passthrough = create_passthrough_instruction(
-        &[PassthroughSigner::vector(&FALCON512, &world.identity)],
-        &[withdraw_sub],
-    );
-    let ([verify, advance], _) = signed_advance(
-        &world.identity,
-        &world.sk,
-        &NONCE,
-        std::slice::from_ref(&passthrough),
-    );
-
-    process_transaction(
-        &world.mollusk,
-        &[&verify, &advance, &passthrough],
-        &[(world.vector, world.account.clone()), (eoa, eoa_account)],
-        &[
-            Check::success(),
-            Check::account(&world.vector)
-                .lamports(starting_vector_lamports - withdraw_amount)
-                .build(),
-            Check::account(&eoa)
-                .lamports(eoa_starting_lamports + withdraw_amount)
-                .build(),
-        ],
-    );
+    with_key(|key| key.withdraw_via_advance());
 }
 
 // What the verifier refuses. Rejection of malformed Falcon signatures

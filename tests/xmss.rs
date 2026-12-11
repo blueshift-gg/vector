@@ -7,7 +7,7 @@ use solana_address::Address;
 use solana_program_error::ProgramError;
 use solana_xmss::{self as xmss, hazmat};
 use vector_core::{
-    advance_message, create_advance_instructions, create_initialize_xmss,
+    advance_message, create_advance_instructions, create_initialize_instruction,
     create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda, xmss_identity,
     xmss_next_key, AdvanceSigner, PassthroughSigner, VectorAccount, PROGRAM_ID, XMSS,
 };
@@ -75,7 +75,7 @@ fn initialize_checks_pda() {
             mollusk_svm::program::create_program_account_loader_v3(&XMSS),
         ),
     ];
-    let initialize = create_initialize_xmss(&payer, &public_key);
+    let initialize = create_initialize_instruction(&payer, &XMSS, &xmss_identity(&public_key));
     let result = mollusk.process_and_validate_instruction(
         &initialize,
         &accounts,

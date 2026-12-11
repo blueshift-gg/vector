@@ -10,7 +10,7 @@ use solana_program_error::ProgramError;
 use solana_winternitz::{self as winternitz, hazmat};
 use vector_core::{
     advance_message, create_advance_instructions, create_close_subinstruction,
-    create_initialize_winternitz, create_passthrough_instruction, create_withdraw_subinstruction,
+    create_initialize_instruction, create_passthrough_instruction, create_withdraw_subinstruction,
     find_vector_pda, AdvanceSigner, PassthroughSigner, VectorAccount, PROGRAM_ID, WINTERNITZ,
 };
 
@@ -32,7 +32,7 @@ fn rent() -> u64 {
 #[test]
 fn initialize_and_client_encoding() {
     let mollusk = mollusk();
-    let public_key = core::array::from_fn(|i| i as u8);
+    let public_key: [u8; winternitz::PUBLIC_KEY_LEN] = core::array::from_fn(|i| i as u8);
     let identity = public_key;
     let (vector, bump) = find_vector_pda(&WINTERNITZ, &identity);
     // Shared with sdk/ts/test/winternitz.test.ts.
@@ -78,7 +78,7 @@ fn initialize_and_client_encoding() {
             mollusk_svm::program::create_program_account_loader_v3(&WINTERNITZ),
         ),
     ];
-    let initialize = create_initialize_winternitz(&payer, &public_key);
+    let initialize = create_initialize_instruction(&payer, &WINTERNITZ, &public_key);
     let result = mollusk.process_and_validate_instruction(
         &initialize,
         &accounts,

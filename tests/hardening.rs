@@ -22,12 +22,14 @@ use vector_core::{
     advance_message, create_advance_instructions, create_close_subinstruction,
     create_initialize_instruction, create_initialize_nonce_instruction,
     create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
-    eip191_eth_address, find_vector_pda, sign_advance_instructions_ed25519,
-    sign_advance_instructions_eip191, signed, AdvanceSigner, NonceAccount, PassthroughSigner,
-    VectorAccount, VectorError, ED25519, EIP191, PROGRAM_ID, SECP256K1,
+    eip191_eth_address, find_vector_pda, sign_advance_instructions, sign_message_eip191, signed,
+    AdvanceSigner, NonceAccount, PassthroughSigner, VectorAccount, VectorError, ED25519, EIP191,
+    PROGRAM_ID, SECP256K1,
 };
 
-use crate::common::{at, build_vector_account, mollusk, process_transaction, NONCE, RENT};
+use crate::common::{
+    at, build_vector_account, mollusk, process_transaction, sign_ed25519_advance, NONCE, RENT,
+};
 
 fn nonce_account(vector: &Address, created: u64) -> Account {
     Account {
@@ -267,7 +269,7 @@ fn a_signature_is_good_through_its_valid_until_slot() {
     // The one-signer helper with `Some(5)` signs the same transaction.
     assert_eq!(
         [
-            sign_advance_instructions_ed25519(&world.key, &NONCE, &[], &post, None, Some(5)),
+            sign_ed25519_advance(&world.key, &NONCE, &[], &post, None, Some(5)),
             post.to_vec()
         ]
         .concat(),
@@ -308,9 +310,10 @@ fn eip191_takes_a_wallets_v() {
         &[PassthroughSigner::vector(&EIP191, &address)],
         &[create_close_subinstruction(&EIP191, &address, &receiver)],
     );
-    let advance = sign_advance_instructions_eip191(
-        &key,
+    let advance = sign_advance_instructions(
+        AdvanceSigner::new(&EIP191, &address),
         &NONCE,
+        |message| sign_message_eip191(&key, message),
         &[],
         std::slice::from_ref(&post),
         None,

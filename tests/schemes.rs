@@ -12,9 +12,8 @@ use solana_system_interface::instruction::transfer;
 use vector_core::{
     create_advance_instructions, create_initialize_instruction, create_passthrough_instruction,
     find_system_pda, find_vector_pda, vector_seed, AdvanceSigner, NonceAccount, PassthroughSigner,
-    VectorAccount, VectorError, CLOSE_DISCRIMINATOR, CLOSE_NONCE_DISCRIMINATOR, ED25519, EIP191,
-    FALCON512, FALCON512_PUBLIC_KEY_LEN, FALCON512_SIGNATURE_LEN, INITIALIZE_DISCRIMINATOR,
-    INITIALIZE_NONCE_DISCRIMINATOR, MAX_PASSTHROUGH_SIGNERS, MAX_PERMITTED_DATA_INCREASE, MLDSA44,
+    VectorAccount, VectorError, ED25519, EIP191, FALCON512, FALCON512_PUBLIC_KEY_LEN,
+    FALCON512_SIGNATURE_LEN, MAX_PASSTHROUGH_SIGNERS, MAX_PERMITTED_DATA_INCREASE, MLDSA44,
     MLDSA44_IDENTITY_LEN, PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS, XMSS_PUBLIC_KEY_LEN,
 };
 
@@ -200,15 +199,18 @@ fn the_program_fixture_is_the_programs() {
         ("nonceAccountLen", NonceAccount::LEN),
         ("maxDataIncrease", MAX_PERMITTED_DATA_INCREASE),
         ("maxPassthroughSigners", MAX_PASSTHROUGH_SIGNERS),
-        ("initializeDiscriminator", INITIALIZE_DISCRIMINATOR as usize),
-        ("closeDiscriminator", CLOSE_DISCRIMINATOR as usize),
+        (
+            "initializeDiscriminator",
+            *vector::Initialize::DISCRIMINATOR as usize,
+        ),
+        ("closeDiscriminator", *vector::Close::DISCRIMINATOR as usize),
         (
             "closeNonceDiscriminator",
-            CLOSE_NONCE_DISCRIMINATOR as usize,
+            *vector::CloseNonce::DISCRIMINATOR as usize,
         ),
         (
             "initializeNonceDiscriminator",
-            INITIALIZE_NONCE_DISCRIMINATOR as usize,
+            *vector::InitializeNonce::DISCRIMINATOR as usize,
         ),
         ("mldsa44IdentityLen", MLDSA44_IDENTITY_LEN),
         ("falcon512PublicKeyLen", FALCON512_PUBLIC_KEY_LEN),

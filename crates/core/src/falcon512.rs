@@ -7,10 +7,8 @@
 //! [`signed`]: crate::signed
 //! [`create_advance_instructions`]: crate::create_advance_instructions
 
-use crate::create_initialize_instruction;
 use pinocchio::error::ProgramError;
 use solana_address::Address;
-use solana_instruction::Instruction;
 use vector_falcon512::{prepare, IDENTITY_LEN};
 
 /// The lengths of the wire public key and of a signature.
@@ -28,14 +26,4 @@ pub fn falcon512_identity(
     wire_pubkey: &[u8; FALCON512_PUBLIC_KEY_LEN],
 ) -> Result<[u8; IDENTITY_LEN], ProgramError> {
     prepare(wire_pubkey)
-}
-
-/// Initialize a Falcon-512 vector account. `wire_pubkey` is the standard
-/// 897-byte Falcon public key.
-pub fn create_initialize_falcon512(
-    payer: &Address,
-    wire_pubkey: &[u8; FALCON512_PUBLIC_KEY_LEN],
-) -> Result<Instruction, ProgramError> {
-    let identity = falcon512_identity(wire_pubkey)?;
-    Ok(create_initialize_instruction(payer, &FALCON512, &identity))
 }

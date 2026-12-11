@@ -2,9 +2,7 @@
 //! `solana_xmss::SigningKey`: each key permits 256 signing attempts,
 //! including failed salt sampling.
 
-use crate::create_initialize_instruction;
 use solana_address::Address;
-use solana_instruction::Instruction;
 use vector_xmss::IDENTITY_LEN;
 
 /// Length of an XMSS public key.
@@ -29,12 +27,4 @@ pub fn xmss_next_key(public_key: &[u8; XMSS_PUBLIC_KEY_LEN], next_leaf: u32) -> 
 /// with every leaf unused.
 pub fn xmss_identity(public_key: &[u8; XMSS_PUBLIC_KEY_LEN]) -> [u8; IDENTITY_LEN] {
     xmss_next_key(public_key, 0)
-}
-
-/// Initialize a stable account with its first signing key.
-pub fn create_initialize_xmss(
-    payer: &Address,
-    public_key: &[u8; XMSS_PUBLIC_KEY_LEN],
-) -> Instruction {
-    create_initialize_instruction(payer, &XMSS, &xmss_identity(public_key))
 }

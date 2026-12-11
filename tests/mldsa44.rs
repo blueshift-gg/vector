@@ -31,7 +31,7 @@ use vector_core::{
 
 use crate::common::{
     account_len, build_vector_account, expected_advanced_data, mldsa44_stored, mollusk,
-    process_transaction, run_round_trip_spl, NONCE,
+    process_transaction, Key, NONCE,
 };
 
 type PublicKey = [u8; MLDSA44_PUBLIC_KEY_LEN];
@@ -541,23 +541,13 @@ fn client_encoding_matches_typescript() {
 fn advance_round_trips_spl_mint_authority() {
     let (pk, sk) = keypair();
     let identity = pk;
-    run_round_trip_spl(&MLDSA44, &identity, |nonce, pre, post| {
-        let message = advance_message(
-            &[(AdvanceSigner::new(&MLDSA44, &identity), *nonce)],
-            pre,
-            post,
-            None,
-            None,
-        );
-        create_advance_instructions(
-            &message,
-            &[(
-                AdvanceSigner::new(&MLDSA44, &identity),
-                &sign(&message, &sk),
-            )],
-            None,
-        )
-    });
+    Key {
+        name: "mldsa44",
+        scheme: &MLDSA44,
+        identity: &identity,
+        sign: &|message| sign(message, &sk).to_vec(),
+    }
+    .round_trip_spl();
 }
 
 // What `Verify` refuses about the signature.

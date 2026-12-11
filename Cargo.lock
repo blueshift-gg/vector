@@ -3588,6 +3588,7 @@ dependencies = [
  "solana-xmss",
  "spl-token-interface",
  "tempfile",
+ "vector",
  "vector-core",
  "vector-ed25519",
  "vector-falcon512",

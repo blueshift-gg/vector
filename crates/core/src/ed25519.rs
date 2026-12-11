@@ -1,13 +1,9 @@
 //! Ed25519, through its verifier program: the identity is the 32-byte
 //! public key, and a signature is over `"vector:" || message`.
 
-use crate::{
-    advance_message, create_advance_instructions, create_initialize_instruction, signed,
-    AdvanceSigner,
-};
+use crate::signed;
 use ed25519_dalek::{Signer as Ed25519Signer, SigningKey};
 use solana_address::Address;
-use solana_instruction::Instruction;
 use vector_ed25519::IDENTITY_LEN;
 
 /// Ed25519. The identity is the 32-byte public key.
@@ -18,33 +14,8 @@ pub fn ed25519_pubkey(signing_key: &SigningKey) -> [u8; IDENTITY_LEN] {
     signing_key.verifying_key().to_bytes()
 }
 
-/// Initialize an Ed25519 vector account. `pubkey` is the 32-byte public key.
-pub fn create_initialize_ed25519(payer: &Address, pubkey: &[u8; IDENTITY_LEN]) -> Instruction {
-    create_initialize_instruction(payer, &ED25519, pubkey)
-}
-
-/// Sign an advance with an Ed25519 key: its `Verify`, then the advance, to put
-/// together after `pre_instructions`. Put any passthrough among
-/// `pre_instructions` or `post_instructions`, so the signature covers it.
-/// Pass `fee_payer` when it is also an account of one of those instructions.
-/// `valid_until` is the last slot it may land in; `None` for no expiry.
-pub fn sign_advance_instructions_ed25519(
-    signing_key: &SigningKey,
-    nonce: &[u8; 32],
-    pre_instructions: &[Instruction],
-    post_instructions: &[Instruction],
-    fee_payer: Option<&Address>,
-    valid_until: Option<u64>,
-) -> Vec<Instruction> {
-    let identity = ed25519_pubkey(signing_key);
-    let signer = AdvanceSigner::new(&ED25519, &identity);
-    let message = advance_message(
-        &[(signer, *nonce)],
-        pre_instructions,
-        post_instructions,
-        fee_payer,
-        valid_until,
-    );
-    let signature = signing_key.sign(&signed(&message)).to_bytes();
-    create_advance_instructions(&message, &[(signer, &signature)], valid_until)
+/// Sign an advance's message ([`advance_message`](crate::advance_message))
+/// with an Ed25519 key: `"vector:" || message`.
+pub fn sign_message_ed25519(signing_key: &SigningKey, message: &[u8; 32]) -> [u8; 64] {
+    signing_key.sign(&signed(message)).to_bytes()
 }

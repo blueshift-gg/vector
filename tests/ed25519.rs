@@ -6,15 +6,15 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
 use vector_core::{
-    advance_message, create_advance_instructions, create_close_subinstruction,
-    create_initialize_ed25519, create_passthrough_instruction, create_withdraw_subinstruction,
-    ed25519_pubkey, find_vector_pda, sign_advance_instructions_ed25519, signed, AdvanceSigner,
-    PassthroughSigner, ED25519, PROGRAM_ID,
+    advance_message, create_advance_instructions, create_initialize_instruction,
+    create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
+    find_vector_pda, sign_message_ed25519, signed, AdvanceSigner, PassthroughSigner, ED25519,
+    PROGRAM_ID,
 };
 
 use crate::common::{
     account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction,
-    run_round_trip_spl, NONCE,
+    sign_ed25519_advance, Key, NONCE,
 };
 
 const SIGNER_PRIVKEY: [u8; 32] = [
@@ -26,92 +26,30 @@ fn signing_key() -> SigningKey {
     SigningKey::from_bytes(&SIGNER_PRIVKEY)
 }
 
+/// The scenarios every scheme shares, with [`signing_key`].
+fn with_key(run: impl FnOnce(Key)) {
+    let key = signing_key();
+    run(Key {
+        name: "ed25519",
+        scheme: &ED25519,
+        identity: &ed25519_pubkey(&key),
+        sign: &|message| sign_message_ed25519(&key, message).to_vec(),
+    });
+}
+
 #[test]
 fn initialize() {
-    let mollusk = mollusk();
-    let key = signing_key();
-    let pubkey = ed25519_pubkey(&key);
-
-    let (system_program, system_program_account) = keyed_account_for_system_program();
-    let (payer, payer_account) = (
-        Address::new_unique(),
-        Account::new(1_000_000_000, 0, &system_program),
-    );
-    let (vector, _bump) = find_vector_pda(&ED25519, &pubkey);
-    let vector_account = Account::default();
-
-    let init_ix = create_initialize_ed25519(&payer, &pubkey);
-
-    let accounts = vec![
-        (payer, payer_account),
-        (vector, vector_account),
-        (system_program, system_program_account),
-        (
-            ED25519,
-            mollusk_svm::program::create_program_account_loader_v3(&ED25519),
-        ),
-    ];
-
-    mollusk.process_and_validate_instruction(
-        &init_ix,
-        &accounts,
-        &[
-            Check::success(),
-            Check::account(&vector)
-                .owner(&PROGRAM_ID)
-                .space(account_len(&pubkey))
-                .build(),
-        ],
-    );
+    with_key(|key| key.initialize());
 }
 
 #[test]
 fn advance_empty() {
-    let mollusk = mollusk();
-    let key = signing_key();
-    let pubkey = ed25519_pubkey(&key);
-
-    let (vector, _) = find_vector_pda(&ED25519, &pubkey);
-    let vector_account = build_vector_account(
-        NONCE,
-        &ED25519,
-        &pubkey,
-        mollusk.sysvars.rent.minimum_balance(account_len(&pubkey)),
-        &pubkey,
-    );
-
-    let advance_ixs = sign_advance_instructions_ed25519(&key, &NONCE, &[], &[], None, None);
-
-    let next_nonce = advance_message(
-        &[(AdvanceSigner::new(&ED25519, &pubkey), NONCE)],
-        &[],
-        &[],
-        None,
-        None,
-    );
-    let expected_vector_data = expected_advanced_data(next_nonce, &ED25519, &pubkey, &pubkey);
-
-    let accounts = vec![(vector, vector_account)];
-
-    let result = process_transaction(
-        &mollusk,
-        &advance_ixs.iter().collect::<Vec<_>>(),
-        &accounts,
-        &[
-            Check::success(),
-            Check::account(&vector).data(&expected_vector_data).build(),
-        ],
-    );
-    println!("ed25519 advance: {} CUs", result.compute_units_consumed);
+    with_key(|key| key.advance_empty());
 }
 
 #[test]
 fn advance_round_trips_spl_mint_authority() {
-    let key = signing_key();
-    let pubkey = ed25519_pubkey(&key);
-    run_round_trip_spl(&ED25519, &pubkey, |nonce, pre, post| {
-        sign_advance_instructions_ed25519(&key, nonce, pre, post, None, None)
-    });
+    with_key(|key| key.round_trip_spl());
 }
 
 #[test]
@@ -136,7 +74,7 @@ fn revocation_orphans_presigned_advance() {
         &[PassthroughSigner::vector(&ED25519, &pubkey)],
         &[withdraw_sub],
     );
-    let presigned_ixs = sign_advance_instructions_ed25519(
+    let presigned_ixs = sign_ed25519_advance(
         &key,
         &NONCE,
         &[],
@@ -147,7 +85,7 @@ fn revocation_orphans_presigned_advance() {
 
     // Kill-switch: an inert advance signed at the same nonce, broadcast as
     // a transaction of its `Verify` and the advance, and nothing else.
-    let revocation_ixs = sign_advance_instructions_ed25519(&key, &NONCE, &[], &[], None, None);
+    let revocation_ixs = sign_ed25519_advance(&key, &NONCE, &[], &[], None, None);
     let next_nonce = advance_message(
         &[(AdvanceSigner::new(&ED25519, &pubkey), NONCE)],
         &[],
@@ -199,113 +137,12 @@ fn revocation_orphans_presigned_advance() {
 
 #[test]
 fn close_via_advance() {
-    let mollusk = mollusk();
-    let key = signing_key();
-    let pubkey = ed25519_pubkey(&key);
-
-    let vector_lamports = mollusk.sysvars.rent.minimum_balance(account_len(&pubkey));
-    let (vector, _) = find_vector_pda(&ED25519, &pubkey);
-    let vector_account = build_vector_account(NONCE, &ED25519, &pubkey, vector_lamports, &pubkey);
-
-    let eoa_starting_lamports = 10_000_000_000_u64;
-    let (eoa, eoa_account) = (
-        Address::new_unique(),
-        Account::new(eoa_starting_lamports, 0, &Address::default()),
-    );
-
-    // The close runs inside a passthrough that follows advance. advance's
-    // message commits to the passthrough's bytes via post_instructions.
-    let close_sub = create_close_subinstruction(&ED25519, &pubkey, &eoa);
-    let passthrough_ix = create_passthrough_instruction(
-        &[PassthroughSigner::vector(&ED25519, &pubkey)],
-        &[close_sub],
-    );
-    let advance_ixs = sign_advance_instructions_ed25519(
-        &key,
-        &NONCE,
-        &[],
-        std::slice::from_ref(&passthrough_ix),
-        None,
-        None,
-    );
-
-    let accounts = vec![(vector, vector_account), (eoa, eoa_account)];
-
-    process_transaction(
-        &mollusk,
-        &advance_ixs
-            .iter()
-            .chain([&passthrough_ix])
-            .collect::<Vec<_>>(),
-        &accounts,
-        &[
-            Check::success(),
-            // Empty and the System program's: no longer an account of Vector's.
-            Check::account(&vector)
-                .lamports(0)
-                .space(0)
-                .owner(&Address::default())
-                .build(),
-            Check::account(&eoa)
-                .lamports(eoa_starting_lamports + vector_lamports)
-                .build(),
-        ],
-    );
+    with_key(|key| key.close_via_advance());
 }
 
 #[test]
 fn withdraw_via_advance() {
-    let mollusk = mollusk();
-    let key = signing_key();
-    let pubkey = ed25519_pubkey(&key);
-
-    let rent_min = mollusk.sysvars.rent.minimum_balance(account_len(&pubkey));
-    let starting_vector_lamports = rent_min + 5_000_000;
-    let withdraw_amount = 3_000_000u64;
-
-    let (vector, _) = find_vector_pda(&ED25519, &pubkey);
-    let vector_account =
-        build_vector_account(NONCE, &ED25519, &pubkey, starting_vector_lamports, &pubkey);
-
-    let eoa_starting_lamports = 10_000_000_000_u64;
-    let (eoa, eoa_account) = (
-        Address::new_unique(),
-        Account::new(eoa_starting_lamports, 0, &Address::default()),
-    );
-
-    let withdraw_sub = create_withdraw_subinstruction(&ED25519, &pubkey, &eoa, withdraw_amount);
-    let passthrough_ix = create_passthrough_instruction(
-        &[PassthroughSigner::vector(&ED25519, &pubkey)],
-        &[withdraw_sub],
-    );
-    let advance_ixs = sign_advance_instructions_ed25519(
-        &key,
-        &NONCE,
-        &[],
-        std::slice::from_ref(&passthrough_ix),
-        None,
-        None,
-    );
-
-    let accounts = vec![(vector, vector_account), (eoa, eoa_account)];
-
-    process_transaction(
-        &mollusk,
-        &advance_ixs
-            .iter()
-            .chain([&passthrough_ix])
-            .collect::<Vec<_>>(),
-        &accounts,
-        &[
-            Check::success(),
-            Check::account(&vector)
-                .lamports(starting_vector_lamports - withdraw_amount)
-                .build(),
-            Check::account(&eoa)
-                .lamports(eoa_starting_lamports + withdraw_amount)
-                .build(),
-        ],
-    );
+    with_key(|key| key.withdraw_via_advance());
 }
 
 /// A fee payer that is also an account of a signed instruction is a writable
@@ -334,8 +171,7 @@ fn withdraw_to_the_fee_payer() {
     );
     let post = std::slice::from_ref(&passthrough);
     for (fee_payer, succeeds) in [(Some(&payer), true), (None, false)] {
-        let mut transaction =
-            sign_advance_instructions_ed25519(&key, &NONCE, &[], post, fee_payer, None);
+        let mut transaction = sign_ed25519_advance(&key, &NONCE, &[], post, fee_payer, None);
         transaction.push(passthrough.clone());
         // The message the `Verify` names: an address with no account.
         let message = (transaction[0].accounts[1].pubkey, Account::default());
@@ -357,7 +193,7 @@ fn initialize_a_funded_address() {
     let payer = Address::new_unique();
     let (vector, _bump) = find_vector_pda(&ED25519, &pubkey);
     let rent = mollusk.sysvars.rent.minimum_balance(account_len(&pubkey));
-    let init_ix = create_initialize_ed25519(&payer, &pubkey);
+    let init_ix = create_initialize_instruction(&payer, &ED25519, &pubkey);
 
     for at_address in [1, rent + 1] {
         let result = mollusk.process_and_validate_instruction(

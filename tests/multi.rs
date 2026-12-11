@@ -9,12 +9,13 @@ use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use vector_core::{
     advance_message, create_advance_instructions, create_passthrough_instruction,
-    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda,
-    sign_advance_instructions_ed25519, AdvanceSigner, PassthroughSigner, VectorError, ED25519,
+    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, AdvanceSigner,
+    PassthroughSigner, VectorError, ED25519,
 };
 
 use crate::common::{
-    build_vector_account, expected_advanced_data, mollusk, process_transaction, NONCE,
+    build_vector_account, expected_advanced_data, mollusk, process_transaction,
+    sign_ed25519_advance, NONCE,
 };
 
 const FUNDS: u64 = 5_000_000_000;
@@ -172,7 +173,7 @@ fn two_schemes_sign_one_advance() {
 fn one_signers_nonce_moving_voids_the_transaction_for_every_signer() {
     let world = World::new();
     let (transaction, _) = world.alice_and_bob();
-    let alone = sign_advance_instructions_ed25519(&world.alice, &NONCE, &[], &[], None, None);
+    let alone = sign_ed25519_advance(&world.alice, &NONCE, &[], &[], None, None);
     let (result, moved) = world.run(&alone, &world.accounts);
     assert_eq!(result, TransactionProgramResult::Success);
 
@@ -287,7 +288,7 @@ fn advance_errors() {
         &[PassthroughSigner::vector(&ED25519, &alice)],
         &[transaction[ADVANCE].clone()],
     );
-    let mut by_cpi = sign_advance_instructions_ed25519(
+    let mut by_cpi = sign_ed25519_advance(
         &world.alice,
         &NONCE,
         &[],
@@ -323,7 +324,7 @@ fn passthrough_without_its_account_in_an_advance_is_rejected() {
     let world = World::new();
     let bob = ed25519_pubkey(&world.bob);
     let take_from_bob = world.withdraw(&ED25519, &bob, 2_000_000_000);
-    let mut transaction = sign_advance_instructions_ed25519(
+    let mut transaction = sign_ed25519_advance(
         &world.alice,
         &NONCE,
         &[],

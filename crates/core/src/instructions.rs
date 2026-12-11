@@ -1,27 +1,30 @@
-//! Instruction builders for every scheme. Each scheme's own helpers, such as
-//! `create_initialize_ed25519`, are in its module.
+//! Instruction builders for every scheme.
 
 /// The most an account grows in one instruction.
 pub use pinocchio::account::MAX_PERMITTED_DATA_INCREASE;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 
-use crate::scheme::{
-    find_system_pda, find_vector_pda, ADVANCE_DISCRIMINATOR, CLOSE_DISCRIMINATOR,
-    CLOSE_NONCE_DISCRIMINATOR, INITIALIZE_DISCRIMINATOR, INITIALIZE_NONCE_DISCRIMINATOR,
-    INSTRUCTIONS_SYSVAR_ID, MAX_PASSTHROUGH_SIGNERS, PASSTHROUGH_DISCRIMINATOR, PROGRAM_ID,
-    SYSTEM_PROGRAM_ID, WITHDRAW_DISCRIMINATOR,
+use vector::{Advance, Close, CloseNonce, Initialize, InitializeNonce, Passthrough, Withdraw};
+
+use crate::{
+    message::advance_message,
+    scheme::{
+        find_system_pda, find_vector_pda, INSTRUCTIONS_SYSVAR_ID, MAX_PASSTHROUGH_SIGNERS,
+        PROGRAM_ID, SYSTEM_PROGRAM_ID,
+    },
 };
 
 /// Build an `initialize` instruction for `identity`: the key the account is
 /// created with, as its verifier reads it. The program asks the verifier
-/// what follows the key: nothing, for every scheme but ML-DSA-44
+/// what follows the key: nothing, for every scheme but ML-DSA-44, which
+/// takes several calls
 /// ([`create_initialize_mldsa44`](crate::create_initialize_mldsa44)).
 ///
 /// Accounts: `[payer, vector_pda, system_program, verifier]`. The program
 /// creates the account through the System program, so it has to be passed.
 ///
-/// Data: `[INITIALIZE_DISCRIMINATOR, ...identity]`.
+/// Data: `[Initialize::DISCRIMINATOR, ...identity]`.
 pub fn create_initialize_instruction(
     payer: &Address,
     scheme: &Address,
@@ -36,7 +39,7 @@ pub fn create_initialize_instruction(
             AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
             AccountMeta::new_readonly(*scheme, false),
         ],
-        data: [&[INITIALIZE_DISCRIMINATOR], identity].concat(),
+        data: [&[*Initialize::DISCRIMINATOR], identity].concat(),
     }
 }
 
@@ -108,6 +111,36 @@ pub fn create_advance_instructions(
         .collect()
 }
 
+/// Sign an advance with one key: its `Verify`, then the advance, to put
+/// together after `pre_instructions`. `sign` signs the advance's message, as
+/// the signer's scheme does: `sign_message_ed25519` and the like, or the
+/// caller's own signer. Put any passthrough among `pre_instructions` or
+/// `post_instructions`, so the signature covers it. Pass `fee_payer` when it
+/// is also an account of one of those instructions. `valid_until` is the last
+/// slot it may land in; `None` for no expiry.
+///
+/// For several signers, sign their one [`advance_message`] and build the
+/// advance with [`create_advance_instructions`].
+pub fn sign_advance_instructions<S: AsRef<[u8]>>(
+    signer: AdvanceSigner,
+    nonce: &[u8; 32],
+    sign: impl FnOnce(&[u8; 32]) -> S,
+    pre_instructions: &[Instruction],
+    post_instructions: &[Instruction],
+    fee_payer: Option<&Address>,
+    valid_until: Option<u64>,
+) -> Vec<Instruction> {
+    let message = advance_message(
+        &[(signer, *nonce)],
+        pre_instructions,
+        post_instructions,
+        fee_payer,
+        valid_until,
+    );
+    let signature = sign(&message);
+    create_advance_instructions(&message, &[(signer, signature.as_ref())], valid_until)
+}
+
 /// What a signer's `Verify` holds before its signature, which the message
 /// covers: whether a next key follows, and that key.
 pub(crate) fn verify_data(signer: &AdvanceSigner) -> Vec<u8> {
@@ -119,7 +152,7 @@ pub(crate) fn verify_data(signer: &AdvanceSigner) -> Vec<u8> {
 /// The `advance` itself, which the message covers.
 ///
 /// Accounts: `[{vector_pda(writable), nonce_account(writable)?}...,
-/// instructions_sysvar]`. Data: `[ADVANCE_DISCRIMINATOR, valid_until]`, a
+/// instructions_sysvar]`. Data: `[Advance::DISCRIMINATOR, valid_until]`, a
 /// slot (u64 LE), `u64::MAX` for none.
 pub(crate) fn advance_instruction(
     signers: &[AdvanceSigner],
@@ -134,7 +167,7 @@ pub(crate) fn advance_instruction(
         }
     }
     accounts.push(AccountMeta::new_readonly(INSTRUCTIONS_SYSVAR_ID, false));
-    let mut data = vec![ADVANCE_DISCRIMINATOR];
+    let mut data = vec![*Advance::DISCRIMINATOR];
     data.extend_from_slice(&valid_until.unwrap_or(vector::NEVER_EXPIRES).to_le_bytes());
     Instruction {
         program_id: PROGRAM_ID,
@@ -184,7 +217,7 @@ impl<'a> PassthroughSigner<'a> {
 ///
 /// Accounts: `[instructions_sysvar, vector_pda..., sub_ix_program,
 /// ...sub_ix accounts...]` repeated per sub-instruction.
-/// Data: `[PASSTHROUGH_DISCRIMINATOR, num_signers(u8), system(u8)...,
+/// Data: `[Passthrough::DISCRIMINATOR, num_signers(u8), system(u8)...,
 /// num_ixs(u8), {num_accounts(u8), data_len(u16 LE), data}...]`.
 pub fn create_passthrough_instruction(
     signers: &[PassthroughSigner],
@@ -201,7 +234,7 @@ pub fn create_passthrough_instruction(
     );
 
     let mut accounts = vec![AccountMeta::new_readonly(INSTRUCTIONS_SYSVAR_ID, false)];
-    let mut data = vec![PASSTHROUGH_DISCRIMINATOR, signers.len() as u8];
+    let mut data = vec![*Passthrough::DISCRIMINATOR, signers.len() as u8];
     let mut addresses = Vec::with_capacity(signers.len());
     for signer in signers {
         let (vector, _) = find_vector_pda(signer.scheme, signer.identity);
@@ -254,7 +287,7 @@ pub fn create_passthrough_instruction(
 /// bytes; the nonce account signs both.
 ///
 /// Accounts: `[nonce_account(signer, writable), vector]`. Data:
-/// `[INITIALIZE_NONCE_DISCRIMINATOR]`.
+/// `[InitializeNonce::DISCRIMINATOR]`.
 pub fn create_initialize_nonce_instruction(
     nonce_account: &Address,
     vector: &Address,
@@ -265,7 +298,7 @@ pub fn create_initialize_nonce_instruction(
             AccountMeta::new(*nonce_account, true),
             AccountMeta::new_readonly(*vector, false),
         ],
-        data: vec![INITIALIZE_NONCE_DISCRIMINATOR],
+        data: vec![*InitializeNonce::DISCRIMINATOR],
     }
 }
 
@@ -284,7 +317,7 @@ pub fn create_close_subinstruction(
             AccountMeta::new(vector_pda, false),
             AccountMeta::new(*close_to, false),
         ],
-        data: vec![CLOSE_DISCRIMINATOR],
+        data: vec![*Close::DISCRIMINATOR],
     }
 }
 
@@ -306,7 +339,7 @@ pub fn create_close_nonce_subinstruction(
             AccountMeta::new(*nonce_account, false),
             AccountMeta::new(*close_to, false),
         ],
-        data: vec![CLOSE_NONCE_DISCRIMINATOR],
+        data: vec![*CloseNonce::DISCRIMINATOR],
     }
 }
 
@@ -320,7 +353,7 @@ pub fn create_withdraw_subinstruction(
 ) -> Instruction {
     let (vector_pda, _bump) = find_vector_pda(scheme, identity);
     let mut data = Vec::with_capacity(1 + 8);
-    data.push(WITHDRAW_DISCRIMINATOR);
+    data.push(*Withdraw::DISCRIMINATOR);
     data.extend_from_slice(&lamports.to_le_bytes());
     Instruction {
         program_id: PROGRAM_ID,

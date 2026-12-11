@@ -11,11 +11,12 @@ use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
 use vector_core::{
     create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
-    find_system_pda, find_vector_pda, sign_advance_instructions_ed25519, PassthroughSigner,
-    VectorError, ED25519,
+    find_system_pda, find_vector_pda, PassthroughSigner, VectorError, ED25519,
 };
 
-use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
+use crate::common::{
+    account_len, build_vector_account, mollusk, process_transaction, sign_ed25519_advance, NONCE,
+};
 
 struct World {
     key: SigningKey,
@@ -66,7 +67,7 @@ impl World {
         advance_index: usize,
     ) -> (TransactionProgramResult, Vec<(Address, Account)>) {
         let (pre, post) = transaction.split_at(advance_index);
-        let advance = sign_advance_instructions_ed25519(&self.key, &NONCE, pre, post, None, None);
+        let advance = sign_ed25519_advance(&self.key, &NONCE, pre, post, None, None);
         transaction.splice(advance_index..advance_index, advance);
         let result = process_transaction(
             &mollusk(),

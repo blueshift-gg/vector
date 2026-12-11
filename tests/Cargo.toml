@@ -14,6 +14,7 @@ path = "lib.rs"
 # Every module is a test.
 [dev-dependencies]
 sha2 = "0.10"
+vector = { path = "../programs/vector", features = ["no-entrypoint"] }
 vector-core = { path = "../crates/core" }
 vector-ed25519 = { path = "../programs/ed25519", features = ["no-entrypoint"] }
 vector-mldsa44 = { path = "../programs/mldsa44", features = ["no-entrypoint"] }

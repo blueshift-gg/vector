@@ -22,11 +22,13 @@ use solana_program_runtime::solana_sbpf::program::BuiltinFunctionDefinition;
 use vector_core::{
     create_initialize_instruction, create_initialize_nonce_instruction,
     create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
-    find_system_pda, find_vector_pda, sign_advance_instructions_ed25519, vector_seed,
-    PassthroughSigner, VectorAccount, VectorError, ED25519, FALCON512, PROGRAM_ID,
+    find_system_pda, find_vector_pda, vector_seed, PassthroughSigner, VectorAccount, VectorError,
+    ED25519, FALCON512, PROGRAM_ID,
 };
 
-use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
+use crate::common::{
+    account_len, build_vector_account, mollusk, process_transaction, sign_ed25519_advance, NONCE,
+};
 
 const SCHEME: Address = ED25519;
 
@@ -307,7 +309,7 @@ fn an_unfinished_account_acts_for_no_one() {
             &ED25519, &identity, &receiver, 1,
         )],
     );
-    let advance = sign_advance_instructions_ed25519(
+    let advance = sign_ed25519_advance(
         &key,
         &[0; 32],
         &[],

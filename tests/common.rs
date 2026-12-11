@@ -16,9 +16,11 @@ use spl_token_interface::{
     state::{Account as TokenAccount, AccountState, Mint},
 };
 use vector_core::{
-    advance_message, create_initialize_mldsa44, create_passthrough_instruction, find_system_pda,
-    find_vector_pda, vector_seed, AdvanceSigner, PassthroughSigner, VectorAccount, ED25519, EIP191,
-    FALCON512, MLDSA44, MLDSA44_PUBLIC_KEY_LEN, PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS,
+    advance_message, create_close_subinstruction, create_initialize_instruction,
+    create_initialize_mldsa44, create_passthrough_instruction, create_withdraw_subinstruction,
+    ed25519_pubkey, find_system_pda, find_vector_pda, sign_advance_instructions,
+    sign_message_ed25519, vector_seed, AdvanceSigner, PassthroughSigner, VectorAccount, ED25519,
+    EIP191, FALCON512, MLDSA44, MLDSA44_PUBLIC_KEY_LEN, PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS,
 };
 
 /// What a key that signs 32 bytes (Winternitz, XMSS, plain secp256k1) signs
@@ -187,151 +189,338 @@ pub fn expected_advanced_data(
     .concat()
 }
 
-/// Drive the SPL mint-authority round-trip flow for any scheme.
-///
-/// `identity` is what the account was created with.
-///
-/// `sign_advance(nonce, pre, post)` returns the signed advance: its
-/// `Verify`, then the `advance`. The helper builds the `passthrough` that
-/// hands the mint authority over and passes it in `post`, so the closure
-/// only signs.
-pub fn run_round_trip_spl<F>(scheme: &Address, identity: &[u8], sign_advance: F)
-where
-    F: Fn(&[u8; 32], &[Instruction], &[Instruction]) -> Vec<Instruction>,
-{
-    let stored_identity = &stored(scheme, identity);
-    let mut mollusk = mollusk();
-    token::add_program(&mut mollusk);
-    mollusk.compute_budget.compute_unit_limit = 1_400_000;
+/// A key in the scenarios every scheme shares: its scheme, the identity of
+/// its account, and how it signs an advance's message.
+pub struct Key<'a> {
+    /// What the compute lines call the scheme.
+    pub name: &'a str,
+    pub scheme: &'a Address,
+    pub identity: &'a [u8],
+    pub sign: &'a dyn Fn(&[u8; 32]) -> Vec<u8>,
+}
 
-    let (token_program, token_program_account) = keyed_account();
-    let (eoa, eoa_account) = (
-        Address::new_unique(),
-        Account::new(10_000_000_000, 0, &Address::default()),
-    );
+impl Key<'_> {
+    /// `[Verify, Advance]` at `NONCE`, signed over the transaction they make
+    /// with `post`.
+    fn sign_advance(&self, post: &[Instruction]) -> Vec<Instruction> {
+        let signer = AdvanceSigner::new(self.scheme, self.identity);
+        sign_advance_instructions(signer, &NONCE, self.sign, &[], post, None, None)
+    }
 
-    let (vector, _) = find_vector_pda(scheme, identity);
-    let vector_account = build_vector_account(
-        NONCE,
-        scheme,
-        identity,
-        mollusk
-            .sysvars
-            .rent
-            .minimum_balance(account_len(stored_identity)),
-        stored_identity,
-    );
+    /// The key's vector account at `NONCE`, holding `extra` above its rent,
+    /// and a mollusk with room for any scheme.
+    fn vector(&self, extra: u64) -> (Mollusk, Address, Account) {
+        let mut mollusk = mollusk();
+        mollusk.compute_budget.compute_unit_limit = 1_400_000;
+        let stored = stored(self.scheme, self.identity);
+        let rent = mollusk.sysvars.rent.minimum_balance(account_len(&stored));
+        let account =
+            build_vector_account(NONCE, self.scheme, self.identity, rent + extra, &stored);
+        (
+            mollusk,
+            find_vector_pda(self.scheme, self.identity).0,
+            account,
+        )
+    }
 
-    let (mint, mint_account) = (
-        Address::new_unique(),
-        token::create_account_for_mint(Mint {
-            mint_authority: COption::Some(vector),
-            supply: 0,
-            decimals: 6,
-            is_initialized: true,
-            freeze_authority: COption::None,
-        }),
-    );
+    /// `Initialize` creates the account at the address of the verifier and
+    /// the key, names the verifier in its header and stores the key as given.
+    pub fn initialize(&self) {
+        let (system_program, system_program_account) = keyed_account_for_system_program();
+        let payer = Address::new_unique();
+        let (vector, _) = find_vector_pda(self.scheme, self.identity);
+        let result = mollusk().process_and_validate_instruction(
+            &create_initialize_instruction(&payer, self.scheme, self.identity),
+            &[
+                (payer, Account::new(1_000_000_000, 0, &system_program)),
+                (vector, Account::default()),
+                (system_program, system_program_account),
+                (*self.scheme, create_program_account_loader_v3(self.scheme)),
+            ],
+            &[
+                Check::success(),
+                Check::account(&vector)
+                    .owner(&PROGRAM_ID)
+                    .space(account_len(self.identity))
+                    .build(),
+            ],
+        );
+        let data = &result.get_account(&vector).unwrap().data;
+        assert_eq!(&data[VectorAccount::HEADER_LEN..], self.identity);
+        assert_eq!(&data[64..96], self.scheme.as_ref());
+        println!(
+            "{} initialize: {} CUs",
+            self.name, result.compute_units_consumed
+        );
+    }
 
-    let (destination, destination_account) = (
-        Address::new_unique(),
-        token::create_account_for_token_account(TokenAccount {
-            mint,
-            owner: Address::new_unique(),
-            amount: 0,
-            delegate: COption::None,
-            state: AccountState::Initialized,
-            is_native: COption::None,
-            delegated_amount: 0,
-            close_authority: COption::None,
-        }),
-    );
+    /// An advance with nothing around it moves the nonce to its message.
+    pub fn advance_empty(&self) {
+        let (mollusk, vector, account) = self.vector(0);
+        let next_nonce = advance_message(
+            &[(AdvanceSigner::new(self.scheme, self.identity), NONCE)],
+            &[],
+            &[],
+            None,
+            None,
+        );
+        let expected = expected_advanced_data(
+            next_nonce,
+            self.scheme,
+            self.identity,
+            &stored(self.scheme, self.identity),
+        );
+        let result = process_transaction(
+            &mollusk,
+            &refs(&self.sign_advance(&[])),
+            &[(vector, account)],
+            &[
+                Check::success(),
+                Check::account(&vector).data(&expected).build(),
+            ],
+        );
+        println!(
+            "{} advance: {} CUs",
+            self.name, result.compute_units_consumed
+        );
+    }
 
-    let pda_to_eoa_ix = set_authority(
-        &token::ID,
-        &mint,
-        Some(&eoa),
-        AuthorityType::MintTokens,
-        &vector,
-        &[],
+    /// A `Close` in a passthrough after the advance sends every lamport to
+    /// the receiver, and leaves the account empty and the System program's.
+    pub fn close_via_advance(&self) {
+        let (mollusk, vector, account) = self.vector(0);
+        let lamports = account.lamports;
+        let eoa = Address::new_unique();
+        let eoa_lamports = 10_000_000_000;
+
+        // The advance's message covers the passthrough, a post instruction.
+        let passthrough = create_passthrough_instruction(
+            &[PassthroughSigner::vector(self.scheme, self.identity)],
+            &[create_close_subinstruction(
+                self.scheme,
+                self.identity,
+                &eoa,
+            )],
+        );
+        let mut transaction = self.sign_advance(std::slice::from_ref(&passthrough));
+        transaction.push(passthrough);
+
+        process_transaction(
+            &mollusk,
+            &refs(&transaction),
+            &[
+                (vector, account),
+                (eoa, Account::new(eoa_lamports, 0, &Address::default())),
+            ],
+            &[
+                Check::success(),
+                Check::account(&vector)
+                    .lamports(0)
+                    .space(0)
+                    .owner(&Address::default())
+                    .build(),
+                Check::account(&eoa)
+                    .lamports(eoa_lamports + lamports)
+                    .build(),
+            ],
+        );
+    }
+
+    /// A `Withdraw` in a passthrough after the advance moves its lamports to
+    /// the receiver.
+    pub fn withdraw_via_advance(&self) {
+        let (mollusk, vector, account) = self.vector(5_000_000);
+        let lamports = account.lamports;
+        let amount = 3_000_000;
+        let eoa = Address::new_unique();
+        let eoa_lamports = 10_000_000_000;
+
+        let passthrough = create_passthrough_instruction(
+            &[PassthroughSigner::vector(self.scheme, self.identity)],
+            &[create_withdraw_subinstruction(
+                self.scheme,
+                self.identity,
+                &eoa,
+                amount,
+            )],
+        );
+        let mut transaction = self.sign_advance(std::slice::from_ref(&passthrough));
+        transaction.push(passthrough);
+
+        process_transaction(
+            &mollusk,
+            &refs(&transaction),
+            &[
+                (vector, account),
+                (eoa, Account::new(eoa_lamports, 0, &Address::default())),
+            ],
+            &[
+                Check::success(),
+                Check::account(&vector).lamports(lamports - amount).build(),
+                Check::account(&eoa).lamports(eoa_lamports + amount).build(),
+            ],
+        );
+    }
+
+    /// The SPL mint-authority round trip: a passthrough hands the mint
+    /// authority to an EOA, which mints and hands it back.
+    pub fn round_trip_spl(&self) {
+        let (scheme, identity) = (self.scheme, self.identity);
+        let stored_identity = &stored(scheme, identity);
+        let mut mollusk = mollusk();
+        token::add_program(&mut mollusk);
+        mollusk.compute_budget.compute_unit_limit = 1_400_000;
+
+        let (token_program, token_program_account) = keyed_account();
+        let (eoa, eoa_account) = (
+            Address::new_unique(),
+            Account::new(10_000_000_000, 0, &Address::default()),
+        );
+
+        let (vector, _) = find_vector_pda(scheme, identity);
+        let vector_account = build_vector_account(
+            NONCE,
+            scheme,
+            identity,
+            mollusk
+                .sysvars
+                .rent
+                .minimum_balance(account_len(stored_identity)),
+            stored_identity,
+        );
+
+        let (mint, mint_account) = (
+            Address::new_unique(),
+            token::create_account_for_mint(Mint {
+                mint_authority: COption::Some(vector),
+                supply: 0,
+                decimals: 6,
+                is_initialized: true,
+                freeze_authority: COption::None,
+            }),
+        );
+
+        let (destination, destination_account) = (
+            Address::new_unique(),
+            token::create_account_for_token_account(TokenAccount {
+                mint,
+                owner: Address::new_unique(),
+                amount: 0,
+                delegate: COption::None,
+                state: AccountState::Initialized,
+                is_native: COption::None,
+                delegated_amount: 0,
+                close_authority: COption::None,
+            }),
+        );
+
+        let pda_to_eoa_ix = set_authority(
+            &token::ID,
+            &mint,
+            Some(&eoa),
+            AuthorityType::MintTokens,
+            &vector,
+            &[],
+        )
+        .unwrap();
+        let mint_to_ix = mint_to(&token::ID, &mint, &destination, &eoa, &[], 10_000).unwrap();
+        let eoa_to_pda_ix = set_authority(
+            &token::ID,
+            &mint,
+            Some(&vector),
+            AuthorityType::MintTokens,
+            &eoa,
+            &[],
+        )
+        .unwrap();
+
+        // The passthrough hands the mint authority over, signing as the account.
+        // The transaction is `[verify, advance, passthrough, mint_to,
+        // eoa_to_pda]`, and the advance's signature covers all of it but the
+        // `Verify`.
+        let passthrough_ix = create_passthrough_instruction(
+            &[PassthroughSigner::vector(scheme, identity)],
+            &[pda_to_eoa_ix],
+        );
+        let post_ixs = [
+            passthrough_ix.clone(),
+            mint_to_ix.clone(),
+            eoa_to_pda_ix.clone(),
+        ];
+        let advance_ixs = self.sign_advance(&post_ixs);
+
+        let next_nonce = advance_message(
+            &[(AdvanceSigner::new(scheme, identity), NONCE)],
+            &[],
+            &post_ixs,
+            None,
+            None,
+        );
+
+        let expected_vector_data =
+            expected_advanced_data(next_nonce, scheme, identity, stored_identity);
+
+        let accounts = [
+            (vector, vector_account),
+            (token_program, token_program_account),
+            (mint, mint_account),
+            (destination, destination_account),
+            (eoa, eoa_account),
+        ];
+
+        let mut expected_mint_data = vec![0u8; Mint::LEN];
+        Mint::pack(
+            Mint {
+                mint_authority: COption::Some(vector),
+                supply: 10_000,
+                decimals: 6,
+                is_initialized: true,
+                freeze_authority: COption::None,
+            },
+            &mut expected_mint_data,
+        )
+        .unwrap();
+
+        let transaction: Vec<&Instruction> = advance_ixs
+            .iter()
+            .chain([&passthrough_ix, &mint_to_ix, &eoa_to_pda_ix])
+            .collect();
+        let result = process_transaction(
+            &mollusk,
+            &transaction,
+            &accounts,
+            &[
+                Check::success(),
+                Check::account(&vector).data(&expected_vector_data).build(),
+                Check::account(&mint).data(&expected_mint_data).build(),
+            ],
+        );
+        println!(
+            "verifier {} spl-round-trip: {} CUs",
+            scheme, result.compute_units_consumed
+        );
+    }
+}
+
+/// A signed advance of an Ed25519 key's account: `[Verify, Advance]`.
+pub fn sign_ed25519_advance(
+    key: &ed25519_dalek::SigningKey,
+    nonce: &[u8; 32],
+    pre: &[Instruction],
+    post: &[Instruction],
+    fee_payer: Option<&Address>,
+    valid_until: Option<u64>,
+) -> Vec<Instruction> {
+    let identity = ed25519_pubkey(key);
+    sign_advance_instructions(
+        AdvanceSigner::new(&ED25519, &identity),
+        nonce,
+        |message| sign_message_ed25519(key, message),
+        pre,
+        post,
+        fee_payer,
+        valid_until,
     )
-    .unwrap();
-    let mint_to_ix = mint_to(&token::ID, &mint, &destination, &eoa, &[], 10_000).unwrap();
-    let eoa_to_pda_ix = set_authority(
-        &token::ID,
-        &mint,
-        Some(&vector),
-        AuthorityType::MintTokens,
-        &eoa,
-        &[],
-    )
-    .unwrap();
-
-    // The passthrough hands the mint authority over, signing as the account.
-    // The transaction is `[verify, advance, passthrough, mint_to,
-    // eoa_to_pda]`, and the advance's signature covers all of it but the
-    // `Verify`.
-    let passthrough_ix = create_passthrough_instruction(
-        &[PassthroughSigner::vector(scheme, identity)],
-        &[pda_to_eoa_ix],
-    );
-    let post_ixs = [
-        passthrough_ix.clone(),
-        mint_to_ix.clone(),
-        eoa_to_pda_ix.clone(),
-    ];
-    let advance_ixs = sign_advance(&NONCE, &[], &post_ixs);
-
-    let next_nonce = advance_message(
-        &[(AdvanceSigner::new(scheme, identity), NONCE)],
-        &[],
-        &post_ixs,
-        None,
-        None,
-    );
-
-    let expected_vector_data =
-        expected_advanced_data(next_nonce, scheme, identity, stored_identity);
-
-    let accounts = [
-        (vector, vector_account),
-        (token_program, token_program_account),
-        (mint, mint_account),
-        (destination, destination_account),
-        (eoa, eoa_account),
-    ];
-
-    let mut expected_mint_data = vec![0u8; Mint::LEN];
-    Mint::pack(
-        Mint {
-            mint_authority: COption::Some(vector),
-            supply: 10_000,
-            decimals: 6,
-            is_initialized: true,
-            freeze_authority: COption::None,
-        },
-        &mut expected_mint_data,
-    )
-    .unwrap();
-
-    let transaction: Vec<&Instruction> = advance_ixs
-        .iter()
-        .chain([&passthrough_ix, &mint_to_ix, &eoa_to_pda_ix])
-        .collect();
-    let result = process_transaction(
-        &mollusk,
-        &transaction,
-        &accounts,
-        &[
-            Check::success(),
-            Check::account(&vector).data(&expected_vector_data).build(),
-            Check::account(&mint).data(&expected_mint_data).build(),
-        ],
-    );
-    println!(
-        "verifier {} spl-round-trip: {} CUs",
-        scheme, result.compute_units_consumed
-    );
 }
 
 /// Rent of a small account, for the tests that only need some.

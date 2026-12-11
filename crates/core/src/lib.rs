@@ -15,12 +15,13 @@
 //! - `scheme`: the [`VectorAccount`] header, and canonical PDA
 //!   derivation ([`find_vector_pda`]).
 //! - `instructions`: builders for every scheme
-//!   ([`create_initialize_instruction`], [`create_advance_instructions`],
-//!   [`create_passthrough_instruction`], close/withdraw sub-instructions).
+//!   ([`create_initialize_instruction`], [`sign_advance_instructions`],
+//!   [`create_advance_instructions`], [`create_passthrough_instruction`],
+//!   close/withdraw sub-instructions).
 //! - `message`: [`advance_message`], what every key of an advance signs,
 //!   and each account's next nonce.
-//! - one module for each verifier, with its address, its identity, its
-//!   `initialize` builder, and a signer where this crate has one.
+//! - one module for each verifier, with its address, its identity, and a
+//!   `sign_message` where this crate has a signer.
 //!
 //! Everything is exported at the crate root.
 
