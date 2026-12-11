@@ -13,7 +13,6 @@ import {
   EIP191,
   FALCON512,
   MLDSA44,
-  mldsa44Identity,
   SECP256K1,
   WINTERNITZ,
   XMSS,
@@ -50,9 +49,7 @@ const nonceAccount = new PublicKey(fixture.nonceAccount);
 const nonceAccountNonce = bytes(fixture.nonceAccountNonce);
 const listed = fixture.signers.map((signer: any, i: number) => ({
   scheme: SCHEMES[i],
-  // ML-DSA-44's is 20,544 bytes: the fixture gives the public key, and the
-  // seed and address below check that it is prepared here as in Rust.
-  identity: signer.identity ? bytes(signer.identity) : mldsa44Identity(bytes(signer.publicKey)),
+  identity: bytes(signer.identity),
   nonce: bytes(signer.nonce),
   nextKey: bytes(signer.nextKey),
   signature: bytes(signer.signature),

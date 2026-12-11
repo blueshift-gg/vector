@@ -12,7 +12,7 @@ crate-type = ["cdylib", "lib"]
 no-entrypoint = []
 
 [dependencies]
-pinocchio = { workspace = true }
+pinocchio = { workspace = true, features = ["cpi"] }
 solana-address = { workspace = true, features = ["decode"] }
 solana-ml-dsa = { workspace = true }
 vector-verifier = { workspace = true }

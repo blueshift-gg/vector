@@ -1,6 +1,7 @@
 //! Shared constants and helpers used by every scheme's test module.
 
 use mollusk_svm::{
+    program::{create_program_account_loader_v3, keyed_account_for_system_program},
     result::{types::TransactionResult, Check},
     Mollusk,
 };
@@ -15,9 +16,9 @@ use spl_token_interface::{
     state::{Account as TokenAccount, AccountState, Mint},
 };
 use vector_core::{
-    advance_message, create_passthrough_instruction, find_system_pda, find_vector_pda, vector_seed,
-    AdvanceSigner, PassthroughSigner, VectorAccount, ED25519, EIP191, FALCON512, MLDSA44,
-    PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS,
+    advance_message, create_initialize_mldsa44, create_passthrough_instruction, find_system_pda,
+    find_vector_pda, vector_seed, AdvanceSigner, PassthroughSigner, VectorAccount, ED25519, EIP191,
+    FALCON512, MLDSA44, MLDSA44_PUBLIC_KEY_LEN, PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS,
 };
 
 /// What a key that signs 32 bytes (Winternitz, XMSS, plain secp256k1) signs
@@ -56,6 +57,39 @@ pub fn mollusk() -> Mollusk {
         mollusk.add_program(&verifier, elf);
     }
     mollusk
+}
+
+/// What the account created with `identity` holds after its header: the
+/// identity, and for ML-DSA-44 what its verifier adds.
+pub fn stored(scheme: &Address, identity: &[u8]) -> Vec<u8> {
+    match *scheme == MLDSA44 {
+        true => mldsa44_stored(identity.try_into().unwrap()),
+        false => identity.to_vec(),
+    }
+}
+
+/// What the account of an ML-DSA-44 public key holds after its header: the
+/// key, and what its verifier adds to it as `Initialize` creates the
+/// account.
+pub fn mldsa44_stored(public_key: &[u8; MLDSA44_PUBLIC_KEY_LEN]) -> Vec<u8> {
+    let mut mollusk = mollusk();
+    mollusk.compute_budget.compute_unit_limit = 1_400_000;
+    let (system_program, system_program_account) = keyed_account_for_system_program();
+    let payer = Address::new_unique();
+    let (vector, _) = find_vector_pda(&MLDSA44, public_key);
+    let result = mollusk.process_and_validate_transaction_instructions(
+        &create_initialize_mldsa44(&payer, public_key),
+        &[
+            (payer, Account::new(10_000_000_000, 0, &system_program)),
+            (vector, Account::default()),
+            (system_program, system_program_account),
+            (MLDSA44, create_program_account_loader_v3(&MLDSA44)),
+        ],
+        &[Check::success()],
+        None,
+    );
+    let account = result.resulting_accounts[1].1.data.clone();
+    account[VectorAccount::HEADER_LEN..].to_vec()
 }
 
 /// Length of the account that stores `identity` after its header.
@@ -155,7 +189,7 @@ pub fn expected_advanced_data(
 
 /// Drive the SPL mint-authority round-trip flow for any scheme.
 ///
-/// `identity` is what the account was created with, and stores.
+/// `identity` is what the account was created with.
 ///
 /// `sign_advance(nonce, pre, post)` returns the signed advance: its
 /// `Verify`, then the `advance`. The helper builds the `passthrough` that
@@ -165,7 +199,7 @@ pub fn run_round_trip_spl<F>(scheme: &Address, identity: &[u8], sign_advance: F)
 where
     F: Fn(&[u8; 32], &[Instruction], &[Instruction]) -> Vec<Instruction>,
 {
-    let stored_identity = identity;
+    let stored_identity = &stored(scheme, identity);
     let mut mollusk = mollusk();
     token::add_program(&mut mollusk);
     mollusk.compute_budget.compute_unit_limit = 1_400_000;
@@ -181,7 +215,10 @@ where
         NONCE,
         scheme,
         identity,
-        mollusk.sysvars.rent.minimum_balance(account_len(identity)),
+        mollusk
+            .sysvars
+            .rent
+            .minimum_balance(account_len(stored_identity)),
         stored_identity,
     );
 

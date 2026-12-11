@@ -100,7 +100,7 @@ A verifier's instruction is `Verify`, with no discriminator (see [What a `Verify
 | [Secp256k1](programs/secp256k1/) | 33-byte compressed pubkey | 64 bytes `(r, s)` | none | its SHA-256 |
 | [EIP-191](programs/eip191/) | 20-byte ETH address | 65 bytes `(r, s, v)` | none | its EIP-191 envelope |
 | [Falcon-512](programs/falcon512/) | 1,024-byte prepared pubkey | 666 bytes, zero-padded compressed | none | `"vector:" \|\| message` |
-| [ML-DSA-44](programs/mldsa44/) | 20,544-byte prepared public key | 2,420 bytes | none | `"vector:" \|\| message` |
+| [ML-DSA-44](programs/mldsa44/) | 1,312-byte public key, then 20,544 bytes prepared from it | 2,420 bytes | none | `"vector:" \|\| message` |
 | [Winternitz](programs/winternitz/) | 41-byte current key | 849 bytes | the next 41-byte key | its SHA-256 |
 | [XMSS](programs/xmss/) | 41-byte current key + 4 B next leaf | 1,037 bytes | the next key and leaf, 45 bytes | its SHA-256 |
 
@@ -127,7 +127,7 @@ What a verifier can do is bounded:
 - **Its own accounts.** A `Verify` may take accounts after those two, such as a table the verifier reads. Vector ignores them and no signature covers them, so the verifier must validate each itself (its owner, its address, its contents) as it would any input from a stranger.
 - **One instruction.** The next key and the signature travel in one instruction of one transaction, about 4 KB with everything else in it, and the check runs there, within the transaction's 1,400,000 compute units.
 - **No state but the key.** A verifier writes nothing. The identity is all an account keeps for it, and only a next key of the same length replaces it.
-- **A long identity** comes from a source account that the verifier fills, as ML-DSA-44's does (see [Initialization](#initialization)).
+- **`Expand`.** A verifier may add to the key an account is created with, once, as it is created. `Initialize` calls it with the vector account alone, read-only and with no data, and appends what it returns, at most 1,024 bytes of return data a call, until it returns nothing. So each answer is computed from the account as it is, and its length says how far along. A verifier that adds nothing returns nothing, which `vector_verifier::verify` does for it; ML-DSA-44's returns its prepared key (see [Initialization](#initialization)).
 
 ### Ed25519
 A verifier program, [`programs/ed25519`](programs/ed25519/). The key is the signer's 32-byte Ed25519 public key, stored as given. The 64-byte `(R, s)` signature is verified directly over the 39 bytes `"vector:" || message`, with [`brine-ed25519`](https://github.com/zfedoran/brine-ed25519) and its `fast-sha512` feature. A key that is not a point of large order in its one canonical encoding never verifies: `brine-ed25519` refuses the eight points of small order, and the runtime refuses what does not decompress.
@@ -163,24 +163,19 @@ Falcon signatures are variable-length (compressed Huffman); the wire format zero
 
 A verifier program, [`programs/mldsa44`](programs/mldsa44/), for [ML-DSA-44 (FIPS 204)](https://csrc.nist.gov/pubs/fips/204/final) through [`solana-ml-dsa`](https://github.com/blueshift-gg/solana-ml-dsa), using SHAKE128/256 and an empty context. Rust callers supply signatures from an external signer; the TypeScript SDK uses Noble's `ml_dsa44`.
 
-Verifying against the 1,312-byte public key expands it first, at about a million compute units. So the account stores the key already expanded, its *prepared* form: 20,544 bytes, which `Verify` reads in place. That is more than a transaction carries, so the verifier expands the key on chain, as the account is created, in one transaction:
+Verifying against the 1,312-byte public key expands it first, at about a million compute units. So the account stores the public key and then the key already expanded, its *prepared* form: 1,312 + 20,544 bytes, the second of which `Verify` reads in place. The account is the public key's: its address is that of the verifier and the 1,312 bytes. The verifier expands the key on chain, as the account is created, through its `Expand` (see [Writing a verifier](#writing-a-verifier)):
 
 ```
-System.CreateAccount(scratch)       20,544 bytes, owned by the verifier
-verifier.Prepare(scratch)           data: the 1,312-byte public key
-Vector.Initialize(source: scratch)  three times: an account grows 10,240 bytes an instruction
-verifier.Close(scratch)             its lamports back to the payer
+Vector.Initialize(public key)   creates the account; the verifier returns 8 polynomials
+Vector.Initialize()             10 more: an account grows 10,240 bytes an instruction
+Vector.Initialize()             the last 2, and the 64-byte hash of the public key
 ```
 
-- **`Prepare`.** Told apart from `Verify` by the length of its data, which is the public key. Its one account is the scratch account, `[signer, mut]`, of the verifier.
-- **`Initialize`** copies the scratch account's data into the vector account (see [Initialization](#initialization)).
-- **`Close`.** Empty data, accounts `[scratch (signer, mut), receiver (mut)]`.
+Each `Expand` computes one of the prepared key's twenty polynomials, 1,024 bytes, from the public key in the account, or the hash once all are there. `create_initialize_mldsa44` / `createInitializeMlDsa44` build the three instructions, for one transaction. They need not share one: until the last the account acts for no one, and anyone can send the rest (see [Initialization](#initialization)).
 
-The scratch account signs the transaction, so no one else writes or closes it, and it is gone when the transaction ends. `create_initialize_mldsa44` / `createInitializeMlDsa44` build the six instructions. `mldsa44_identity` / `mldsa44Identity` compute the prepared key off chain, for the address.
+Nothing off chain computes the prepared key, and no one can store another: every byte after the public key is the verifier's answer about the bytes before it.
 
-Vector does not check that an identity is the expansion of a public key, and does not need to: an account's address commits to its identity, so an account is of a key only if its address is the one that key's expansion gives. Any other identity is a key of its creator's own making.
-
-Registration takes about 1.1M CU, so a compute limit of 1,400,000, the default, and an advance about 262K CU. Both need a [V1 transaction](#transactions), as every Vector transaction is by default.
+Registration takes about 1.14M CU, so a compute limit of 1,400,000, the default, and an advance about 262K CU. The account is 21,968 bytes, and its rent 0.154 SOL. Both need a [V1 transaction](#transactions), as every Vector transaction is by default.
 
 ### Winternitz and XMSS
 
@@ -402,36 +397,38 @@ The seed is the SHA-256 of the verifier and the identity given to `Initialize`, 
 | Secp256k1   | 145 B              | 33 B compressed public key                      |
 | EIP-191     | 132 B              | 20 B Ethereum address                           |
 | Falcon-512  | 1,136 B            | 1,024 B prepared public key                     |
-| ML-DSA-44   | 20,656 B           | 20,544 B prepared public key                    |
+| ML-DSA-44   | 21,968 B           | 1,312 B public key + 20,544 B prepared from it  |
 | Winternitz  | 153 B              | 41 B current key                                |
 | XMSS        | 157 B              | 41 B current key + 4 B next leaf                |
 
 Two verifiers cannot share an address: the seed takes in the verifier, so the same key derives a different address under each. The header's verifier is what `Advance` checks each `Verify` against.
 
 ## Initialization
-A Vector account is created via the `initialize` instruction. It allocates the `112 + identity_len` byte PDA.
+A Vector account is created via the `initialize` instruction. It allocates the `112 + key_len` byte PDA.
 
 ```
 accounts: [payer, vector, system_program, verifier]
-data:     [2, identity]
+data:     [2, key]
 ```
 
-It refuses the zero address as a verifier, and a `vector` that is not the address of this verifier and identity.
+It refuses the zero address as a verifier, and a `vector` that is not the address of this verifier and key.
 An address that already holds lamports can still be initialized: the payer
 funds only the shortfall.
 
-**An identity too long for a transaction** (ML-DSA-44's) is the data of a fifth account, the *source*, which its verifier filled:
+It then asks the verifier what follows the key, by CPI (its `Expand`, see [Writing a verifier](#writing-a-verifier)), and appends each answer, until the verifier returns nothing: the identity is the key and all the verifier added. Six of the seven verifiers add nothing, so their account is complete in this one call.
+
+**An identity longer than one call can store** (ML-DSA-44's) takes the instruction again, without a key:
 
 ```
-accounts: [payer, vector, system_program, verifier, source]
+accounts: [payer, vector, system_program, verifier]
 data:     [2]
 ```
 
-The runtime lets an account grow by 10,240 bytes an instruction, so the same instruction is repeated, in one transaction, until the account holds the whole identity. The first creates the account, with the rent for all of it; each one checks that `sha256(verifier || source data)` is the seed of the address, and copies as much as fits. Nothing about the source is trusted or checked beyond that hash: the address commits to what it holds.
+The runtime lets an account grow by 10,240 bytes an instruction, so a call stops asking when the account cannot take another 1,024, and the next goes on from the account's length. Each leaves the account holding the rent of its length then, from that call's payer. The calls can share a transaction or not, and anyone can send the later ones: they can only add what the verifier returns. The verifier is the one the account was created with, on every call; return data counts only if that verifier set it.
 
-Until the whole identity is stored the account names no verifier (the field is zero), so it is not a vector account yet: nothing advances, acts for or closes it.
+Until the verifier has returned nothing the account has no nonce (the field is zero), so it is not a vector account yet: nothing advances, acts for or closes it. A nonce is always a SHA-256, so no account that is whole has a zero one.
 
-The identity is stored as given, and nothing checks it at `initialize`, for any verifier. The verifier reads it when it first signs: a key the verifier cannot read only strands the account of whoever registers it. Anyone can create the account of any key; only the key's holder can use it.
+The key is stored as given, and Vector checks nothing about it, for any verifier. A verifier that adds nothing reads it when it first signs: a key it cannot read only strands the account of whoever registers it. Anyone can create the account of any key; only the key's holder can use it.
 
 The initial nonce is set by the call that completes the account, entirely onchain, using the `sol_get_sysvar` syscall to read the most recent slot hash and height from the `SlotHashes` sysvar: `sha256(seed || latest_slot_entry)`. If an account is closed and the same identity is later re-initialized, the nonce differs, as the slot hash changes in every slot. The header records the slot that call landed in, and `Close` refuses the account in that slot (`FreshVector`), so an account is never closed and created again within one slot, and never starts from a nonce it held before.
 
@@ -449,7 +446,7 @@ Both SDKs are the same few functions. They build instructions and the message a 
 | | Rust (`vector-core`) | TypeScript (`@blueshift-gg/vector`) |
 |---|---|---|
 | Addresses | `find_vector_pda`, `find_system_pda`, `vector_seed` | `findVectorPda`, `findSystemPda`, `vectorSeed`, `fetchVectorAccount` |
-| Initialize | `create_initialize_instruction`, `create_initialize_from_instructions`, and one `create_initialize_<scheme>` each | `createInitializeInstruction`, `createInitializeFromInstructions`, and one `createInitialize<Scheme>` each |
+| Initialize | `create_initialize_instruction`, and one `create_initialize_<scheme>` each | `createInitializeInstruction`, and one `createInitialize<Scheme>` each |
 | Sign an advance | `sign_advance_instructions_ed25519` / `_secp256k1` / `_eip191` | `signAdvanceInstructions<Scheme>`, for all seven |
 | Build one from signatures | `advance_message`, `create_advance_instructions` | `advanceMessage`, `signMessage<Scheme>`, `createAdvanceInstructions` |
 | Act | `create_passthrough_instruction`, `create_withdraw_subinstruction`, `create_close_subinstruction` | `createPassthroughInstruction`, `createWithdrawSubinstruction`, `createCloseSubinstruction` |

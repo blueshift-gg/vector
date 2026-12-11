@@ -35,7 +35,10 @@ fn initialize() {
         (payer, payer_account),
         (vector, vector_account),
         (system_program, system_program_account),
-        (SECP256K1, Account::default()),
+        (
+            SECP256K1,
+            mollusk_svm::program::create_program_account_loader_v3(&SECP256K1),
+        ),
     ];
 
     mollusk.process_and_validate_instruction(

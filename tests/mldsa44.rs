@@ -1,35 +1,37 @@
 //! ML-DSA-44 tests.
 //!
-//! The identity is the 1,312-byte public key prepared: 20,544 bytes. One
-//! transaction registers a key: the verifier prepares it into a scratch
-//! account, and `Initialize` copies it from there. Every `Verify` reads it
-//! in the account.
+//! The account of a key is created with the 1,312-byte public key, and its
+//! verifier adds the key prepared, 20,544 bytes, a polynomial at a time as
+//! `Initialize` asks for them: three `Initialize` in all. Every `Verify`
+//! reads the prepared key in the account.
 
 use fips204::ml_dsa_44;
 use fips204::traits::{SerDes, Signer};
 use mollusk_svm::{
-    program::keyed_account_for_system_program,
+    program::{create_program_account_loader_v3, keyed_account_for_system_program},
     result::{
         types::{TransactionProgramResult, TransactionResult},
         Check, ProgramResult,
     },
     Mollusk,
 };
+use sha2::{Digest, Sha256};
 use solana_account::Account;
 use solana_address::Address;
-use solana_instruction::Instruction;
+use solana_instruction::{AccountMeta, Instruction};
+use solana_ml_dsa::ml_dsa_44::VerifyingKey;
 use solana_program_error::ProgramError;
 use vector_core::{
     advance_message, create_advance_instructions, create_initialize_mldsa44,
     create_initialize_nonce_instruction, create_passthrough_instruction,
-    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, mldsa44_identity,
-    AdvanceSigner, PassthroughSigner, VectorAccount, ED25519, MLDSA44, MLDSA44_IDENTITY_LEN,
+    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, AdvanceSigner,
+    PassthroughSigner, VectorAccount, ED25519, FALCON512, MLDSA44, MLDSA44_IDENTITY_LEN,
     MLDSA44_PUBLIC_KEY_LEN,
 };
 
 use crate::common::{
-    account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction,
-    run_round_trip_spl, NONCE,
+    account_len, build_vector_account, expected_advanced_data, mldsa44_stored, mollusk,
+    process_transaction, run_round_trip_spl, NONCE,
 };
 
 type PublicKey = [u8; MLDSA44_PUBLIC_KEY_LEN];
@@ -48,19 +50,28 @@ fn sign(message: &[u8; 32], sk: &ml_dsa_44::PrivateKey) -> Signature {
 /// What registration has to fit: the most compute one transaction gets.
 const TRANSACTION_CU_LIMIT: u64 = 1_400_000;
 
-/// What the payer of a registration starts with.
+/// What each payer of a registration starts with.
 const FUNDS: u64 = 10_000_000_000;
 
-/// The registration of a new key, not yet sent: its one transaction, and
-/// the accounts as they are before it.
+/// How long the account is after each `Initialize`: the header and the
+/// public key with 8 polynomials, 10 more, then the last 2 and the hash.
+const LENGTHS: [usize; 3] = [
+    1_424 + 8 * 1_024,
+    1_424 + 18 * 1_024,
+    112 + MLDSA44_IDENTITY_LEN,
+];
+
+/// Where the accounts of a [`Registration`] are.
+const PAYER: usize = 0;
+const OTHER_PAYER: usize = 1;
+const VECTOR: usize = 2;
+
+/// The registration of a new key, not yet sent: its `Initialize` calls,
+/// and the accounts as they are before them.
 struct Registration {
     mollusk: Mollusk,
+    pk: PublicKey,
     sk: ml_dsa_44::PrivateKey,
-    identity: Vec<u8>,
-    payer: Address,
-    scratch: Address,
-    vector: Address,
-    /// System `CreateAccount`, `Prepare`, three `Initialize`, `Close`.
     instructions: Vec<Instruction>,
     accounts: Vec<(Address, Account)>,
 }
@@ -70,101 +81,83 @@ impl Registration {
         let mut mollusk = mollusk();
         mollusk.compute_budget.compute_unit_limit = TRANSACTION_CU_LIMIT;
         let (pk, sk) = keypair();
-        let identity = mldsa44_identity(&pk);
         let (system_program, system_program_account) = keyed_account_for_system_program();
         let payer = Address::new_unique();
-        let scratch = Address::new_unique();
-        let (vector, _) = find_vector_pda(&MLDSA44, &identity);
-        let lamports = mollusk.sysvars.rent.minimum_balance(MLDSA44_IDENTITY_LEN);
+        let (vector, _) = find_vector_pda(&MLDSA44, &pk);
         Self {
-            instructions: create_initialize_mldsa44(&payer, &scratch, lamports, &pk),
+            instructions: create_initialize_mldsa44(&payer, &pk),
             accounts: vec![
                 (payer, Account::new(FUNDS, 0, &system_program)),
-                (scratch, Account::default()),
+                (
+                    Address::new_unique(),
+                    Account::new(FUNDS, 0, &system_program),
+                ),
                 (vector, Account::default()),
                 (system_program, system_program_account),
-                (
-                    MLDSA44,
-                    mollusk_svm::program::create_program_account_loader_v3(&MLDSA44),
-                ),
+                (MLDSA44, create_program_account_loader_v3(&MLDSA44)),
+                (FALCON512, create_program_account_loader_v3(&FALCON512)),
             ],
             mollusk,
+            pk,
             sk,
-            identity,
-            payer,
-            scratch,
-            vector,
         }
     }
 
-    /// The rent of the vector account: all a registration costs.
-    fn rent(&self) -> u64 {
-        let len = account_len(&self.identity);
+    fn rent(&self, len: usize) -> u64 {
         self.mollusk.sysvars.rent.minimum_balance(len)
     }
 
-    fn account(&self, address: &Address) -> &Account {
-        let found = self.accounts.iter().find(|(key, _)| key == address);
-        &found.unwrap().1
+    fn vector(&self) -> &Account {
+        &self.accounts[VECTOR].1
     }
 
-    /// Run the next `count` instructions one by one, and return what each
-    /// consumed.
-    fn step(&mut self, count: usize) -> Vec<u64> {
-        let instructions: Vec<_> = self.instructions.drain(..count).collect();
-        let mut consumed = Vec::new();
-        for instruction in &instructions {
-            let result = self
-                .mollusk
-                .process_instruction(instruction, &self.accounts);
-            assert_eq!(result.program_result, ProgramResult::Success);
-            consumed.push(result.compute_units_consumed);
-            self.accounts = result.resulting_accounts;
+    /// Run one instruction. One that fails changes nothing.
+    fn send(&mut self, instruction: &Instruction) -> ProgramResult {
+        let result = self
+            .mollusk
+            .process_instruction(instruction, &self.accounts);
+        if result.program_result.is_err() {
+            assert_eq!(result.resulting_accounts, self.accounts);
         }
-        consumed
+        println!("mldsa44 initialize: {} CUs", result.compute_units_consumed);
+        self.accounts = result.resulting_accounts;
+        result.program_result
     }
 
     /// An advance of the account as it is, signed by its key.
     fn advance(&self) -> TransactionResult {
-        let account = self.account(&self.vector).clone();
+        let (vector, account) = self.accounts[VECTOR].clone();
         let nonce: [u8; 32] = account.data[..32].try_into().unwrap();
-        let message = advance_message(
-            &[(AdvanceSigner::new(&MLDSA44, &self.identity), nonce)],
-            &[],
-            &[],
-            None,
-            None,
-        );
+        let signer = AdvanceSigner::new(&MLDSA44, &self.pk);
+        let message = advance_message(&[(signer, nonce)], &[], &[], None, None);
         let signature = sign(&message, &self.sk);
-        let advance = create_advance_instructions(
-            &message,
-            &[(AdvanceSigner::new(&MLDSA44, &self.identity), &signature)],
-            None,
-        );
+        let advance = create_advance_instructions(&message, &[(signer, &signature)], None);
         process_transaction(
             &self.mollusk,
             &advance.iter().collect::<Vec<_>>(),
-            &[(self.vector, account)],
+            &[(vector, account)],
             &[],
         )
     }
 }
 
-/// One transaction registers a key: the verifier prepares it into a scratch
-/// account, three `Initialize` copy it into the account of the key, and the
-/// scratch account's lamports come back. The payer is out the rent of the
-/// one account that stays. An advance the key signed then verifies.
+/// One transaction registers a key, in three `Initialize`. The account then
+/// holds the public key and the key prepared, as `solana-ml-dsa` prepares
+/// it off chain; the payer is out its rent; and an advance the key signed
+/// verifies.
 #[test]
 fn register_in_one_transaction_then_advance() {
     let mut registration = Registration::new();
-    assert_eq!(registration.instructions.len(), 6);
+    assert_eq!(registration.instructions.len(), 3);
 
-    let result = process_transaction(
-        &registration.mollusk,
-        &registration.instructions.iter().collect::<Vec<_>>(),
-        &registration.accounts,
-        &[Check::success()],
-    );
+    let result = registration
+        .mollusk
+        .process_and_validate_transaction_instructions(
+            &registration.instructions,
+            &registration.accounts,
+            &[Check::success()],
+            None,
+        );
     assert!(result.compute_units_consumed < TRANSACTION_CU_LIMIT);
     println!(
         "mldsa44 initialize: {} CUs in one transaction",
@@ -172,49 +165,59 @@ fn register_in_one_transaction_then_advance() {
     );
     registration.accounts = result.resulting_accounts;
 
-    let registered = registration.account(&registration.vector);
+    let registered = registration.vector();
+    let rent = registration.rent(registered.data.len());
     assert_eq!(registered.owner, vector_core::PROGRAM_ID);
-    assert_eq!(registered.lamports, registration.rent());
+    assert_eq!(registered.lamports, rent);
     assert_eq!(registered.data[64..96], *MLDSA44.as_ref());
+    let prepared = VerifyingKey::<false>::from_bytes(&registration.pk)
+        .prepare()
+        .to_bytes();
     assert_eq!(
         registered.data[VectorAccount::HEADER_LEN..],
-        registration.identity
+        [&registration.pk[..], &prepared].concat()
     );
-    assert_eq!(registration.account(&registration.scratch).lamports, 0);
-    assert_eq!(
-        registration.account(&registration.payer).lamports,
-        FUNDS - registration.rent()
-    );
+    assert_eq!(registration.accounts[PAYER].1.lamports, FUNDS - rent);
 
     let advanced = registration.advance();
     assert_eq!(advanced.program_result, TransactionProgramResult::Success);
     println!("mldsa44 advance: {} CUs", advanced.compute_units_consumed);
 }
 
-/// The same six instructions one by one. `Prepare` leaves the prepared key
-/// in the scratch account. The first `Initialize` pays the whole rent; the
-/// account names no verifier, and nothing acts for it, until the third. A
-/// fourth is refused.
+/// The same three one by one, as three transactions would land them, the
+/// later two another payer's. The account grows by whole polynomials and
+/// holds the rent of its length after each, paid by that call's payer. It
+/// has no nonce, and nothing acts for it, until the third. The account is
+/// the one a single transaction makes. A fourth is refused.
 #[test]
 fn an_account_is_unfinished_until_the_last_initialize() {
     let mut registration = Registration::new();
-    let (vector, scratch) = (registration.vector, registration.scratch);
-    let mut consumed = registration.step(2);
-    assert_eq!(registration.account(&scratch).owner, MLDSA44);
-    assert_eq!(registration.account(&scratch).data, registration.identity);
+    let (vector, other_payer) = (
+        registration.accounts[VECTOR].0,
+        registration.accounts[OTHER_PAYER].0,
+    );
+    let mut calls = registration.instructions.clone();
+    for call in &mut calls[1..] {
+        call.accounts[0] = AccountMeta::new(other_payer, true);
+    }
 
-    let initialize = registration.instructions[0].clone();
-    for landed in 1..=3 {
-        consumed.extend(registration.step(1));
-        let account = registration.account(&vector).clone();
-        assert_eq!(account.lamports, registration.rent());
-        let complete = account.data[64..96] == *MLDSA44.as_ref();
-        assert_eq!(complete, landed == 3);
-        if complete {
+    let mut paid = [0, 0];
+    for (landed, call) in calls.iter().enumerate() {
+        assert_eq!(registration.send(call), ProgramResult::Success);
+        let account = registration.vector().clone();
+        assert_eq!(account.data.len(), LENGTHS[landed]);
+        assert_eq!(account.lamports, registration.rent(LENGTHS[landed]));
+        assert_eq!(account.data[64..96], *MLDSA44.as_ref());
+        paid[landed.min(1)] = account.lamports - paid[0];
+        assert_eq!(registration.accounts[PAYER].1.lamports, FUNDS - paid[0]);
+        assert_eq!(
+            registration.accounts[OTHER_PAYER].1.lamports,
+            FUNDS - paid[1]
+        );
+        if landed == 2 {
             break;
         }
-        assert_eq!(account.data[64..96], [0; 32]);
-        assert_eq!(account.data.len(), landed * 10_240);
+        assert_eq!(account.data[..32], [0; 32]);
 
         // No advance: its key signs, and there is no whole key to check.
         let advanced = registration.advance();
@@ -241,155 +244,88 @@ fn an_account_is_unfinished_until_the_last_initialize() {
             ProgramResult::Failure(ProgramError::InvalidAccountData)
         );
     }
-
-    let result = registration
-        .mollusk
-        .process_instruction(&initialize, &registration.accounts);
     assert_eq!(
-        result.program_result,
-        ProgramResult::Failure(ProgramError::AccountAlreadyInitialized)
+        registration.vector().data[VectorAccount::HEADER_LEN..],
+        mldsa44_stored(&registration.pk)
     );
-    assert_eq!(result.resulting_accounts, registration.accounts);
 
-    consumed.extend(registration.step(1));
-    assert_eq!(registration.account(&scratch).lamports, 0);
-    assert_eq!(
-        registration.account(&registration.payer).lamports,
-        FUNDS - registration.rent()
-    );
-    println!(
-        "mldsa44 initialize, by instruction (CreateAccount, Prepare, Initialize x3, Close): \
-         {consumed:?} CUs"
-    );
+    for call in [&calls[0], &calls[2]] {
+        assert_eq!(
+            registration.send(call),
+            ProgramResult::Failure(ProgramError::AccountAlreadyInitialized)
+        );
+    }
     assert_eq!(
         registration.advance().program_result,
         TransactionProgramResult::Success
     );
 }
 
-// The verifier's `Prepare` and `Close` of a scratch account.
-
-/// A scratch account as System `CreateAccount` leaves it for `Prepare`.
-fn unprepared() -> Account {
-    Account::new(1_000_000_000, MLDSA44_IDENTITY_LEN, &MLDSA44)
-}
-
-/// `Prepare` on `scratch`, which signs or not. One that fails changes
-/// nothing.
-fn prepare(scratch: Account, signs: bool) -> ProgramResult {
-    let mut registration = Registration::new();
-    let mut prepare = registration.instructions.remove(1);
-    prepare.accounts[0].is_signer = signs;
-    let accounts = [(registration.scratch, scratch)];
-    let result = registration
-        .mollusk
-        .process_instruction(&prepare, &accounts);
-    if result.program_result.is_err() {
-        assert_eq!(result.resulting_accounts, accounts);
-    }
-    result.program_result
-}
-
+/// The verifier is the one the account was created with, on every call:
+/// the address commits to it, and it alone says what the identity is. A
+/// later call that names another program is refused, whoever sends it. So
+/// is one that brings a key.
 #[test]
-fn prepare_fills_a_new_scratch_account() {
-    assert_eq!(prepare(unprepared(), true), ProgramResult::Success);
-}
+fn a_later_initialize_refuses_another_verifier_and_another_key() {
+    for landed in [1, 2] {
+        let mut registration = Registration::new();
+        let calls = registration.instructions.clone();
+        for call in &calls[..landed] {
+            assert_eq!(registration.send(call), ProgramResult::Success);
+        }
 
-/// Its signature is what says the account is new, and its creator's: no
-/// one prepares another key into an account someone else is about to copy.
-#[test]
-fn prepare_refuses_a_scratch_account_that_does_not_sign() {
-    assert_eq!(
-        prepare(unprepared(), false),
-        ProgramResult::Failure(ProgramError::MissingRequiredSignature)
-    );
-}
+        for attacker in [FALCON512, registration.accounts[OTHER_PAYER].0] {
+            let mut other_verifier = calls[landed].clone();
+            other_verifier.accounts[3].pubkey = attacker;
+            assert_eq!(
+                registration.send(&other_verifier),
+                ProgramResult::Failure(ProgramError::IncorrectProgramId)
+            );
+        }
+        let pk = registration.pk;
+        for key in [&pk[..], &[7; 32]] {
+            let mut with_key = calls[landed].clone();
+            with_key.data.extend_from_slice(key);
+            assert_eq!(
+                registration.send(&with_key),
+                ProgramResult::Failure(ProgramError::InvalidInstructionData)
+            );
+        }
 
-#[test]
-fn prepare_refuses_an_account_of_another_program() {
-    let mut account = unprepared();
-    account.owner = Address::new_unique();
-    assert_eq!(
-        prepare(account, true),
-        ProgramResult::Failure(ProgramError::InvalidAccountOwner)
-    );
-}
-
-#[test]
-fn prepare_refuses_an_account_of_another_length() {
-    for len in [0, MLDSA44_IDENTITY_LEN - 4, MLDSA44_IDENTITY_LEN + 4] {
-        let account = Account::new(1_000_000_000, len, &MLDSA44);
+        // It still takes the rest.
+        for call in &calls[landed..] {
+            assert_eq!(registration.send(call), ProgramResult::Success);
+        }
         assert_eq!(
-            prepare(account, true),
+            registration.advance().program_result,
+            TransactionProgramResult::Success
+        );
+    }
+}
+
+/// An account is created only with a whole public key: the verifier is
+/// asked what follows it, and can say nothing of anything else.
+#[test]
+fn initialize_refuses_a_key_of_another_length() {
+    for len in [0, 32, MLDSA44_PUBLIC_KEY_LEN - 1] {
+        let mut registration = Registration::new();
+        let key = &registration.pk[..len];
+        let mut initialize = registration.instructions[0].clone();
+        initialize.data.truncate(1 + len);
+        initialize.accounts[1].pubkey = find_vector_pda(&MLDSA44, key).0;
+        registration.accounts[VECTOR].0 = initialize.accounts[1].pubkey;
+        assert_eq!(
+            registration.send(&initialize),
             ProgramResult::Failure(ProgramError::InvalidAccountData)
         );
     }
 }
 
-/// `Close` of `scratch`, with every lamport it holds, to a receiver that
-/// holds `held`. `change` is made to the instruction first. One that fails
-/// changes nothing.
-fn close(scratch: Account, held: u64, change: impl FnOnce(&mut Instruction)) -> ProgramResult {
-    let mut registration = Registration::new();
-    let (payer, lamports) = (registration.payer, scratch.lamports);
-    let mut close = registration.instructions.remove(5);
-    change(&mut close);
-    let accounts = [
-        (registration.scratch, scratch),
-        (payer, Account::new(held, 0, &Address::default())),
-    ];
-    let result = registration.mollusk.process_instruction(&close, &accounts);
-    match &result.program_result {
-        ProgramResult::Success => {
-            assert_eq!(result.resulting_accounts[0].1.lamports, 0);
-            assert_eq!(result.resulting_accounts[1].1.lamports, held + lamports);
-        }
-        _ => assert_eq!(result.resulting_accounts, accounts),
-    }
-    result.program_result
-}
-
-#[test]
-fn close_sends_every_lamport_to_the_receiver() {
-    for held in [0, 1, FUNDS] {
-        assert_eq!(close(unprepared(), held, |_| ()), ProgramResult::Success);
-    }
-}
-
-/// Only whoever holds the scratch account's key closes it.
-#[test]
-fn close_refuses_a_scratch_account_that_does_not_sign() {
-    assert_eq!(
-        close(unprepared(), 0, |close| close.accounts[0].is_signer = false),
-        ProgramResult::Failure(ProgramError::MissingRequiredSignature)
-    );
-}
-
-/// A signature is all `Close` asks, of any account. The runtime lets a
-/// program spend only what its own accounts hold: here, a system account,
-/// and a vector account.
-#[test]
-fn close_refuses_an_account_of_another_program() {
-    for owner in [Address::default(), vector_core::PROGRAM_ID] {
-        let mut account = unprepared();
-        account.owner = owner;
-        assert!(close(account, 0, |_| ()).is_err());
-    }
-}
-
-/// The receiver would hold the lamports twice.
-#[test]
-fn close_refuses_the_scratch_account_as_its_own_receiver() {
-    let to_itself = |close: &mut Instruction| close.accounts[1] = close.accounts[0].clone();
-    assert!(close(unprepared(), 0, to_itself).is_err());
-}
-
-/// An identity is stored as given, so one that is no prepared key at all
-/// lands too. Its account then verifies nothing.
+/// Anything but a whole prepared key after the public key verifies nothing.
 #[test]
 fn verify_refuses_an_identity_of_another_length() {
     let mut world = World::new();
-    for len in [world.identity.len() - 4, world.identity.len() + 4] {
+    for len in [world.stored.len() - 4, world.stored.len() + 4] {
         world
             .account
             .data
@@ -406,7 +342,7 @@ fn verify_refuses_an_identity_of_another_length() {
 fn verify_refuses_the_account_of_another_key() {
     let mut world = World::new();
     let (other_pk, other_sk) = keypair();
-    let stored = mldsa44_identity(&other_pk);
+    let stored = mldsa44_stored(&other_pk);
     world.account.data[VectorAccount::HEADER_LEN..].copy_from_slice(&stored);
     // The account's own key no longer signs for it; the stored one does,
     // which is why only the address says whose account it is.
@@ -423,7 +359,10 @@ fn verify_refuses_the_account_of_another_key() {
 struct World {
     mollusk: Mollusk,
     sk: ml_dsa_44::PrivateKey,
+    /// The public key: what the address commits to.
     identity: Vec<u8>,
+    /// What the account holds after its header.
+    stored: Vec<u8>,
     vector: Address,
     account: Account,
     message: [u8; 32],
@@ -434,14 +373,14 @@ impl World {
         let mut mollusk = mollusk();
         mollusk.compute_budget.compute_unit_limit = 400_000;
         let (pk, sk) = keypair();
-        let identity = mldsa44_identity(&pk);
+        let (identity, stored) = (pk.to_vec(), mldsa44_stored(&pk));
         let (vector, _) = find_vector_pda(&MLDSA44, &identity);
         let account = build_vector_account(
             NONCE,
             &MLDSA44,
             &identity,
-            mollusk.sysvars.rent.minimum_balance(account_len(&identity)),
-            &identity,
+            mollusk.sysvars.rent.minimum_balance(account_len(&stored)),
+            &stored,
         );
         let message = advance_message(
             &[(AdvanceSigner::new(&MLDSA44, &identity), NONCE)],
@@ -454,6 +393,7 @@ impl World {
             mollusk,
             sk,
             identity,
+            stored,
             vector,
             account,
             message,
@@ -517,8 +457,7 @@ fn advance_empty() {
     )
     .try_into()
     .unwrap();
-    let expected =
-        expected_advanced_data(world.message, &MLDSA44, &world.identity, &world.identity);
+    let expected = expected_advanced_data(world.message, &MLDSA44, &world.identity, &world.stored);
 
     let result = process_transaction(
         &world.mollusk,
@@ -564,15 +503,20 @@ fn sk_sign_with_context(world: &World, context: &[u8]) -> Signature {
 
 #[test]
 fn client_encoding_matches_typescript() {
-    let pk = [0x44; MLDSA44_PUBLIC_KEY_LEN];
-    let identity = mldsa44_identity(&pk);
+    let identity = [0x44; MLDSA44_PUBLIC_KEY_LEN];
     let receiver = Address::new_from_array([9; 32]);
     let (pda, bump) = find_vector_pda(&MLDSA44, &identity);
+    // The address is that of the verifier and the public key.
+    let seed = Sha256::digest([MLDSA44.as_ref(), &identity].concat());
+    assert_eq!(
+        (pda, bump),
+        Address::find_program_address(&[b"vector", &seed], &vector_core::PROGRAM_ID)
+    );
     assert_eq!(
         pda.to_string(),
-        "H5JWFnn11nnKqGojgC6J6XGPC25to45nNYhs3xVJu7uc"
+        "9NAu4LD3CiDk3Y9hNZWL2qXNFiudEhqgCe8NhhcxxoFT"
     );
-    assert_eq!(bump, 253);
+    assert_eq!(bump, 255);
     let post = create_passthrough_instruction(
         &[PassthroughSigner::vector(&MLDSA44, &identity)],
         &[create_withdraw_subinstruction(
@@ -589,8 +533,8 @@ fn client_encoding_matches_typescript() {
     assert_eq!(
         message,
         [
-            0, 201, 60, 241, 218, 52, 27, 58, 149, 246, 100, 248, 87, 187, 147, 154, 176, 89, 119,
-            244, 61, 145, 158, 30, 201, 41, 218, 47, 84, 57, 209, 89
+            102, 119, 164, 86, 236, 218, 233, 183, 227, 111, 224, 67, 166, 245, 243, 129, 186, 235,
+            238, 18, 37, 95, 181, 15, 179, 229, 54, 226, 249, 170, 218, 107
         ]
     );
 }
@@ -598,7 +542,7 @@ fn client_encoding_matches_typescript() {
 #[test]
 fn advance_round_trips_spl_mint_authority() {
     let (pk, sk) = keypair();
-    let identity = mldsa44_identity(&pk);
+    let identity = pk;
     run_round_trip_spl(&MLDSA44, &identity, |nonce, pre, post| {
         let message = advance_message(
             &[(AdvanceSigner::new(&MLDSA44, &identity), *nonce)],

@@ -50,18 +50,29 @@ fn initialize(
             (payer, Account::new(1_000_000_000, 0, &system_program)),
             (initialize.accounts[1].pubkey, Account::default()),
             (system_program, system_program_account),
-            (*scheme, Account::default()),
+            (
+                *scheme,
+                mollusk_svm::program::create_program_account_loader_v3(scheme),
+            ),
         ],
     )
 }
 
-/// The program stores any identity as given, for any verifier, and the
-/// address is the one the two make.
+/// The program stores any key as given, for any verifier that adds nothing
+/// to it, and the address is the one the two make. ML-DSA-44's reads the
+/// key to expand it, and refuses one that is no key of its own.
 #[test]
 fn initialize_stores_the_verifier_and_the_identity() {
     for (_, scheme) in &SCHEMES {
         let (vector, bump) = find_vector_pda(scheme, &KEY);
         let result = initialize(scheme, None);
+        if *scheme == MLDSA44 {
+            assert_eq!(
+                result.program_result,
+                ProgramResult::Failure(ProgramError::InvalidAccountData)
+            );
+            continue;
+        }
         assert_eq!(result.program_result, ProgramResult::Success);
 
         let account = result.get_account(&vector).unwrap();

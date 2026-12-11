@@ -8,6 +8,8 @@
 //! account:  header (112, the verifier in it) || identity
 //! Verify:   0, or 1 || next_key || signature
 //!           accounts: vector, message, then whatever the verifier reads
+//! Expand:   no data
+//!           accounts: vector
 //! ```
 //!
 //! `Verify` is the verifier's instruction. The address of its second
@@ -23,6 +25,16 @@
 //!
 //! Any further account of a `Verify` is the verifier's own business: no
 //! signature covers it, and Vector ignores it.
+//!
+//! `Expand` is how an identity becomes more than the key it was created
+//! with. The account is created holding the key, and Vector's `Initialize`
+//! then calls the verifier with it, read-only, and appends what the
+//! verifier returns (its return data, at most [`EXPAND_LEN`] bytes a call),
+//! again and again, until the verifier returns nothing: the identity is
+//! then complete. The account's length says how far it is. Most verifiers
+//! add nothing, which [`verify`] answers for them. One whose verification
+//! needs the key expanded (ML-DSA-44's) returns the expansion a piece at a
+//! time, each computed from the account alone.
 #![no_std]
 
 use pinocchio::{error::ProgramError, AccountView, ProgramResult};
@@ -48,6 +60,9 @@ pub fn signed(message: &[u8; 32]) -> [u8; SIGNED_LEN] {
 /// multiple of 8, as account data is aligned, so a verifier may read the
 /// identity in place.
 pub const IDENTITY: usize = 112;
+
+/// The most an `Expand` returns: all the return data the runtime carries.
+pub const EXPAND_LEN: usize = pinocchio::cpi::MAX_RETURN_DATA;
 
 /// One signer's part of an advance, as its verifier checks it.
 #[derive(Clone, Copy, Debug)]
@@ -90,13 +105,18 @@ impl<'a> Entry<'a> {
 ///
 /// Any accounts will do: what a `Verify` says is only worth something to
 /// the `Advance` after it, which checks both against its own.
+///
+/// With the vector account alone it is an `Expand`, and returns nothing:
+/// the identity is the key the account was created with.
 pub fn verify(
     accounts: &[AccountView],
     data: &[u8],
     check: impl FnOnce(&[u8], &Entry) -> ProgramResult,
 ) -> ProgramResult {
-    let [vector, message, ..] = accounts else {
-        return Err(ProgramError::NotEnoughAccountKeys);
+    let (vector, message) = match accounts {
+        [_vector] => return Ok(()),
+        [vector, message, ..] => (vector, message),
+        [] => return Err(ProgramError::NotEnoughAccountKeys),
     };
     let account = vector.try_borrow()?;
     let identity = account

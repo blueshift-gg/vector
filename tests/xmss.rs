@@ -70,7 +70,10 @@ fn initialize_checks_pda() {
         (payer, Account::new(1_000_000_000, 0, &system)),
         (vector, Account::default()),
         (system, system_account),
-        (XMSS, Account::default()),
+        (
+            XMSS,
+            mollusk_svm::program::create_program_account_loader_v3(&XMSS),
+        ),
     ];
     let initialize = create_initialize_xmss(&payer, &public_key);
     let result = mollusk.process_and_validate_instruction(

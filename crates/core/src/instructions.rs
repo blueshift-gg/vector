@@ -7,14 +7,16 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 
 use crate::scheme::{
-    find_system_pda, find_vector_pda, VectorAccount, ADVANCE_DISCRIMINATOR, CLOSE_DISCRIMINATOR,
+    find_system_pda, find_vector_pda, ADVANCE_DISCRIMINATOR, CLOSE_DISCRIMINATOR,
     CLOSE_NONCE_DISCRIMINATOR, INITIALIZE_DISCRIMINATOR, INITIALIZE_NONCE_DISCRIMINATOR,
     INSTRUCTIONS_SYSVAR_ID, MAX_PASSTHROUGH_SIGNERS, PASSTHROUGH_DISCRIMINATOR, PROGRAM_ID,
     SYSTEM_PROGRAM_ID, WITHDRAW_DISCRIMINATOR,
 };
 
 /// Build an `initialize` instruction for `identity`: the key the account is
-/// created with, as its verifier reads it.
+/// created with, as its verifier reads it. The program asks the verifier
+/// what follows the key: nothing, for every scheme but ML-DSA-44
+/// ([`create_initialize_mldsa44`](crate::create_initialize_mldsa44)).
 ///
 /// Accounts: `[payer, vector_pda, system_program, verifier]`. The program
 /// creates the account through the System program, so it has to be passed.
@@ -36,29 +38,6 @@ pub fn create_initialize_instruction(
         ],
         data: [&[INITIALIZE_DISCRIMINATOR], identity].concat(),
     }
-}
-
-/// Build the `initialize` instructions for an `identity` too long for a
-/// transaction, which is the data of `source`, an account its verifier
-/// filled. An account grows by 10,240 bytes an instruction, so this is the
-/// same instruction as many times as that takes, for one transaction.
-///
-/// Accounts: `[payer, vector_pda, system_program, verifier, source]`.
-///
-/// Data: `[INITIALIZE_DISCRIMINATOR]`.
-pub fn create_initialize_from_instructions(
-    payer: &Address,
-    scheme: &Address,
-    identity: &[u8],
-    source: &Address,
-) -> Vec<Instruction> {
-    let mut initialize = create_initialize_instruction(payer, scheme, &[]);
-    initialize.accounts[1].pubkey = find_vector_pda(scheme, identity).0;
-    initialize
-        .accounts
-        .push(AccountMeta::new_readonly(*source, false));
-    let len = VectorAccount::HEADER_LEN + identity.len();
-    vec![initialize; len.div_ceil(MAX_PERMITTED_DATA_INCREASE)]
 }
 
 /// One signer of an `advance`: its account, the nonce account it signs

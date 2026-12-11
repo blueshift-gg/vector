@@ -2538,8 +2538,6 @@ dependencies = [
 [[package]]
 name = "solana-ml-dsa"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a3b2840a15081fc4be37b89d0bb5f38e37816db317eda08a9304ecc6143d736f"
 dependencies = [
  "solana-shake",
 ]
@@ -3579,9 +3577,11 @@ dependencies = [
  "solana-account",
  "solana-address 2.9.0",
  "solana-instruction 3.5.1",
+ "solana-ml-dsa",
  "solana-program-error",
  "solana-program-option",
  "solana-program-pack",
+ "solana-program-runtime",
  "solana-system-interface",
  "solana-winternitz",
  "solana-xmss",

@@ -1,99 +1,34 @@
 /**
  * ML-DSA-44 with an empty FIPS 204 context, through its verifier program.
  *
- * Verifying against the 1,312-byte public key expands it first, so the
- * account stores the key already expanded, {@link mldsa44Identity}: 20,544
- * bytes, which the verifier expands on chain as the account is created
- * ({@link createInitializeMlDsa44}).
+ * The account is the public key's. It also stores the key expanded, which
+ * the verifier adds as the account is created
+ * ({@link createInitializeMlDsa44}): {@link MLDSA44_IDENTITY_LEN} bytes in
+ * all.
  */
-import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
-import { shake256 } from "@noble/hashes/sha3";
-import { genCrystals, XOF128 } from "@noble/post-quantum/_crystals.js";
+import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 
-import { createInitializeFromInstructions, createAdvanceInstructions } from "../instructions.js";
+import {
+  createAdvanceInstructions,
+  createInitializeInstruction,
+  MAX_PERMITTED_DATA_INCREASE,
+} from "../instructions.js";
 import { advanceMessage, signed } from "../message.js";
+import { VECTOR_HEADER_LEN } from "../scheme.js";
 
 /** ML-DSA-44 public key length. */
 export const MLDSA44_PUBLIC_KEY_LEN = 1312;
-/** Length of the identity: the prepared key. */
-export const MLDSA44_IDENTITY_LEN = 20544;
+/** Length of what the account stores: the public key and its expansion. */
+export const MLDSA44_IDENTITY_LEN = 21856;
 /** Length of a signature. */
 export const MLDSA44_SIGNATURE_LEN = 2420;
 
-/** ML-DSA-44. The identity is {@link mldsa44Identity} of the public key. */
+/** ML-DSA-44. The identity is the public key. */
 export const MLDSA44 = new PublicKey("8pDjwAqThtE93dqcF4oa9ijsnQyiZV7qBcTuqJ6Hh59x");
 
-// ── The prepared key ─────────────────────────────────────────────────
-//
-// As `solana-ml-dsa`'s `PreparedVerifyingKey`: for each of the K rows and
-// each of the N coefficients, five u32 LE, `A[i][0..4]` (FIPS 204 ExpandA)
-// and `NTT(t1[i] * 2^D)`, each times `-f`, a factor its verifier's inverse
-// transform leaves out; then `tr`, the 64-byte hash of the public key.
-// Checked against it by `fixtures/vectors.json`.
-
-const N = 256;
-const Q = 8380417;
-const D = 13;
-const K = 4;
-const L = 4;
-const TR_LEN = 64;
-const T1_LEN = 320;
-/** `f = 2^64 / 256 mod Q` (`INVNTT_SCALE` in `solana-ml-dsa`). */
-const F = 41978;
-const ROW_LEN = N * (L + 1) * 4;
-
-type Poly = Int32Array;
-const crystals = genCrystals<Poly>({
-  N,
-  Q,
-  F: 8347681, // 256^-1 mod Q
-  ROOT_OF_UNITY: 1753,
-  newPoly: (n) => new Int32Array(n),
-  isKyber: false,
-  brvBits: 8,
-});
-const { mod, NTT } = crystals;
-const same = (n: number) => n;
-const t1Coder = crystals.bitsCoder(10, { encode: same, decode: same });
-
-/** FIPS 204 Algorithm 30, `RejNTTPoly`. */
-function rejNttPoly(block: () => Uint8Array): Poly {
-  const poly = new Int32Array(N);
-  for (let j = 0; j < N; ) {
-    const bytes = block();
-    for (let i = 0; j < N && i + 3 <= bytes.length; i += 3) {
-      const t = (bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16)) & 0x7fffff;
-      if (t < Q) poly[j++] = t;
-    }
-  }
-  return poly;
-}
-
-/**
- * The identity of the account of an ML-DSA-44 key: the public key prepared.
- */
-export function mldsa44Identity(publicKey: Uint8Array): Uint8Array {
-  if (publicKey.length !== MLDSA44_PUBLIC_KEY_LEN) {
-    throw new Error(`ML-DSA-44 public key must be ${MLDSA44_PUBLIC_KEY_LEN} bytes`);
-  }
-  const identity = new Uint8Array(MLDSA44_IDENTITY_LEN);
-  const view = new DataView(identity.buffer);
-  const xof = XOF128(publicKey.subarray(0, 32));
-  for (let i = 0; i < K; i++) {
-    const row: Poly[] = [];
-    for (let j = 0; j < L; j++) row.push(rejNttPoly(xof.get(j, i)));
-    const t1 = t1Coder.decode(publicKey.subarray(32 + i * T1_LEN, 32 + (i + 1) * T1_LEN));
-    row.push(NTT.encode(t1.map((coefficient) => coefficient << D)));
-    for (let k = 0; k < N; k++) {
-      row.forEach((poly, column) =>
-        view.setUint32(i * ROW_LEN + (k * (L + 1) + column) * 4, mod(mod(poly[k]) * (Q - F)), true)
-      );
-    }
-  }
-  identity.set(shake256(publicKey, { dkLen: TR_LEN }), K * ROW_LEN);
-  return identity;
-}
+/** The most a verifier adds to an identity in one answer. */
+const EXPAND_LEN = 1024;
 
 // ── Keys and signing ─────────────────────────────────────────────────
 
@@ -113,38 +48,36 @@ export function mldsa44Keygen(seed?: Uint8Array): MlDsa44Keypair {
 }
 
 /**
- * Initialize an ML-DSA-44 vector account, in one transaction that `payer`
- * and `scratch` sign: the verifier prepares the key into `scratch`, a new
- * account, `initialize` copies it from there, and the verifier closes
- * `scratch`, back to `payer`. `lamports` is the rent for
- * {@link MLDSA44_IDENTITY_LEN} bytes, which `payer` holds again afterwards.
- * It takes about 1.1M compute units.
+ * Initialize an ML-DSA-44 vector account: `initialize` with the public key,
+ * then again without, as many times as the account takes to hold the key
+ * expanded. For one transaction, of about 1.2M compute units; anyone can
+ * send the later ones, in any transaction.
  */
 export function createInitializeMlDsa44(
   payer: PublicKey,
-  scratch: PublicKey,
-  lamports: number,
   publicKey: Uint8Array
 ): TransactionInstruction[] {
-  const scratchSigns = { pubkey: scratch, isSigner: true, isWritable: true };
-  return [
-    SystemProgram.createAccount({
-      fromPubkey: payer,
-      newAccountPubkey: scratch,
-      lamports,
-      space: MLDSA44_IDENTITY_LEN,
-      programId: MLDSA44,
-    }),
-    // `Prepare`: the public key.
-    new TransactionInstruction({ programId: MLDSA44, keys: [scratchSigns], data: Buffer.from(publicKey) }),
-    ...createInitializeFromInstructions(payer, MLDSA44, mldsa44Identity(publicKey), scratch),
-    // `Close`: no data.
-    new TransactionInstruction({
-      programId: MLDSA44,
-      keys: [scratchSigns, { pubkey: payer, isSigner: false, isWritable: true }],
-      data: Buffer.alloc(0),
-    }),
-  ];
+  if (publicKey.length !== MLDSA44_PUBLIC_KEY_LEN) {
+    throw new Error(`ML-DSA-44 public key must be ${MLDSA44_PUBLIC_KEY_LEN} bytes`);
+  }
+  const first = createInitializeInstruction(payer, MLDSA44, publicKey);
+  const later = new TransactionInstruction({ ...first, data: first.data.subarray(0, 1) });
+
+  // `Initialize` appends what the verifier returns, a whole `EXPAND_LEN`
+  // at a time, while the account can still grow by one, and an account
+  // grows by `MAX_PERMITTED_DATA_INCREASE` bytes an instruction.
+  const whole = VECTOR_HEADER_LEN + MLDSA44_IDENTITY_LEN;
+  let len = VECTOR_HEADER_LEN + MLDSA44_PUBLIC_KEY_LEN;
+  let limit = MAX_PERMITTED_DATA_INCREASE;
+  const instructions = [first];
+  for (;;) {
+    while (len + EXPAND_LEN <= limit) {
+      if (len === whole) return instructions;
+      len = Math.min(whole, len + EXPAND_LEN);
+    }
+    limit = len + MAX_PERMITTED_DATA_INCREASE;
+    instructions.push(later);
+  }
 }
 
 /**
@@ -171,7 +104,7 @@ export function signAdvanceInstructionsMlDsa44(
   feePayer?: PublicKey,
   validUntil?: bigint | number
 ): TransactionInstruction[] {
-  const identity = mldsa44Identity(keypair.publicKey);
+  const identity = keypair.publicKey;
   const message = advanceMessage(
     [{ scheme: MLDSA44, identity, nonce }],
     preInstructions,

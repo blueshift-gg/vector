@@ -14,16 +14,16 @@ pub const VECTOR_SEED: &[u8] = b"vector";
 ///
 /// ```text
 /// nonce:    [u8; 32]  // offset   0 — what the next signature must be made over
-/// seed:     [u8; 32]  // offset  32 — sha256 of the verifier and the first identity
-/// verifier: [u8; 32]  // offset  64 — the program that checks its signatures
 ///                                   (zero until the identity is whole)
+/// seed:     [u8; 32]  // offset  32 — sha256 of the verifier and the first key
+/// verifier: [u8; 32]  // offset  64 — the program that checks its signatures
 /// created:  u64       // offset  96 — the slot it was created in
 /// bump:     u8        // offset 104 — PDA bump seed
 /// system_bump: u8     // offset 105 — bump of the account's system PDA
 /// _pad:     [u8; 6]   // offset 106
 /// ```
 ///
-/// The identity follows: the key, as its verifier reads it.
+/// The identity follows: the key, and whatever its verifier added to it.
 ///
 /// Only `Close` empties the account, and not in its creation slot: so an
 /// account closed and created again starts from a slot hash it never had,
@@ -65,17 +65,18 @@ impl VectorAccount {
 
     /// The header at the start of a vector account's data.
     ///
-    /// The zero address is no verifier: `Initialize` refuses it. So an
-    /// account whose verifier is zero is not a vector account: one of zeros
-    /// that anyone assigned to the program, or one whose identity
-    /// `Initialize` has not finished writing.
+    /// A nonce is a SHA-256: the first of the seed and a slot hash, every
+    /// later one an advance's message. So an account whose nonce is zero
+    /// is not a vector account: one of zeros that anyone assigned to the
+    /// program, or one whose identity `Initialize` has not finished
+    /// writing.
     pub fn header(data: &[u8]) -> Result<&Self, ProgramError> {
         let header = data
             .get(..Self::HEADER_LEN)
             // SAFETY: the header is plain bytes.
             .and_then(|header| unsafe { cast::<Self>(header) })
             .ok_or(ProgramError::InvalidAccountData)?;
-        if header.verifier == Address::default() {
+        if header.nonce == [0; 32] {
             return Err(ProgramError::InvalidAccountData);
         }
         Ok(header)

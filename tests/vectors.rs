@@ -8,7 +8,7 @@
 //! `regenerate_vectors` and then checked: every byte that follows from the
 //! keys is rebuilt and compared, and the transaction is run on the programs.
 
-use crate::common::{at, build_vector_account, RENT};
+use crate::common::{at, build_vector_account, stored, RENT};
 use crate::rotation::fill;
 use ed25519_dalek::{Signer as _, SigningKey};
 use fips204::{
@@ -28,10 +28,10 @@ use solana_winternitz::hazmat;
 use vector_core::{
     advance_message, create_advance_instructions, create_passthrough_instruction,
     create_withdraw_subinstruction, ed25519_pubkey, eip191_envelope_hash, eip191_eth_address,
-    falcon512_identity, find_system_pda, find_vector_pda, mldsa44_identity,
-    secp256k1_compressed_pubkey, signed, signed_nonce, vector_seed, xmss_identity, xmss_next_key,
-    AdvanceSigner, PassthroughSigner, Signed, ED25519, EIP191, FALCON512, FALCON512_SIGNATURE_LEN,
-    MLDSA44, PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS,
+    falcon512_identity, find_system_pda, find_vector_pda, secp256k1_compressed_pubkey, signed,
+    signed_nonce, vector_seed, xmss_identity, xmss_next_key, AdvanceSigner, PassthroughSigner,
+    Signed, ED25519, EIP191, FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44, PROGRAM_ID, SECP256K1,
+    WINTERNITZ, XMSS,
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
@@ -74,9 +74,6 @@ struct Signer {
     identity: Vec<u8>,
     nonce: [u8; 32],
     next_key: Vec<u8>,
-    /// What the fixture holds in place of the identity, where that is too
-    /// long to (ML-DSA-44): the public key it is prepared from.
-    public_key: Option<Vec<u8>>,
 }
 
 impl Signer {
@@ -184,8 +181,7 @@ impl Setup {
                 let (vector, bump) = find_vector_pda(&signer.scheme, &signer.identity);
                 json!({
                     "verifier": signer.scheme.to_string(),
-                    "identity": signer.public_key.is_none().then(|| hex(&signer.identity)),
-                    "publicKey": signer.public_key.as_deref().map(hex),
+                    "identity": hex(&signer.identity),
                     "vector": vector.to_string(),
                     "bump": bump,
                     "seed": hex(&vector_seed(&signer.scheme, &signer.identity)),
@@ -222,7 +218,7 @@ fn regenerate_vectors() {
         falcon512_identity(falcon_pk.as_bytes().try_into().unwrap())
             .unwrap()
             .to_vec(),
-        mldsa44_identity(&mldsa_pk),
+        mldsa_pk.to_vec(),
         winternitz.verifying_key().to_bytes().to_vec(),
         xmss_identity(&xmss.verifying_key().to_bytes()).to_vec(),
     ];
@@ -242,15 +238,11 @@ fn regenerate_vectors() {
         .zip(identities)
         .zip(next_keys)
         .enumerate()
-        .map(|(i, ((scheme, identity), next_key))| {
-            let mldsa = *scheme == MLDSA44;
-            Signer {
-                scheme: *scheme,
-                identity,
-                nonce: [0x10 + i as u8; 32],
-                next_key,
-                public_key: mldsa.then(|| mldsa_pk.to_vec()),
-            }
+        .map(|(i, ((scheme, identity), next_key))| Signer {
+            scheme: *scheme,
+            identity,
+            nonce: [0x10 + i as u8; 32],
+            next_key,
         })
         .collect();
 
@@ -314,18 +306,11 @@ fn vectors_are_what_the_program_and_sdk_compute() {
         .zip(SCHEMES)
         .map(|(signer, scheme)| {
             assert_eq!(address(&signer["verifier"]), scheme);
-            let public_key = signer["publicKey"]
-                .as_str()
-                .map(|_| unhex(&signer["publicKey"]));
             Signer {
                 scheme,
-                identity: match &public_key {
-                    Some(public_key) => mldsa44_identity(public_key[..].try_into().unwrap()),
-                    None => unhex(&signer["identity"]),
-                },
+                identity: unhex(&signer["identity"]),
                 nonce: unhex(&signer["nonce"]).try_into().unwrap(),
                 next_key: unhex(&signer["nextKey"]),
-                public_key,
             }
         })
         .collect();
@@ -363,7 +348,7 @@ fn vectors_are_what_the_program_and_sdk_compute() {
                 &signer.scheme,
                 &signer.identity,
                 1_000_000_000,
-                &signer.identity,
+                &stored(&signer.scheme, &signer.identity),
             );
             (vector, account)
         })

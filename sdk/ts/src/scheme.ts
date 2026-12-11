@@ -45,9 +45,9 @@ export enum VectorError {
  * The account header: `nonce[32] || seed[32] || verifier[32] || created[8] ||
  * bump[1] || system_bump[1] || pad[6]`. The seed is {@link vectorSeed} of
  * the verifier and the identity the account was created with; `created` is
- * the slot it was created in. The identity follows: the key, as its verifier
- * reads it. Until `initialize` has written the whole of a long identity, the
- * verifier is zero and the account is not yet a vector account.
+ * the slot it was created in. The identity follows: the key, and whatever
+ * its verifier added to it. Until `initialize` has all of that, the nonce is
+ * zero and the account is not yet a vector account.
  */
 export const VECTOR_HEADER_LEN = 112;
 
@@ -183,7 +183,7 @@ function findProgramAddressSync(
 // ── Query ────────────────────────────────────────────────────────────
 
 /**
- * Fetch and read a vector account. One whose verifier is still zero is
+ * Fetch and read a vector account. One whose nonce is still zero is
  * unfinished: its identity is not whole yet, and it signs nothing.
  */
 export async function fetchVectorAccount(

@@ -8,7 +8,7 @@
   "closeDiscriminator": 4,
   "closeNonceDiscriminator": 6,
   "initializeNonceDiscriminator": 5,
-  "mldsa44IdentityLen": 20544,
+  "mldsa44IdentityLen": 21856,
   "falcon512PublicKeyLen": 897,
   "falcon512IdentityLen": 1024,
   "falcon512SignatureLen": 666,

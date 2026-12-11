@@ -85,3 +85,8 @@ overflow-checks = false
 # Code for the on-chain build is behind `target_os = "solana"`.
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
 
+
+# Temporary: the prepared key built a polynomial at a time, until
+# solana-ml-dsa releases it. Replaced by the release's version above.
+[patch.crates-io]
+solana-ml-dsa = { path = "../solana-ml-dsa-poly" }

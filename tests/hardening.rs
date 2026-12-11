@@ -451,7 +451,10 @@ fn initialize_refuses_the_zero_verifier() {
             (payer, Account::new(1_000_000_000, 0, &system)),
             (vector, Account::default()),
             (system, system_account.clone()),
-            (*scheme, Account::default()),
+            (
+                *scheme,
+                mollusk_svm::program::create_program_account_loader_v3(scheme),
+            ),
         ];
         let result = mollusk().process_instruction(&init, &accounts);
         assert_eq!(result.program_result, expected);
@@ -510,6 +513,20 @@ fn advance_refuses_a_signer_with_no_verify_before_it() {
         world.run(&[before, advance], &accounts),
         TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature)
     );
+}
+
+/// A verifier called with the account alone answers `Expand`, and succeeds
+/// without checking a signature. It names no message, so it is no `Verify`.
+#[test]
+fn advance_refuses_an_expand_where_its_verify_should_be() {
+    let world = World::new();
+    let [mut expand, advance] = world.signed_advance().try_into().unwrap();
+    expand.accounts.truncate(1);
+    expand.data.clear();
+    assert!(matches!(
+        world.run(&[expand, advance], &world.accounts),
+        TransactionProgramResult::Failure(1, _)
+    ));
 }
 
 /// An instruction put between the `Verify` and the `Advance`: the `Advance`

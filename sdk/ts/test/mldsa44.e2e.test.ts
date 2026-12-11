@@ -1,7 +1,7 @@
 /**
  * ML-DSA-44 (post-quantum) integration tests. Its 2,420-byte signature only
- * fits a V1 transaction, and its 20,544-byte prepared key is expanded on
- * chain, in the one transaction that creates the account. See `helpers.ts`.
+ * fits a V1 transaction, and its public key is expanded on chain, in the
+ * one transaction that creates the account. See `helpers.ts`.
  */
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
 import {
@@ -29,7 +29,6 @@ import {
   createAdvanceInstructions,
   falcon512Identity,
   falcon512Keygen,
-  mldsa44Identity,
   signMessageFalcon512,
   signMessageMlDsa44,
   ED25519,
@@ -41,7 +40,7 @@ import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
 
 // Deterministic, so the PDA is stable against a fresh validator.
 const KP = mldsa44Keygen(new Uint8Array(32).fill(0x44));
-const IDENTITY = mldsa44Identity(KP.publicKey);
+const IDENTITY = KP.publicKey;
 const FALCON_KP = falcon512Keygen(new Uint8Array(48).fill(0x45));
 const FALCON_IDENTITY = falcon512Identity(FALCON_KP.publicKey);
 const ED_KEY = new Uint8Array(32).fill(0x46);
@@ -63,21 +62,16 @@ describe("vector-mldsa44", () => {
     (connection as any)._rpcWebSocket?.close();
   });
 
-  // The verifier prepares the key into a scratch account, `initialize`
-  // copies it into the vector account, and the verifier closes the scratch
-  // account: one transaction, which the scratch account signs too.
+  // The account is created with the public key, and the verifier adds the
+  // key expanded as `initialize` asks for it, three times: one transaction.
   test("initialize mldsa44 vector account in one transaction", async () => {
-    const scratch = await Keypair.generate();
-    const scratchRent = Number(await connection.getMinimumBalanceForRentExemption(MLDSA44_IDENTITY_LEN));
     const vectorRent = Number(
       await connection.getMinimumBalanceForRentExemption(VECTOR_HEADER_LEN + MLDSA44_IDENTITY_LEN)
     );
-    const initialize = createInitializeMlDsa44(
-      feePayer.publicKey, scratch.publicKey, scratchRent, KP.publicKey
-    );
-    expect(initialize.length).toBe(6);
+    const initialize = createInitializeMlDsa44(feePayer.publicKey, KP.publicKey);
+    expect(initialize.length).toBe(3);
 
-    const sig = await sendTx(connection, initialize, [feePayer, scratch], {
+    const sig = await sendTx(connection, initialize, [feePayer], {
       computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT,
     });
     const tx = await connection.getTransaction(sig, {
@@ -86,29 +80,59 @@ describe("vector-mldsa44", () => {
     });
     console.log(`mldsa44 initialize: ${tx!.meta!.computeUnitsConsumed} CUs`);
 
-    // The scratch account is gone and the vector account holds its rent
-    // and no more (below), so the payer paid that rent and the fee: other
-    // test files spend from the same fee payer, so its balance is not read.
-    expect(await connection.getAccountInfo(scratch.publicKey)).toBeNull();
-
+    // The account holds its rent and no more, so the payer paid that rent
+    // and the fee: other test files spend from the same fee payer, so its
+    // balance is not read.
     const info = await connection.getAccountInfo(vectorPda);
     expect(info!.data.length).toBe(VECTOR_HEADER_LEN + MLDSA44_IDENTITY_LEN);
-    expect(new Uint8Array(info!.data.subarray(VECTOR_HEADER_LEN))).toEqual(IDENTITY);
+    expect(
+      new Uint8Array(info!.data.subarray(VECTOR_HEADER_LEN, VECTOR_HEADER_LEN + IDENTITY.length))
+    ).toEqual(IDENTITY);
     expect(Number(info!.lamports)).toBe(vectorRent);
     const account = await fetchVectorAccount(connection, MLDSA44, IDENTITY);
     expect(account.verifier.equals(MLDSA44)).toBe(true);
     currentNonce = new Uint8Array(account.nonce);
 
     // The account is whole: it is not initialized again.
-    const again = await Keypair.generate();
+    await expect(
+      sendTx(connection, initialize, [feePayer], { computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT })
+    ).rejects.toThrow();
+  });
+
+  // The same calls over two transactions make the same account: it is no
+  // one's until the last, and then its key signs.
+  test("initialize over two transactions, then advance", async () => {
+    const other = mldsa44Keygen(new Uint8Array(32).fill(0x47));
+    const [pda] = findVectorPda(MLDSA44, other.publicKey);
+    const [first, ...later] = createInitializeMlDsa44(feePayer.publicKey, other.publicKey);
+    const limits = { computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT };
+
+    await sendTx(connection, [first], [feePayer], limits);
+    const unfinished = await connection.getAccountInfo(pda);
+    expect(new Uint8Array(unfinished!.data.subarray(0, 32))).toEqual(new Uint8Array(32));
     await expect(
       sendTx(
         connection,
-        createInitializeMlDsa44(feePayer.publicKey, again.publicKey, scratchRent, KP.publicKey),
-        [feePayer, again],
-        { computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT }
+        signAdvanceInstructionsMlDsa44(other, new Uint8Array(32), [], [], feePayer.publicKey),
+        [feePayer]
       )
     ).rejects.toThrow();
+
+    await sendTx(connection, later, [feePayer], limits);
+    const [whole, single] = await Promise.all(
+      [pda, vectorPda].map((address) => connection.getAccountInfo(address))
+    );
+    expect(whole!.data.length).toBe(single!.data.length);
+    expect(whole!.lamports).toBe(single!.lamports);
+
+    const { nonce } = await fetchVectorAccount(connection, MLDSA44, other.publicKey);
+    const advance = signAdvanceInstructionsMlDsa44(other, nonce, [], [], feePayer.publicKey);
+    const sig = await sendTx(connection, advance, [feePayer]);
+    const tx = await connection.getTransaction(sig, {
+      commitment: "confirmed",
+      maxSupportedTransactionVersion: 1,
+    });
+    console.log(`mldsa44 advance: ${tx!.meta!.computeUnitsConsumed} CUs`);
   });
 
   test("advance with empty payload", async () => {

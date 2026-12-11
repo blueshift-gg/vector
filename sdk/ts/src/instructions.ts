@@ -13,7 +13,6 @@ import { concatBytes, NEVER_EXPIRES, VALID_UNTIL_LEN, writeU16LE, writeU64LE } f
 import {
   findSystemPda,
   findVectorPda,
-  VECTOR_HEADER_LEN,
   PROGRAM_ID,
   INITIALIZE_DISCRIMINATOR,
   ADVANCE_DISCRIMINATOR,
@@ -31,7 +30,9 @@ export const MAX_PERMITTED_DATA_INCREASE = 10240;
 
 /**
  * Build an `initialize` instruction for `identity`: the key the account is
- * created with, as its verifier reads it.
+ * created with, as its verifier reads it. The program asks the verifier
+ * what follows the key: nothing, for every scheme but ML-DSA-44
+ * (`createInitializeMlDsa44`).
  *
  * Accounts: `[payer, vector_pda, system_program, verifier]`.
  * Data: `[INITIALIZE_DISCRIMINATOR, ...identity]`.
@@ -52,28 +53,6 @@ export function createInitializeInstruction(
     ],
     data: concatBytes(Uint8Array.of(INITIALIZE_DISCRIMINATOR), identity),
   });
-}
-
-/**
- * Build the `initialize` instructions for an `identity` too long for a
- * transaction, which is the data of `source`, an account its verifier
- * filled. An account grows by 10,240 bytes an instruction, so this is the
- * same instruction as many times as that takes, for one transaction.
- *
- * Accounts: `[payer, vector_pda, system_program, verifier, source]`.
- * Data: `[INITIALIZE_DISCRIMINATOR]`.
- */
-export function createInitializeFromInstructions(
-  payer: PublicKey,
-  scheme: PublicKey,
-  identity: Uint8Array,
-  source: PublicKey
-): TransactionInstruction[] {
-  const initialize = createInitializeInstruction(payer, scheme, new Uint8Array());
-  initialize.keys[1].pubkey = findVectorPda(scheme, identity)[0];
-  initialize.keys.push({ pubkey: source, isSigner: false, isWritable: false });
-  const calls = Math.ceil((VECTOR_HEADER_LEN + identity.length) / MAX_PERMITTED_DATA_INCREASE);
-  return Array.from({ length: calls }, () => initialize);
 }
 
 // ── Advance ──────────────────────────────────────────────────────────

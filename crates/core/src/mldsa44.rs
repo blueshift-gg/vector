@@ -2,70 +2,51 @@
 //! Sign with an external signer: sign [`signed`](crate::signed) of the
 //! message.
 //!
-//! The account stores the public key prepared, [`mldsa44_identity`]: 20,544
-//! bytes, which the verifier expands on chain as the account is created
-//! ([`create_initialize_mldsa44`]).
+//! The account is the public key's. It also stores the key expanded, which
+//! the verifier adds as the account is created
+//! ([`create_initialize_mldsa44`]): [`MLDSA44_IDENTITY_LEN`] bytes in all.
 
-use crate::{create_initialize_from_instructions, SYSTEM_PROGRAM_ID};
+use crate::{create_initialize_instruction, VectorAccount, MAX_PERMITTED_DATA_INCREASE};
 use solana_address::Address;
-use solana_instruction::{AccountMeta, Instruction};
+use solana_instruction::Instruction;
+use vector_verifier::EXPAND_LEN;
 
-/// The lengths of a public key and of the identity.
+/// The lengths of a public key and of the identity: the public key and its
+/// expansion.
 pub use vector_mldsa44::{
     IDENTITY_LEN as MLDSA44_IDENTITY_LEN, PUBLIC_KEY_LEN as MLDSA44_PUBLIC_KEY_LEN,
 };
 
-/// ML-DSA-44. The identity is [`mldsa44_identity`] of the public key.
+/// ML-DSA-44. The identity is the public key.
 pub const MLDSA44: Address = vector_mldsa44::ID;
 
-/// The identity of the account of an ML-DSA-44 key: the public key
-/// prepared.
-pub fn mldsa44_identity(public_key: &[u8; MLDSA44_PUBLIC_KEY_LEN]) -> Vec<u8> {
-    vector_mldsa44::prepare(public_key).to_vec()
-}
-
-/// Initialize an ML-DSA-44 vector account, in one transaction that `payer`
-/// and `scratch` sign: the verifier prepares the key into `scratch`, a new
-/// account, `Initialize` copies it from there, and the verifier closes
-/// `scratch`, back to `payer`. `lamports` is the rent for
-/// [`MLDSA44_IDENTITY_LEN`] bytes, which `payer` holds again afterwards.
+/// Initialize an ML-DSA-44 vector account: `initialize` with the public key,
+/// then again without, as many times as the account takes to hold the key
+/// expanded. For one transaction, of about 1.2M compute units; anyone can
+/// send the later ones, in any transaction.
 pub fn create_initialize_mldsa44(
     payer: &Address,
-    scratch: &Address,
-    lamports: u64,
     public_key: &[u8; MLDSA44_PUBLIC_KEY_LEN],
 ) -> Vec<Instruction> {
-    // System `CreateAccount`: its index, lamports, space and owner.
-    let create = [
-        &0u32.to_le_bytes()[..],
-        &lamports.to_le_bytes(),
-        &(MLDSA44_IDENTITY_LEN as u64).to_le_bytes(),
-        MLDSA44.as_ref(),
-    ]
-    .concat();
-    let scratch_signs = AccountMeta::new(*scratch, true);
-    let mut instructions = vec![
-        Instruction {
-            program_id: SYSTEM_PROGRAM_ID,
-            accounts: vec![AccountMeta::new(*payer, true), scratch_signs.clone()],
-            data: create,
-        },
-        Instruction {
-            program_id: MLDSA44,
-            accounts: vec![scratch_signs.clone()],
-            data: public_key.to_vec(),
-        },
-    ];
-    instructions.extend(create_initialize_from_instructions(
-        payer,
-        &MLDSA44,
-        &mldsa44_identity(public_key),
-        scratch,
-    ));
-    instructions.push(Instruction {
-        program_id: MLDSA44,
-        accounts: vec![scratch_signs, AccountMeta::new(*payer, false)],
-        data: Vec::new(),
-    });
-    instructions
+    let first = create_initialize_instruction(payer, &MLDSA44, public_key);
+    let mut later = first.clone();
+    later.data.truncate(1);
+
+    // `Initialize` appends what the verifier returns, a whole `EXPAND_LEN`
+    // at a time, while the account can still grow by one, and an account
+    // grows by `MAX_PERMITTED_DATA_INCREASE` bytes an instruction.
+    let whole = VectorAccount::HEADER_LEN + MLDSA44_IDENTITY_LEN;
+    let mut len = VectorAccount::HEADER_LEN + MLDSA44_PUBLIC_KEY_LEN;
+    let mut limit = MAX_PERMITTED_DATA_INCREASE;
+    let mut instructions = vec![first];
+    loop {
+        while len + EXPAND_LEN <= limit {
+            if len == whole {
+                return instructions;
+            }
+            len = whole.min(len + EXPAND_LEN);
+        }
+        limit = len + MAX_PERMITTED_DATA_INCREASE;
+        instructions.push(later.clone());
+    }
 }
