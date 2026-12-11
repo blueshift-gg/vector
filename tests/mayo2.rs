@@ -7,7 +7,7 @@
 
 use mollusk_svm::{
     program::{create_program_account_loader_v3, keyed_account_for_system_program},
-    result::{types::TransactionProgramResult, Check, ProgramResult},
+    result::{types::TransactionProgramResult, ProgramResult},
     Mollusk,
 };
 use solana_account::Account;
