@@ -1,6 +1,6 @@
 //! The vector account: a fixed header, then the identity its verifier reads.
 
-use core::mem::{align_of, size_of, MaybeUninit};
+use core::mem::{align_of, size_of};
 
 use pinocchio::{account::RefMut, error::ProgramError, sysvars::slot_hashes, AccountView, Address};
 
@@ -125,13 +125,10 @@ unsafe fn cast_mut<U>(bytes: &mut [u8]) -> Option<&mut U> {
 /// The newest entry of the slot hashes sysvar: a slot (u64) and its hash.
 /// It is the same for every instruction in a slot and different in the next.
 pub fn latest_slot_hash() -> Result<[u8; 40], ProgramError> {
-    let mut entry = MaybeUninit::<[u8; 40]>::uninit();
-    // SAFETY: the syscall writes all 40 bytes or fails. The entries start
-    // after the sysvar's 8-byte length.
-    unsafe {
-        slot_hashes::fetch_into_unchecked(&mut *entry.as_mut_ptr(), 8)?;
-        Ok(entry.assume_init())
-    }
+    let mut entry = [0; 40];
+    // The entries start after the sysvar's 8-byte length.
+    slot_hashes::fetch_into(&mut entry, 8)?;
+    Ok(entry)
 }
 
 /// What a nonce account's first nonce hashes first:

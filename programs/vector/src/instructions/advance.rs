@@ -142,18 +142,21 @@ impl<'a> Advance<'a> {
             let offset = sysvar.get(2 + 2 * usize::from(index)..)?.first_chunk()?;
             Some(usize::from(u16::from_le_bytes(*offset)))
         };
-        let before = || sysvar.get(start(0)?..start(verify)?);
-        let after = || sysvar.get(start(index)?..);
-        let mut message = before()
-            .zip(after())
-            .map(|(before, after)| hashv(&[before, after]))
-            .ok_or(ProgramError::InvalidInstructionData)?;
+        let (Some(before), Some(after)) = (
+            start(0)
+                .zip(start(verify))
+                .and_then(|(first, verify)| sysvar.get(first..verify)),
+            start(index).and_then(|advance| sysvar.get(advance..)),
+        ) else {
+            return Err(ProgramError::InvalidInstructionData);
+        };
+        let mut message = hashv(&[before, after]);
 
         let mut accounts = &mut *self.vectors;
         while let [vector, rest @ ..] = core::mem::take(&mut accounts) {
             // A nonce account right after the vector holds the nonce it signs.
             let has_nonce = rest.first().is_some_and(NonceAccount::is);
-            let (nonce, rest) = rest.split_at_mut(has_nonce as usize);
+            let (nonce, rest) = rest.split_at_mut(has_nonce.into());
             accounts = rest;
 
             let address = *vector.address();
@@ -192,12 +195,16 @@ impl<'a> Advance<'a> {
             let entry = Entry::parse(&named, data, identity.len())
                 .ok_or(ProgramError::InvalidInstructionData)?;
 
-            // The message takes in the nonce this signature is over, and
-            // what the `Verify` holds but the signature: the next key.
-            let nonce = match &mut external {
-                Some(external) => hashv(&[&external.nonce, &header.nonce]),
-                None => header.nonce,
+            // The nonce this signature is over, and where the next one goes.
+            let (nonce, next) = match &mut external {
+                Some(external) => (
+                    hashv(&[&external.nonce, &header.nonce]),
+                    &mut external.nonce,
+                ),
+                None => (header.nonce, &mut header.nonce),
             };
+            // The message takes in that nonce, and what the `Verify` holds
+            // but the signature: the next key.
             let signed = &data[..data.len() - entry.signature.len()];
             message = hashv(&[&message, &nonce, signed]);
 
@@ -205,10 +212,7 @@ impl<'a> Advance<'a> {
                 // As long as the identity: `parse` took that many.
                 identity.copy_from_slice(next_key);
             }
-            match &mut external {
-                Some(external) => external.nonce = named,
-                None => header.nonce = named,
-            }
+            *next = named;
         }
 
         if message != named {

@@ -75,21 +75,17 @@ pub fn verify(identity: &[u8], entry: &Entry) -> ProgramResult {
         .next_key
         .and_then(|next_key| next_key.split_last_chunk::<4>())
         .ok_or(ProgramError::InvalidInstructionData)?;
-    let next = u32::from_le_bytes(*next);
-    if next_key != key {
-        // Another key: its leaves are all unused.
-        return if next == 0 {
-            Ok(())
-        } else {
-            Err(ProgramError::InvalidInstructionData)
-        };
-    }
-    if signature.leaf() + 1 >= LEAVES {
+    // This key moves to its next leaf; another starts at its first.
+    let expected = if next_key == key {
+        signature.leaf() + 1
+    } else {
+        0
+    };
+    if expected >= LEAVES {
         return Err(XmssError::TreeExhausted.into());
     }
-    if next == signature.leaf() + 1 {
-        Ok(())
-    } else {
-        Err(ProgramError::InvalidInstructionData)
+    if u32::from_le_bytes(*next) != expected {
+        return Err(ProgramError::InvalidInstructionData);
     }
+    Ok(())
 }

@@ -136,19 +136,22 @@ impl<'a> Passthrough<'a> {
                 ),
             )?;
 
-        let mut data = self.instructions;
+        let Some((num_instructions, mut data)) = self.instructions.split_first() else {
+            return Err(ProgramError::InvalidInstructionData);
+        };
         let mut accounts = self.remaining;
-        for _ in 0..read::<1>(&mut data)?[0] {
-            let num_accounts = read::<1>(&mut data)?[0] as usize;
-            let data_len = u16::from_le_bytes(*read::<2>(&mut data)?) as usize;
-            let (instruction_data, rest) = data
-                .split_at_checked(data_len)
+        for _ in 0..*num_instructions {
+            let Some((&[num_accounts, len_low, len_high], rest)) = data.split_first_chunk() else {
+                return Err(ProgramError::InvalidInstructionData);
+            };
+            let data_len = u16::from_le_bytes([len_low, len_high]);
+            let (instruction_data, rest) = rest
+                .split_at_checked(data_len.into())
                 .ok_or(ProgramError::InvalidInstructionData)?;
             data = rest;
 
-            let ([program, instruction_accounts @ ..], rest) = accounts
-                .split_at_checked(1 + num_accounts)
-                .ok_or(ProgramError::NotEnoughAccountKeys)?
+            let Some(([program, instruction_accounts @ ..], rest)) =
+                accounts.split_at_checked(1 + usize::from(num_accounts))
             else {
                 return Err(ProgramError::NotEnoughAccountKeys);
             };
@@ -169,7 +172,7 @@ impl<'a> Passthrough<'a> {
 enum Authority<'a> {
     /// The vector account: `["vector", seed, [bump]]`.
     Vector {
-        address: &'a Address,
+        address: Address,
         seeds: [Seed<'a>; 3],
     },
     /// Its system PDA, which the program derives: `[vector address,
@@ -189,7 +192,7 @@ impl<'a> Authority<'a> {
     ) -> Result<Self, ProgramError> {
         Ok(match signs {
             0 => Self::Vector {
-                address: vector,
+                address: *vector,
                 seeds: [
                     Seed::from(VECTOR_SEED),
                     Seed::from(&header.seed),
@@ -209,8 +212,7 @@ impl<'a> Authority<'a> {
 
     fn address(&self) -> &Address {
         match self {
-            Self::Vector { address, .. } => address,
-            Self::System { address, .. } => address,
+            Self::Vector { address, .. } | Self::System { address, .. } => address,
         }
     }
 
@@ -231,7 +233,7 @@ fn invoke(
     data: &[u8],
     authorities: &[Authority],
 ) -> ProgramResult {
-    let signs =
+    let is =
         |authority: &Authority, account: &AccountView| account.address() == authority.address();
 
     let mut metas = [const { MaybeUninit::uninit() }; MAX_STATIC_CPI_ACCOUNTS];
@@ -239,9 +241,7 @@ fn invoke(
         &mut metas,
         accounts.iter().map(|account| {
             let mut meta = InstructionAccount::from(account);
-            meta.is_signer |= authorities
-                .iter()
-                .any(|authority| signs(authority, account));
+            meta.is_signer |= authorities.iter().any(|authority| is(authority, account));
             Ok(meta)
         }),
     )?;
@@ -252,7 +252,7 @@ fn invoke(
         &mut signers,
         authorities
             .iter()
-            .filter(|authority| accounts.iter().any(|account| signs(authority, account)))
+            .filter(|authority| accounts.iter().any(|account| is(authority, account)))
             .map(|authority| Ok(authority.signer())),
     )?;
 
@@ -294,13 +294,4 @@ fn fill<T>(
     }
     // SAFETY: the first `len` slots were written.
     Ok(unsafe { core::slice::from_raw_parts(buffer.as_ptr().cast(), len) })
-}
-
-/// Take the next `N` bytes off the front of `data`.
-fn read<'a, const N: usize>(data: &mut &'a [u8]) -> Result<&'a [u8; N], ProgramError> {
-    let (bytes, rest) = data
-        .split_first_chunk()
-        .ok_or(ProgramError::InvalidInstructionData)?;
-    *data = rest;
-    Ok(bytes)
 }
