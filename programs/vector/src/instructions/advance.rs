@@ -8,7 +8,9 @@ use vector_verifier::Entry;
 
 use crate::{
     error::VectorError,
-    instructions::{is_account, top_level_only},
+    instructions::{
+        check_account_owner, is_account, is_nonce_account, top_level_only, validate_nonce_account,
+    },
     state::{NonceAccount, VectorAccount},
 };
 
@@ -100,7 +102,7 @@ impl<'a> Advance<'a> {
         let advance = instructions.load_instruction_at(index)?;
         // The `Verify`s are the instructions right before this one, one for each
         // signer. The signers are the accounts that are not nonce accounts.
-        let signers = self.vectors.iter().filter(|a| !NonceAccount::is(a)).count();
+        let signers = self.vectors.iter().filter(|a| !is_nonce_account(a)).count();
         if signers > index {
             return Err(ProgramError::MissingRequiredSignature);
         }
@@ -124,7 +126,7 @@ impl<'a> Advance<'a> {
         let mut accounts = self.vectors.iter_mut().peekable();
         while let Some(vector) = accounts.next() {
             // A nonce account right after the vector is the one it signs over.
-            let nonce = accounts.next_if(|next| NonceAccount::is(next));
+            let nonce = accounts.next_if(|next| is_nonce_account(next));
 
             let address = *vector.address();
             // Listed once: its one signature is for the whole transaction.
@@ -134,15 +136,19 @@ impl<'a> Advance<'a> {
             if listed != 1 {
                 return Err(VectorError::ListedTwice.into());
             }
-            let mut external = match nonce {
-                Some(nonce) => Some(NonceAccount::borrow(nonce, &address, slot)?),
-                None => None,
-            };
-            if !vector.owned_by(&crate::ID) {
-                return Err(ProgramError::InvalidAccountOwner);
+            if let Some(nonce) = &nonce {
+                // SAFETY: Scoped immutable borrow of the nonce account data. The
+                // only other borrow alive is the instructions sysvar's, and it
+                // is immutable.
+                let nonce = unsafe { NonceAccount::load_unchecked(nonce.borrow_unchecked())? };
+                validate_nonce_account(nonce, &address, slot)?;
             }
-            let mut account = vector.try_borrow_mut()?;
-            let (header, identity) = VectorAccount::split(&mut account)?;
+            check_account_owner(vector)?;
+            // SAFETY: Single mutable borrow of the vector account data. The only
+            // other borrow alive is the instructions sysvar's, which is another
+            // account: the program does not own it.
+            let (header, identity) =
+                unsafe { VectorAccount::load_mut(vector.borrow_unchecked_mut())? };
 
             // This signer's `Verify` must be of its verifier, on this account and
             // on the message. The `Verify`s are not part of what is hashed, so
@@ -164,11 +170,18 @@ impl<'a> Advance<'a> {
                 .ok_or(ProgramError::InvalidInstructionData)?;
 
             // The nonce this signature is over, and where the next one is stored.
-            let (nonce, next) = match &mut external {
-                Some(external) => (
-                    hashv(&[&external.nonce, &header.nonce]),
-                    &mut external.nonce,
-                ),
+            let (nonce, next) = match nonce {
+                Some(nonce) => {
+                    // SAFETY: Single mutable borrow of the nonce account data.
+                    // The vector account data is borrowed too, and it is another
+                    // account: it loaded as at least `HEADER_LEN` bytes, and a
+                    // nonce account is `NonceAccount::LEN` bytes, which is fewer.
+                    // The instructions sysvar is another account as well: the
+                    // program owns a nonce account.
+                    let nonce =
+                        unsafe { NonceAccount::load_mut_unchecked(nonce.borrow_unchecked_mut())? };
+                    (hashv(&[&nonce.nonce, &header.nonce]), &mut nonce.nonce)
+                }
                 None => (header.nonce, &mut header.nonce),
             };
             // Hash in that nonce and the `Verify`'s data without the signature.

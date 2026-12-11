@@ -5,7 +5,7 @@ use pinocchio::{
 };
 
 use crate::{
-    instructions::close_account,
+    instructions::{check_account_owner, close_account, validate_nonce_account},
     state::{NonceAccount, VectorAccount},
 };
 
@@ -48,8 +48,15 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for CloseNonce<'a> {
 
         // `VectorAccount::load` and `NonceAccount::borrow` say what each of
         // these checks rules out.
-        VectorAccount::load(vector)?;
-        NonceAccount::borrow(nonce, vector.address(), Clock::get()?.slot)?;
+        check_account_owner(vector)?;
+        // SAFETY: Scoped immutable borrow of the vector account data. No other
+        // borrow of account data is alive.
+        unsafe { VectorAccount::load(vector.borrow_unchecked())? };
+
+        // SAFETY: Scoped immutable borrow of the nonce account data. No other
+        // borrow of account data is alive.
+        let nonce_account = unsafe { NonceAccount::load_unchecked(nonce.borrow_unchecked())? };
+        validate_nonce_account(nonce_account, vector.address(), Clock::get()?.slot)?;
         Ok(Self { nonce, receiver })
     }
 }

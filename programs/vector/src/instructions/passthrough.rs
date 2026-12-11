@@ -10,7 +10,7 @@ use pinocchio::{
 
 use crate::{
     error::VectorError,
-    instructions::{is_account, top_level_only, Advance},
+    instructions::{check_account_owner, is_account, top_level_only, Advance},
     state::{VectorAccount, VECTOR_SEED},
 };
 
@@ -115,7 +115,11 @@ impl<'a> Passthrough<'a> {
             self.signers.iter().map(|signer| {
                 // Only a vector account signs: `load` refuses anything else, a
                 // nonce account included.
-                let header = VectorAccount::load(signer)?;
+                check_account_owner(signer)?;
+                // SAFETY: Scoped immutable borrow of the signer's account data,
+                // which is copied. The only other borrow alive is the
+                // instructions sysvar's, and it is immutable.
+                let header = unsafe { *VectorAccount::load(signer.borrow_unchecked())? };
                 let listed = (0..advance.num_account_metas())
                     .any(|index| is_account(&advance, index, signer.address()));
                 if !listed {

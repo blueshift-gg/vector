@@ -28,7 +28,7 @@ use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
 /// An account grows [`MAX_PERMITTED_DATA_INCREASE`] bytes an instruction. A
 /// longer identity takes this instruction again, without a key, until the
 /// verifier returns nothing. Until then the account's nonce is zero, so
-/// nothing acts for it (see [`VectorAccount::header`]).
+/// nothing acts for it (see [`VectorAccount::is_initialized`]).
 ///
 /// > Create the account at the address derived from the verifier and the
 /// >   key, holding the key. Or take one whose identity is not complete
@@ -95,9 +95,11 @@ impl<'a> Initialize<'a> {
         if self.vector.owned_by(&crate::ID) {
             // The account exists. It must be incomplete, and is continued only
             // with the verifier it was created with, and without a key.
-            let mut data = self.vector.try_borrow_mut()?;
-            let (waiting, _) = VectorAccount::unfinished(&mut data)?;
-            if waiting.nonce != [0; 32] {
+            // SAFETY: Scoped mutable borrow of the vector account data. No
+            // other borrow of account data is alive.
+            let (waiting, _) =
+                unsafe { VectorAccount::load_mut_unchecked(self.vector.borrow_unchecked_mut())? };
+            if waiting.is_initialized() {
                 return Err(ProgramError::AccountAlreadyInitialized);
             }
             if waiting.verifier != self.verifier {
@@ -133,7 +135,10 @@ impl<'a> Initialize<'a> {
                 return Err(ProgramError::IncorrectProgramId);
             }
             self.vector.resize(len + more.as_slice().len())?;
-            self.vector.try_borrow_mut()?[len..].copy_from_slice(more.as_slice());
+            // SAFETY: Scoped mutable borrow of the vector account data, after
+            // the resize. No other borrow of account data is alive: `more` is
+            // the return data, not account data.
+            unsafe { self.vector.borrow_unchecked_mut()[len..].copy_from_slice(more.as_slice()) };
         };
 
         // Each call leaves the account with the rent for its length now. The
@@ -151,10 +156,12 @@ impl<'a> Initialize<'a> {
         }
 
         if complete {
-            let mut data = self.vector.try_borrow_mut()?;
-            let (account, _) = VectorAccount::unfinished(&mut data)?;
+            // SAFETY: Single mutable borrow of the vector account data, after
+            // every CPI. No other borrow of account data is alive.
+            let (account, _) =
+                unsafe { VectorAccount::load_mut_unchecked(self.vector.borrow_unchecked_mut())? };
             account.nonce = hashv(&[&account.seed, &latest_slot_hash()?]);
-            account.created = Clock::get()?.slot.to_le_bytes();
+            account.set_created(Clock::get()?.slot);
         }
         Ok(())
     }
@@ -188,8 +195,10 @@ impl<'a> Initialize<'a> {
 
         let (_, system_bump) = Address::find_program_address(&[address.as_ref()], &crate::ID);
 
-        let mut data = self.vector.try_borrow_mut()?;
-        let (account, identity) = VectorAccount::unfinished(&mut data)?;
+        // SAFETY: Single mutable borrow of the vector account data, after the
+        // CPI that created it. No other borrow of account data is alive.
+        let (account, identity) =
+            unsafe { VectorAccount::load_mut_unchecked(self.vector.borrow_unchecked_mut())? };
         account.seed = seed;
         account.verifier = self.verifier;
         account.bump = bump;

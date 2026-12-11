@@ -4,7 +4,11 @@ use pinocchio::{
     AccountView, ProgramResult,
 };
 
-use crate::{error::VectorError, instructions::close_account, state::VectorAccount};
+use crate::{
+    error::VectorError,
+    instructions::{check_account_owner, close_account},
+    state::VectorAccount,
+};
 
 /// # Close
 ///
@@ -47,8 +51,11 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Close<'a> {
         // made of its seed and the latest slot hash, so an account closed and
         // created again in one slot would start at the same nonce, and a
         // signature made over it would work again. A later slot's hash differs.
-        let created = VectorAccount::load(vector)?.created;
-        if u64::from_le_bytes(created) >= Clock::get()?.slot {
+        check_account_owner(vector)?;
+        // SAFETY: Scoped immutable borrow of the vector account data. No other
+        // borrow of account data is alive.
+        let created = unsafe { VectorAccount::load(vector.borrow_unchecked())?.created() };
+        if created >= Clock::get()?.slot {
             return Err(VectorError::FreshVector.into());
         }
         Ok(Self { vector, receiver })

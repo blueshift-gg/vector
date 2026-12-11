@@ -5,7 +5,10 @@ use pinocchio::{
 };
 use solana_nostd_sha256::hashv;
 
-use crate::state::{latest_slot_hash, NonceAccount, VectorAccount, NONCE_TAG};
+use crate::{
+    instructions::{check_account_owner, is_nonce_account},
+    state::{latest_slot_hash, NonceAccount, VectorAccount, NONCE_TAG},
+};
 
 /// # InitializeNonce
 ///
@@ -48,20 +51,23 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for InitializeNonce<'a> {
             return Err(ProgramError::InvalidInstructionData);
         }
 
-        // `is` goes by owner and length, and a vector account is never that
-        // length.
         if !nonce.is_signer() {
             return Err(ProgramError::MissingRequiredSignature);
         }
-        if !NonceAccount::is(nonce) {
+        if !is_nonce_account(nonce) {
             return Err(ProgramError::InvalidAccountData);
         }
-        // An initialized nonce account names its vector, and no vector's
-        // address is zero. So a zero address means the account is new.
-        if NonceAccount::load(nonce)?.vector != Address::default() {
+        // SAFETY: Scoped immutable borrow of the nonce account data. No other
+        // borrow of account data is alive.
+        let nonce_account = unsafe { NonceAccount::load_unchecked(nonce.borrow_unchecked())? };
+        if nonce_account.is_initialized() {
             return Err(ProgramError::AccountAlreadyInitialized);
         }
-        VectorAccount::load(vector)?;
+
+        check_account_owner(vector)?;
+        // SAFETY: Scoped immutable borrow of the vector account data. The
+        // borrow of the nonce account data is immutable.
+        unsafe { VectorAccount::load(vector.borrow_unchecked())? };
 
         Ok(Self {
             nonce,
@@ -75,11 +81,12 @@ impl<'a> InitializeNonce<'a> {
 
     pub fn process(&mut self) -> ProgramResult {
         let address = *self.nonce.address();
-        *NonceAccount::load(self.nonce)? = NonceAccount {
-            nonce: hashv(&[NONCE_TAG, address.as_ref(), &latest_slot_hash()?]),
-            vector: self.vector,
-            created: Clock::get()?.slot.to_le_bytes(),
-        };
+        // SAFETY: Single mutable borrow of the nonce account data. No other
+        // borrow of account data is alive.
+        let nonce = unsafe { NonceAccount::load_mut_unchecked(self.nonce.borrow_unchecked_mut())? };
+        nonce.nonce = hashv(&[NONCE_TAG, address.as_ref(), &latest_slot_hash()?]);
+        nonce.vector = self.vector;
+        nonce.set_created(Clock::get()?.slot);
         Ok(())
     }
 }

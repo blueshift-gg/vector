@@ -4,7 +4,7 @@ use pinocchio::{
     AccountView, ProgramResult,
 };
 
-use crate::state::VectorAccount;
+use crate::{instructions::check_account_owner, state::VectorAccount};
 
 /// # Withdraw
 ///
@@ -45,7 +45,10 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Withdraw<'a> {
         }
 
         // The signer must be a vector account: see `VectorAccount::load`.
-        VectorAccount::load(vector)?;
+        check_account_owner(vector)?;
+        // SAFETY: Scoped immutable borrow of the vector account data. No other
+        // borrow of account data is alive.
+        unsafe { VectorAccount::load(vector.borrow_unchecked())? };
 
         let lamports = u64::from_le_bytes(
             data.try_into()
