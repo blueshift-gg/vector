@@ -108,12 +108,11 @@ impl<'a> Advance<'a> {
         let instructions = Instructions::try_from(self.instructions_sysvar)?;
         let index = usize::from(instructions.load_current_index());
         let advance = instructions.load_instruction_at(index)?;
-        let mut signers = 0;
-        for account in self.vectors.iter() {
-            if !is_nonce_account(account) {
-                signers += 1;
-            }
-        }
+        let signers = self
+            .vectors
+            .iter()
+            .filter(|account| !is_nonce_account(account))
+            .count();
         if signers > index {
             return Err(ProgramError::MissingRequiredSignature);
         }
@@ -151,12 +150,9 @@ impl<'a> Advance<'a> {
             // Validates that the vector is listed once: its one signature is
             // for the whole transaction.
 
-            let mut listed = 0;
-            for index in 0..advance.num_account_metas() {
-                if is_account(&advance, index, &address) {
-                    listed += 1;
-                }
-            }
+            let listed = (0..advance.num_account_metas())
+                .filter(|&index| is_account(&advance, index, &address))
+                .count();
             if listed != 1 {
                 return Err(VectorError::ListedTwice.into());
             }
