@@ -21,16 +21,14 @@ use serde_json::{json, Value};
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_winternitz::hazmat;
-use vector_adapter::{
-    ed25519_pubkey, eip191_envelope_hash, falcon512_identity, mldsa44_identity,
-    secp256k1_compressed_pubkey, secp256k1_eip191_eth_address, xmss_identity, xmss_next_key,
-    ED25519, EIP191, FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44, SECP256K1, WINTERNITZ, XMSS,
-};
 use vector_core::{
-    advance_message, advance_vector_digest, create_multi_advance_instructions,
-    create_passthrough_instruction, create_withdraw_subinstruction, find_system_pda,
-    find_vector_pda, rotating_advance_vector_digest, signed, signed_nonce, signer_digest,
-    vector_seed, verify_advance, AdvanceEntry, AdvanceSigner, Scheme, Signed, SignerNonce,
+    advance_message, advance_vector_digest, create_advance_instructions,
+    create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
+    eip191_envelope_hash, falcon512_identity, find_system_pda, find_vector_pda, mldsa44_identity,
+    secp256k1_compressed_pubkey, secp256k1_eip191_eth_address, signed, signed_nonce, signer_digest,
+    vector_seed, verify_advance, xmss_identity, xmss_next_key, AdvanceEntry, AdvanceSigner,
+    PassthroughSigner, Scheme, Signed, SignerNonce, ED25519, EIP191, FALCON512,
+    FALCON512_SIGNATURE_LEN, MLDSA44, SECP256K1, WINTERNITZ, XMSS,
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
@@ -104,8 +102,7 @@ impl Setup {
 
     fn passthrough(&self, ed25519: &[u8]) -> Instruction {
         create_passthrough_instruction(
-            &ED25519,
-            ed25519,
+            &[PassthroughSigner::vector(&ED25519, ed25519)],
             &[create_withdraw_subinstruction(
                 &ED25519,
                 ed25519,
@@ -139,7 +136,7 @@ impl Setup {
     fn digests(&self, signers: &[Signer]) -> ([u8; 32], Vec<[u8; 32]>, Vec<[u8; 32]>) {
         let post = [self.passthrough(&signers[0].identity)];
         let message = advance_message(
-            VALID_UNTIL,
+            Some(VALID_UNTIL),
             &self.advance_signers(signers),
             &[],
             &post,
@@ -162,26 +159,26 @@ impl Setup {
             .map(|signer| match signer.next_key.is_empty() {
                 true => {
                     advance_vector_digest(
-                        &signer.scheme,
+                        None,
+                        &AdvanceSigner::new(&signer.scheme, &signer.identity),
                         &signer.nonce,
-                        &signer.identity,
                         &[],
                         &post,
                         Some(&self.fee_payer),
-                        None,
                     )
                     .1
                 }
                 false => {
-                    rotating_advance_vector_digest(
-                        &signer.scheme,
+                    advance_vector_digest(
+                        None,
+                        &AdvanceSigner {
+                            next_key: &signer.next_key,
+                            ..AdvanceSigner::new(&signer.scheme, &signer.identity)
+                        },
                         &signer.nonce,
-                        &signer.identity,
-                        &signer.next_key,
                         &[],
                         &post,
                         Some(&self.fee_payer),
-                        None,
                     )
                     .1
                 }
@@ -199,7 +196,7 @@ impl Setup {
             .map(|(signer, signature)| (signer, &signature[..]))
             .collect();
         // The `Verify` of each signer, in order, then the advance.
-        let mut verifies = create_multi_advance_instructions(VALID_UNTIL, &message, &signed);
+        let mut verifies = create_advance_instructions(Some(VALID_UNTIL), &message, &signed);
         let advance = verifies.pop().unwrap();
         json!({
             "validUntil": VALID_UNTIL.to_string(),
@@ -386,15 +383,18 @@ fn vectors_are_what_the_program_and_sdk_compute() {
         .zip(&signers)
         .zip(&signatures)
         .map(|((&signer, of), signature)| {
-            AdvanceEntry::new(
-                signer,
-                SignerNonce::Signed(setup.signed_over(of)),
-                signature,
-            )
+            let nonce = match of.is_ed25519() {
+                true => SignerNonce::Account {
+                    account: setup.nonce_account_nonce,
+                    vector: of.nonce,
+                },
+                false => SignerNonce::Vector(of.nonce),
+            };
+            AdvanceEntry::new(signer, nonce, signature)
         })
         .collect();
     let digests = verify_advance(
-        VALID_UNTIL,
+        Some(VALID_UNTIL),
         &entries,
         &[],
         &[setup.passthrough(&signers[0].identity)],
@@ -408,12 +408,12 @@ fn vectors_are_what_the_program_and_sdk_compute() {
     let mut swapped = entries.clone();
     swapped[2].signature = entries[0].signature;
     assert!(verify_advance(
-        VALID_UNTIL,
+        Some(VALID_UNTIL),
         &swapped,
         &[],
         &[setup.passthrough(&signers[0].identity)],
         Some(&setup.fee_payer),
-        None,
+        None
     )
     .is_err());
 }

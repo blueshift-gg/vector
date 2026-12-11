@@ -8,8 +8,8 @@ use solana_address::Address;
 use solana_instruction::{BorrowedAccountMeta, BorrowedInstruction, Instruction};
 use solana_instructions_sysvar::construct_instructions_data;
 
-use crate::instructions::{create_advance_instruction, AdvanceSigner};
-use crate::scheme::{expiry, find_vector_pda, Scheme};
+use crate::instructions::{advance_instruction, AdvanceSigner};
+use crate::scheme::find_vector_pda;
 
 /// Set each account's flags to what the runtime writes in the instructions
 /// sysvar: signer or writable if any instruction says so, and the fee payer
@@ -38,18 +38,19 @@ fn promote_to_message_flags(instructions: &mut [Instruction], fee_payer: Option<
 /// The message every signer of one advance approves: the SHA-256 of every
 /// instruction of the transaction as the instructions sysvar holds them,
 /// without the `Verify`s, which carry the signatures, and then the index of
-/// the advance. The advance's `valid_until` is in it, so every signature
-/// covers the one expiry.
+/// the advance. The advance's `valid_until` (the last slot the transaction
+/// may land in; `None` for no expiry) is in it, so every signature covers
+/// the one expiry.
 ///
 /// `signers` are the advance's, in order. Their `Verify`s and the advance go
 /// after `pre_instructions`
-/// ([`create_multi_advance_instructions`](crate::create_multi_advance_instructions)).
+/// ([`create_advance_instructions`](crate::create_advance_instructions)).
 /// A passthrough is one of the pre or post instructions, so the message
 /// covers it.
 ///
 /// `fee_payer` is as in [`advance_vector_digest`].
 pub fn advance_message(
-    valid_until: u64,
+    valid_until: Option<u64>,
     signers: &[AdvanceSigner],
     pre_instructions: &[Instruction],
     post_instructions: &[Instruction],
@@ -58,7 +59,7 @@ pub fn advance_message(
     // A `Verify` lists its accounts read-only, so leaving them out changes
     // no flag.
     let mut all: Vec<Instruction> = pre_instructions.to_vec();
-    all.push(create_advance_instruction(valid_until, signers));
+    all.push(advance_instruction(valid_until, signers));
     all.extend_from_slice(post_instructions);
     promote_to_message_flags(&mut all, fee_payer);
 
@@ -108,77 +109,32 @@ pub fn signer_digest(
     vector_verifier::digest(message, nonce, vector.as_array(), next_key)
 }
 
-/// The [`advance_message`] of an advance with one signer, whose key never
-/// changes, and then its [`signer_digest`]: the message goes in the
-/// instructions, and the key signs the digest. (For any other advance,
-/// build the [`AdvanceSigner`]s and use those two.)
+/// The [`advance_message`] of an advance with one signer, and its
+/// [`signer_digest`]: the message goes in the instructions, and the key
+/// signs the digest. `nonce` is the one it signs over.
 ///
 /// `valid_until` is the last slot the transaction may land in; `None` for
 /// no expiry. The advance must be built with the same one.
 ///
 /// Pass `fee_payer` when it is also an account of one of the instructions:
-/// the runtime then marks it a writable signer there, and the digest covers
-/// that flag.
+/// the runtime then marks it a writable signer there, and the message
+/// covers that flag.
 pub fn advance_vector_digest(
-    scheme: &Scheme,
+    valid_until: Option<u64>,
+    signer: &AdvanceSigner,
     nonce: &[u8; 32],
-    identity: &[u8],
     pre_instructions: &[Instruction],
     post_instructions: &[Instruction],
     fee_payer: Option<&Address>,
-    valid_until: Option<u64>,
 ) -> ([u8; 32], [u8; 32]) {
-    rotating_advance_vector_digest(
-        scheme,
-        nonce,
-        identity,
-        &[],
-        pre_instructions,
-        post_instructions,
-        fee_payer,
-        valid_until,
-    )
-}
-
-/// [`advance_vector_digest`] for an account whose key changes
-/// (Winternitz, XMSS). `next_key` is what its verifier has it store next: the
-/// next Winternitz key, or the XMSS key and the lowest leaf that may sign
-/// next. `identity` stays the one the account was created with.
-// One argument more than clippy's limit: each is a part of what is signed.
-#[allow(clippy::too_many_arguments)]
-pub fn rotating_advance_vector_digest(
-    scheme: &Scheme,
-    nonce: &[u8; 32],
-    identity: &[u8],
-    next_key: &[u8],
-    pre_instructions: &[Instruction],
-    post_instructions: &[Instruction],
-    fee_payer: Option<&Address>,
-    valid_until: Option<u64>,
-) -> ([u8; 32], [u8; 32]) {
-    let signer = AdvanceSigner {
-        next_key,
-        ..AdvanceSigner::new(scheme, identity)
-    };
     let message = advance_message(
-        expiry(valid_until),
-        &[signer],
+        valid_until,
+        &[*signer],
         pre_instructions,
         post_instructions,
         fee_payer,
     );
-    let vector = find_vector_pda(scheme, identity).0;
-    (message, signer_digest(&message, nonce, &vector, next_key))
-}
-
-/// The message and digest of an advance with nothing around it. Landing that advance only
-/// moves the nonce, which cancels everything signed against the old one. It
-/// and its `Verify` must be the only instructions of their transaction.
-pub fn revocation_digest(
-    scheme: &Scheme,
-    nonce: &[u8; 32],
-    identity: &[u8],
-    valid_until: Option<u64>,
-) -> ([u8; 32], [u8; 32]) {
-    advance_vector_digest(scheme, nonce, identity, &[], &[], None, valid_until)
+    let vector = find_vector_pda(signer.scheme, signer.identity).0;
+    let digest = signer_digest(&message, nonce, &vector, signer.next_key);
+    (message, digest)
 }

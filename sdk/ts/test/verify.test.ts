@@ -29,7 +29,6 @@ import {
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   findVectorPda,
-  revocationDigest,
   vectorSeed,
   secp256k1CompressedPubkey,
   signDigestEip191,
@@ -38,16 +37,15 @@ import {
   signAdvanceInstructionsFalcon512,
   signAdvanceInstructionsMlDsa44,
   signAdvanceInstructionsSecp256k1,
-  signRevocationInstructionsEd25519,
 } from "../src/index.js";
 import {
   IdentityMismatchError,
   MalformedSignatureError,
   SignatureVerificationError,
-  verifyAdvanceSignature,
 } from "../src/index.js";
 
 import { sha256 } from "../src/bytes.js";
+import { verifyAdvanceSignature } from "./helpers.js";
 
 const NONCE = new Uint8Array(32).fill(0x01);
 const SYSTEM_PROGRAM = new PublicKey("11111111111111111111111111111111");
@@ -105,7 +103,7 @@ describe("sign → verify round trips", () => {
     const advance = signAdvanceInstructionsEd25519(key, NONCE, pre, post);
     const digest = verifyAdvanceSignature({ scheme: ED25519, identity: pubkey }, NONCE, pre, post, sigOf(advance));
 
-    const expected = advanceVectorDigest(ED25519, NONCE, pubkey, pre, post).digest;
+    const expected = advanceVectorDigest({ scheme: ED25519, identity: pubkey }, NONCE, pre, post).digest;
     expect(bytesToHex(digest)).toBe(bytesToHex(expected));
   });
 
@@ -178,7 +176,7 @@ describe("sign → verify round trips", () => {
     const { pre, post } = fixedIxLists();
 
     const instructions = signAdvanceInstructionsMlDsa44(keypair, NONCE, pre, post);
-    const { message } = advanceVectorDigest(MLDSA44, NONCE, identity, pre, post);
+    const { message } = advanceVectorDigest({ scheme: MLDSA44, identity }, NONCE, pre, post);
     expect(instructions[0].keys.map(({ pubkey }) => pubkey.toBase58())).toEqual([
       findVectorPda(MLDSA44, identity)[0].toBase58(),
       new PublicKey(message).toBase58(),
@@ -186,7 +184,7 @@ describe("sign → verify round trips", () => {
     const signature = sigOf(instructions);
     expect(signature.length).toBe(2420);
     const digest = verifyAdvanceSignature(signer, NONCE, pre, post, signature);
-    expect(digest).toEqual(advanceVectorDigest(MLDSA44, NONCE, identity, pre, post).digest);
+    expect(digest).toEqual(advanceVectorDigest({ scheme: MLDSA44, identity }, NONCE, pre, post).digest);
 
     const badNonce = new Uint8Array(NONCE);
     badNonce[0] ^= 0x01;
@@ -242,12 +240,10 @@ describe("sign → verify round trips", () => {
     const [pda, bump] = findVectorPda(MLDSA44, pinnedIdentity);
     expect(pda.toString()).toBe("H5JWFnn11nnKqGojgC6J6XGPC25to45nNYhs3xVJu7uc");
     expect(bump).toBe(253);
-    const passthrough = createPassthroughInstruction(MLDSA44, pinnedIdentity, [
+    const passthrough = createPassthroughInstruction([{ scheme: MLDSA44, identity: pinnedIdentity }], [
       createWithdrawSubinstruction(MLDSA44, pinnedIdentity, addr(9), 1234n),
     ]);
-    const pinned = advanceVectorDigest(
-      MLDSA44, new Uint8Array(32).fill(255), pinnedIdentity, [], [passthrough]
-    ).digest;
+    const pinned = advanceVectorDigest({ scheme: MLDSA44, identity: pinnedIdentity }, new Uint8Array(32).fill(255), [], [passthrough]).digest;
     expect(Buffer.from(pinned).toString("hex")).toBe(
       "a543c318c650f2dd3dbc8365fee31619bdb325ac7b98f4887198d1293f882370"
     );
@@ -318,7 +314,7 @@ describe("eip191 recovery byte", () => {
 
   test("signature from a different key reports an identity mismatch", () => {
     // The right digest, signed by another key.
-    const digest = advanceVectorDigest(EIP191, NONCE, ethAddress, pre, post).digest;
+    const digest = advanceVectorDigest({ scheme: EIP191, identity: ethAddress }, NONCE, pre, post).digest;
     const other = signDigestEip191(new Uint8Array(32).fill(0x44), digest);
     expect(() =>
       verifyAdvanceSignature({ scheme: EIP191, identity: ethAddress }, NONCE, pre, post, other)
@@ -344,7 +340,7 @@ describe("cross-language digest pin", () => {
     const pubkey = ed25519Identity(key);
     const { pre, post } = fixedIxLists();
 
-    const digest = advanceVectorDigest(ED25519, NONCE, pubkey, pre, post).digest;
+    const digest = advanceVectorDigest({ scheme: ED25519, identity: pubkey }, NONCE, pre, post).digest;
     expect(bytesToHex(digest)).toBe(PINNED_DIGEST_HEX);
 
     // And the pinned digest is exactly what a signer commits to.
@@ -372,10 +368,10 @@ describe("revocation (inert advance)", () => {
 
     // A revocation is just an advance with empty pre/post, so it verifies
     // through the ordinary advance verifier with empty arrays.
-    const revocation = signRevocationInstructionsEd25519(key, NONCE);
+    const revocation = signAdvanceInstructionsEd25519(key, NONCE, [], []);
     const digest = verifyAdvanceSignature({ scheme: ED25519, identity: pubkey }, NONCE, [], [], sigOf(revocation));
 
-    expect(bytesToHex(digest)).toBe(bytesToHex(revocationDigest(ED25519, NONCE, pubkey).digest));
+    expect(bytesToHex(digest)).toBe(bytesToHex(advanceVectorDigest({ scheme: ED25519, identity: pubkey }, NONCE, [], []).digest));
     expect(bytesToHex(digest)).toBe(PINNED_REVOCATION_DIGEST_HEX);
   });
 });

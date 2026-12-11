@@ -8,12 +8,11 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
-use vector_adapter::{ed25519_pubkey, ED25519};
 use vector_core::{
-    advance_message, create_close_nonce_subinstruction, create_initialize_nonce_instruction,
-    create_multi_advance_instructions, create_passthrough_instruction,
-    create_withdraw_subinstruction, find_vector_pda, signed_nonce, signer_digest, AdvanceSigner,
-    NonceAccount, VectorError, NEVER_EXPIRES, PROGRAM_ID,
+    advance_message, create_advance_instructions, create_close_nonce_subinstruction,
+    create_initialize_nonce_instruction, create_passthrough_instruction,
+    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, signed_nonce, signer_digest,
+    AdvanceSigner, NonceAccount, PassthroughSigner, VectorError, ED25519, PROGRAM_ID,
 };
 
 use crate::common::{at, build_vector_account, process_transaction, NONCE, RENT};
@@ -80,7 +79,10 @@ impl World {
 
     /// A `Passthrough` running `instruction` as the vector.
     fn passthrough(&self, instruction: Instruction) -> Instruction {
-        create_passthrough_instruction(&ED25519, &self.identity, &[instruction])
+        create_passthrough_instruction(
+            &[PassthroughSigner::vector(&ED25519, &self.identity)],
+            &[instruction],
+        )
     }
 
     /// A `Passthrough` withdrawing `lamports` to the receiver.
@@ -108,7 +110,7 @@ impl World {
                 ..AdvanceSigner::new(&ED25519, &self.identity)
             })
             .collect();
-        let message = advance_message(NEVER_EXPIRES, &signers, &[], post, None);
+        let message = advance_message(None, &signers, &[], post, None);
         let digests: Vec<_> = entries
             .iter()
             .map(|(_, nonce)| signer_digest(&message, nonce, &self.vector, &[]))
@@ -117,8 +119,8 @@ impl World {
             .iter()
             .map(|digest| self.key.sign(&vector_core::signed(digest)).to_bytes())
             .collect();
-        let advance = create_multi_advance_instructions(
-            NEVER_EXPIRES,
+        let advance = create_advance_instructions(
+            None,
             &message,
             &signers
                 .iter()

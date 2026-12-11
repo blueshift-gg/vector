@@ -81,14 +81,7 @@ describe("vector-eip191", () => {
     const tx = advanceIx;
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest(
-      EIP191,
-      currentNonce,
-      EIP191_IDENTITY,
-      [],
-      [],
-      feePayer.publicKey
-    ).digest;
+    currentNonce = advanceVectorDigest({ scheme: EIP191, identity: EIP191_IDENTITY }, currentNonce, [], [], feePayer.publicKey).digest;
 
     const account = await fetchVectorAccount(
       connection,
@@ -141,11 +134,7 @@ describe("vector-eip191", () => {
       feePayer.publicKey,
       withdrawAmount
     );
-    const passthroughIx = createPassthroughInstruction(
-      EIP191,
-      EIP191_IDENTITY,
-      [withdrawSub]
-    );
+    const passthroughIx = createPassthroughInstruction([{ scheme: EIP191, identity: EIP191_IDENTITY }], [withdrawSub]);
     const advanceIx = signAdvanceInstructionsEip191(
       SECP_KEY,
       currentNonce,
@@ -156,14 +145,7 @@ describe("vector-eip191", () => {
     const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest(
-      EIP191,
-      currentNonce,
-      EIP191_IDENTITY,
-      [],
-      [passthroughIx],
-      feePayer.publicKey
-    ).digest;
+    currentNonce = advanceVectorDigest({ scheme: EIP191, identity: EIP191_IDENTITY }, currentNonce, [], [passthroughIx], feePayer.publicKey).digest;
 
     const after = await connection.getAccountInfo(vectorPda);
     expect(after).not.toBeNull();
@@ -178,11 +160,7 @@ describe("vector-eip191", () => {
       EIP191_IDENTITY,
       feePayer.publicKey
     );
-    const passthroughIx = createPassthroughInstruction(
-      EIP191,
-      EIP191_IDENTITY,
-      [closeSub]
-    );
+    const passthroughIx = createPassthroughInstruction([{ scheme: EIP191, identity: EIP191_IDENTITY }], [closeSub]);
     const advanceIx = signAdvanceInstructionsEip191(
       SECP_KEY,
       currentNonce,

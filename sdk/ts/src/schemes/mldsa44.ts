@@ -12,7 +12,7 @@ import { genCrystals, XOF128 } from "@noble/post-quantum/_crystals.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 
 import { Scheme, checkEntry } from "../scheme.js";
-import { createInitializeFromInstructions, createMultiAdvanceInstructions } from "../instructions.js";
+import { createInitializeFromInstructions, createAdvanceInstructions } from "../instructions.js";
 import { advanceVectorDigest, signedMessage } from "../digest.js";
 import { bytesEqual } from "../bytes.js";
 
@@ -192,16 +192,15 @@ export function signAdvanceInstructionsMlDsa44(
 ): TransactionInstruction[] {
   const identity = mldsa44Identity(keypair.publicKey);
   const { message, digest } = advanceVectorDigest(
-    MLDSA44,
+    { scheme: MLDSA44, identity },
     nonce,
-    identity,
     preInstructions,
     postInstructions,
     feePayer,
     validUntil
   );
   const signature = signDigestMlDsa44(keypair, digest);
-  return createMultiAdvanceInstructions(
+  return createAdvanceInstructions(
     message,
     [{ scheme: MLDSA44, identity, signature }],
     validUntil

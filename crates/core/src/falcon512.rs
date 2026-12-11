@@ -4,13 +4,13 @@
 //! of the digest, zero-pad it to [`FALCON512_SIGNATURE_LEN`] bytes, and pass
 //! it to [`create_advance_instructions`].
 //!
-//! [`signed`]: vector_core::signed
-//! [`create_advance_instructions`]: vector_core::create_advance_instructions
+//! [`signed`]: crate::signed
+//! [`create_advance_instructions`]: crate::create_advance_instructions
 
+use crate::{create_initialize_instruction, Scheme};
 use pinocchio::error::ProgramError;
 use solana_address::Address;
 use solana_instruction::Instruction;
-use vector_core::{create_initialize_instruction, Scheme};
 use vector_falcon512::{prepare, verify, IDENTITY_LEN};
 
 /// The Falcon-512 verifier program, and the lengths of the wire public key

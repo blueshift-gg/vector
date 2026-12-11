@@ -10,7 +10,6 @@ members = [
     "programs/winternitz",
     "programs/xmss",
     "crates/verifier",
-    "crates/adapter",
     "crates/core",
     "tests",
 ]
@@ -30,7 +29,6 @@ default-members = [
     "programs/winternitz",
     "programs/xmss",
     "crates/verifier",
-    "crates/adapter",
     "crates/core",
 ]
 

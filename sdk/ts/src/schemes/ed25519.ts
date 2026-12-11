@@ -3,7 +3,7 @@ import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519";
 
 import { Scheme, checkEntry } from "../scheme.js";
-import { createInitializeInstruction, createMultiAdvanceInstructions } from "../instructions.js";
+import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { advanceVectorDigest, signedMessage } from "../digest.js";
 
 /** The Ed25519 verifier program. */
@@ -57,31 +57,17 @@ export function signAdvanceInstructionsEd25519(
 ): TransactionInstruction[] {
   const identity = ed25519Identity(signingKey);
   const { message, digest } = advanceVectorDigest(
-    ED25519,
+    { scheme: ED25519, identity },
     nonce,
-    identity,
     preInstructions,
     postInstructions,
     feePayer,
     validUntil
   );
   const signature = signDigestEd25519(signingKey, digest);
-  return createMultiAdvanceInstructions(
+  return createAdvanceInstructions(
     message,
     [{ scheme: ED25519, identity, signature }],
     validUntil
   );
-}
-
-/**
- * Sign an advance with nothing around it. Landing it only moves the nonce,
- * which cancels everything signed against the old one. Its transaction is
- * these instructions and nothing else.
- */
-export function signRevocationInstructionsEd25519(
-  signingKey: Uint8Array,
-  nonce: Uint8Array,
-  validUntil?: bigint | number
-): TransactionInstruction[] {
-  return signAdvanceInstructionsEd25519(signingKey, nonce, [], [], undefined, validUntil);
 }

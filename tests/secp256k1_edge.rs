@@ -15,13 +15,10 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use vector_adapter::{
-    eip191_envelope_hash, secp256k1_compressed_pubkey, secp256k1_eip191_eth_address, EIP191,
-    SECP256K1,
-};
 use vector_core::{
     advance_vector_digest, create_advance_instructions, create_initialize_instruction,
-    create_rotating_advance_instructions, find_vector_pda, rotating_advance_vector_digest, signed,
+    eip191_envelope_hash, find_vector_pda, secp256k1_compressed_pubkey,
+    secp256k1_eip191_eth_address, signed, AdvanceSigner, EIP191, SECP256K1,
 };
 
 use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
@@ -93,8 +90,14 @@ fn world_of(key: &[u8; 33]) -> Account1 {
         vector,
         build_vector_account(NONCE, &SECP256K1, &identity, lamports, &identity),
     )];
-    let (message, digest) =
-        advance_vector_digest(&SECP256K1, &NONCE, &identity, &[], &[], None, None);
+    let (message, digest) = advance_vector_digest(
+        None,
+        &AdvanceSigner::new(&SECP256K1, &identity),
+        &NONCE,
+        &[],
+        &[],
+        None,
+    );
     Account1 {
         identity,
         vector,
@@ -118,8 +121,11 @@ fn sign(key: &Secp256k1SigningKey, prehash: &[u8; 32]) -> [u8; 64] {
 /// Run an advance with `signature` in its `Verify`, on `world`'s account;
 /// `None` is success.
 fn advance(world: &Account1, signature: &[u8], expected: Option<ProgramError>) {
-    let ixs =
-        create_advance_instructions(&SECP256K1, &world.identity, &world.message, signature, None);
+    let ixs = create_advance_instructions(
+        None,
+        &world.message,
+        &[(AdvanceSigner::new(&SECP256K1, &world.identity), signature)],
+    );
     let check = match expected {
         None => Check::success(),
         Some(error) => Check::err(error),
@@ -369,14 +375,25 @@ fn eip191_advance(key: &Secp256k1SigningKey) -> Eip191Advance {
         vector,
         build_vector_account(NONCE, &EIP191, &identity, lamports, &identity),
     )];
-    let (message, digest) = advance_vector_digest(&EIP191, &NONCE, &identity, &[], &[], None, None);
+    let (message, digest) = advance_vector_digest(
+        None,
+        &AdvanceSigner::new(&EIP191, &identity),
+        &NONCE,
+        &[],
+        &[],
+        None,
+    );
     let (signature, recovery): (Signature, _) =
         key.sign_prehash(&eip191_envelope_hash(&digest)).unwrap();
     let mut bytes = [0u8; 65];
     bytes[..64].copy_from_slice(&signature.to_bytes());
     bytes[64] = recovery.to_byte();
     (
-        create_advance_instructions(&EIP191, &identity, &message, &bytes, None),
+        create_advance_instructions(
+            None,
+            &message,
+            &[(AdvanceSigner::new(&EIP191, &identity), &bytes)],
+        ),
         accounts,
         digest,
     )
@@ -477,23 +494,27 @@ fn a_next_key_for_a_key_that_never_changes_is_refused() {
     let key = small(3);
     let world = world(&key);
     let next_key = secp256k1_compressed_pubkey(&small(4));
-    let (message, digest) = rotating_advance_vector_digest(
-        &SECP256K1,
-        &NONCE,
-        &world.identity,
-        &next_key,
-        &[],
-        &[],
+    let (message, digest) = advance_vector_digest(
         None,
+        &AdvanceSigner {
+            next_key: &next_key,
+            ..AdvanceSigner::new(&SECP256K1, &world.identity)
+        },
+        &NONCE,
+        &[],
+        &[],
         None,
     );
-    let ixs = create_rotating_advance_instructions(
-        &SECP256K1,
-        &world.identity,
-        &next_key,
-        &message,
-        &sign(&key, &prehash(&digest)),
+    let ixs = create_advance_instructions(
         None,
+        &message,
+        &[(
+            AdvanceSigner {
+                next_key: &next_key,
+                ..AdvanceSigner::new(&SECP256K1, &world.identity)
+            },
+            &sign(&key, &prehash(&digest)),
+        )],
     );
     process_transaction(
         &mollusk(),
@@ -505,15 +526,33 @@ fn a_next_key_for_a_key_that_never_changes_is_refused() {
     let identity = secp256k1_eip191_eth_address(&key);
     let next_key = secp256k1_eip191_eth_address(&small(4));
     let (_, accounts, _) = eip191_advance(&key);
-    let (message, digest) =
-        rotating_advance_vector_digest(&EIP191, &NONCE, &identity, &next_key, &[], &[], None, None);
+    let (message, digest) = advance_vector_digest(
+        None,
+        &AdvanceSigner {
+            next_key: &next_key,
+            ..AdvanceSigner::new(&EIP191, &identity)
+        },
+        &NONCE,
+        &[],
+        &[],
+        None,
+    );
     let (signature, recovery): (Signature, _) =
         key.sign_prehash(&eip191_envelope_hash(&digest)).unwrap();
     let mut bytes = [0u8; 65];
     bytes[..64].copy_from_slice(&signature.to_bytes());
     bytes[64] = recovery.to_byte();
-    let ixs =
-        create_rotating_advance_instructions(&EIP191, &identity, &next_key, &message, &bytes, None);
+    let ixs = create_advance_instructions(
+        None,
+        &message,
+        &[(
+            AdvanceSigner {
+                next_key: &next_key,
+                ..AdvanceSigner::new(&EIP191, &identity)
+            },
+            &bytes,
+        )],
+    );
     process_transaction(
         &mollusk(),
         &ixs.iter().collect::<Vec<_>>(),

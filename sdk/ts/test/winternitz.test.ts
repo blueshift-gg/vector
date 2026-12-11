@@ -5,14 +5,14 @@ import {
   VECTOR_HEADER_LEN,
   RejectedError,
   VectorError,
-  createRotatingAdvanceInstructions,
-  rotatingAdvanceVectorDigest,
   createInitializeWinternitz,
   createPassthroughInstruction,
   createCloseSubinstruction,
   findVectorPda,
-  verifyAdvanceSignature,
+  createAdvanceInstructions,
+  advanceVectorDigest,
 } from "../src/index.js";
+import { verifyAdvanceSignature } from "./helpers.js";
 
 test("Winternitz account and rotation digest match Rust", () => {
   // Shared with tests/winternitz.rs.
@@ -29,11 +29,11 @@ test("Winternitz account and rotation digest match Rust", () => {
   expect(Array.from(initialize.data)).toEqual([2, ...WINTERNITZ.verifier.toBytes(), ...identity]);
 
   const nextKey = new Uint8Array(41).fill(7);
-  const passthrough = createPassthroughInstruction(WINTERNITZ, identity, [
+  const passthrough = createPassthroughInstruction([{ scheme: WINTERNITZ, identity }], [
     createCloseSubinstruction(WINTERNITZ, identity, receiver),
   ]);
   const nonce = new Uint8Array(32).fill(255);
-  const { message, digest } = rotatingAdvanceVectorDigest(WINTERNITZ, nonce, identity, nextKey, [], [passthrough]);
+  const { message, digest } = advanceVectorDigest({ scheme: WINTERNITZ, identity, nextKey }, nonce, [], [passthrough]);
   expect(Buffer.from(digest).toString("hex")).toBe(
     "75e9a8679ebde0309c3373ae60d8ec812e14a9c11faa65dfdf1550f92e01ba33"
   );
@@ -41,7 +41,7 @@ test("Winternitz account and rotation digest match Rust", () => {
   // The Verify names the message and carries the next key and the
   // signature; the advance only the expiry (u64 LE, here never).
   const signature = new Uint8Array(849).fill(5);
-  const [verify, advance] = createRotatingAdvanceInstructions(WINTERNITZ, identity, nextKey, message, signature);
+  const [verify, advance] = createAdvanceInstructions(message, [{ scheme: WINTERNITZ, identity, nextKey, signature }]);
   expect(verify.programId.equals(WINTERNITZ.verifier)).toBe(true);
   expect(verify.keys.map((key) => key.pubkey)).toEqual([pda, new PublicKey(message)]);
   expect(verify.keys.some((key) => key.isSigner || key.isWritable)).toBe(false);
@@ -49,7 +49,7 @@ test("Winternitz account and rotation digest match Rust", () => {
   expect(Array.from(advance.data)).toEqual([0, ...new Array(8).fill(255)]);
   expect(advance.keys[0]).toEqual({ pubkey: pda, isSigner: false, isWritable: true });
   expect(
-    createRotatingAdvanceInstructions(WINTERNITZ, identity, nextKey, message, signature, 77n)[1].data.subarray(1)
+    createAdvanceInstructions(message, [{ scheme: WINTERNITZ, identity, nextKey, signature }], 77n)[1].data.subarray(1)
   ).toEqual(Uint8Array.of(77, 0, 0, 0, 0, 0, 0, 0));
 
   // A key that changes signs over its own nonce only, as on chain.

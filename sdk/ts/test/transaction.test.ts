@@ -10,14 +10,13 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import {
   AdvanceSigner,
   ED25519,
-  NEVER_EXPIRES,
   SECP256K1,
   VectorError,
   advanceMessage,
   advanceVectorDigest,
   createV1Transaction,
-  createMultiAdvanceInstructions,
-  createMultiPassthroughInstruction,
+  createAdvanceInstructions,
+  createPassthroughInstruction,
   createWithdrawSubinstruction,
   ed25519Identity,
   findVectorPda,
@@ -27,11 +26,11 @@ import {
   signedMessage,
   signedNonce,
   signerDigest,
-  verifyAdvanceSignature,
   verifyAdvanceTransaction,
   type NonceAccountState,
   type VectorState,
 } from "../src/index.js";
+import { verifyAdvanceSignature } from "./helpers.js";
 
 const ED_KEY = new Uint8Array(32).fill(0x42);
 const SECP_KEY = new Uint8Array(32).fill(0x43);
@@ -63,7 +62,7 @@ const signers = {
 /** A passthrough acting as both vectors, then a withdraw each. */
 function post() {
   return [
-    createMultiPassthroughInstruction(
+    createPassthroughInstruction(
       [
         { scheme: ED25519, identity: ED_IDENTITY },
         { scheme: SECP256K1, identity: SECP_IDENTITY },
@@ -97,7 +96,7 @@ function twoSigners(options: { nonceAccount?: PublicKey; validUntil?: bigint; ed
   const edDigest = signerDigest(message, edNonce, ED_VECTOR);
   const secpDigest = signerDigest(message, SECP_NONCE, SECP_VECTOR);
   const transaction = [
-    ...createMultiAdvanceInstructions(message, [
+    ...createAdvanceInstructions(message, [
         { ...listed[0], signature: signers.ed25519(edDigest) },
         { ...listed[1], signature: signers.secp256k1(secpDigest) },
       ],
@@ -121,7 +120,7 @@ describe("an advance of several signers", () => {
     expect(result.signers[0].digest).toEqual(edDigest);
     expect(result.signers[1].digest).toEqual(secpDigest);
     expect(result.signers[0].moves.equals(ED_VECTOR)).toBe(true);
-    expect(result.signers.every((s) => s.validUntil === NEVER_EXPIRES)).toBe(true);
+    expect(result.signers.every((s) => s.validUntil === undefined)).toBe(true);
   });
 
   test("a change to the transaction fails every signer", () => {
@@ -151,7 +150,7 @@ describe("an advance of several signers", () => {
     ];
     const message = advanceMessage(listed, [], []);
     const signature = signers.ed25519(signerDigest(message, ED_NONCE, ED_VECTOR));
-    const transaction = createMultiAdvanceInstructions(message, [
+    const transaction = createAdvanceInstructions(message, [
       { ...listed[0], signature },
       { ...listed[1], signature },
     ]);
@@ -246,9 +245,9 @@ describe("a signer over a nonce account", () => {
 
 describe("validUntil", () => {
   test("is in the digest and in the data", () => {
-    const base = advanceVectorDigest(ED25519, ED_NONCE, ED_IDENTITY, [], []).digest;
-    const never = advanceVectorDigest(ED25519, ED_NONCE, ED_IDENTITY, [], [], undefined, NEVER_EXPIRES).digest;
-    const until = advanceVectorDigest(ED25519, ED_NONCE, ED_IDENTITY, [], [], undefined, 1000).digest;
+    const base = advanceVectorDigest({ scheme: ED25519, identity: ED_IDENTITY }, ED_NONCE, [], []).digest;
+    const never = advanceVectorDigest({ scheme: ED25519, identity: ED_IDENTITY }, ED_NONCE, [], [], undefined, 0xffff_ffff_ffff_ffffn).digest;
+    const until = advanceVectorDigest({ scheme: ED25519, identity: ED_IDENTITY }, ED_NONCE, [], [], undefined, 1000).digest;
     expect(never).toEqual(base);
     expect(until).not.toEqual(base);
 
@@ -299,7 +298,7 @@ describe("an assembled Transaction", () => {
     const instructions = [...post().slice(0, 0), transfer];
     const message = advanceMessage(listed, [], instructions, feePayer.publicKey);
     const digest = signerDigest(message, ED_NONCE, ED_VECTOR);
-    const advance = createMultiAdvanceInstructions(message, [
+    const advance = createAdvanceInstructions(message, [
       { ...listed[0], signature: signers.ed25519(digest) },
     ]);
 

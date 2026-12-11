@@ -19,15 +19,13 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use vector_adapter::{
-    create_initialize_mldsa44, mldsa44_identity, MLDSA44, MLDSA44_IDENTITY_LEN,
-    MLDSA44_PUBLIC_KEY_LEN, MLDSA44_VERIFIER,
-};
 use vector_core::{
-    advance_vector_digest, create_advance_instructions, create_initialize_nonce_instruction,
-    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda,
-    verify_advance, AdvanceEntry, AdvanceSigner, SignerNonce, VectorAccount, VerifyError,
-    NEVER_EXPIRES,
+    advance_message, advance_vector_digest, create_advance_instructions, create_initialize_mldsa44,
+    create_initialize_nonce_instruction, create_passthrough_instruction,
+    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, mldsa44_identity,
+    signer_digest, verify_advance, AdvanceEntry, AdvanceSigner, PassthroughSigner, SignerNonce,
+    VectorAccount, VerifyError, ED25519, MLDSA44, MLDSA44_IDENTITY_LEN, MLDSA44_PUBLIC_KEY_LEN,
+    MLDSA44_VERIFIER,
 };
 
 use crate::common::{
@@ -37,6 +35,7 @@ use crate::common::{
 
 type PublicKey = [u8; MLDSA44_PUBLIC_KEY_LEN];
 type Signature = [u8; ml_dsa_44::SIG_LEN];
+type Accounts = Vec<(Address, Account)>;
 
 fn keypair() -> (PublicKey, ml_dsa_44::PrivateKey) {
     let (pk, sk) = ml_dsa_44::try_keygen().unwrap();
@@ -58,7 +57,7 @@ fn verify_offline(
         SignerNonce::Vector(*nonce),
         signature,
     );
-    verify_advance(NEVER_EXPIRES, &[entry], &[], &[], None, None).map(|digests| digests[0])
+    verify_advance(None, &[entry], &[], &[], None, None).map(|digests| digests[0])
 }
 
 /// What registration has to fit: the most compute one transaction gets.
@@ -140,11 +139,20 @@ impl Registration {
     fn advance(&self) -> TransactionResult {
         let account = self.account(&self.vector).clone();
         let nonce: [u8; 32] = account.data[..32].try_into().unwrap();
-        let (message, digest) =
-            advance_vector_digest(&MLDSA44, &nonce, &self.identity, &[], &[], None, None);
+        let (message, digest) = advance_vector_digest(
+            None,
+            &AdvanceSigner::new(&MLDSA44, &self.identity),
+            &nonce,
+            &[],
+            &[],
+            None,
+        );
         let signature = sign(&digest, &self.sk);
-        let advance =
-            create_advance_instructions(&MLDSA44, &self.identity, &message, &signature, None);
+        let advance = create_advance_instructions(
+            None,
+            &message,
+            &[(AdvanceSigner::new(&MLDSA44, &self.identity), &signature)],
+        );
         process_transaction(
             &self.mollusk,
             &advance.iter().collect::<Vec<_>>(),
@@ -449,8 +457,14 @@ impl World {
             mollusk.sysvars.rent.minimum_balance(account_len(&identity)),
             &identity,
         );
-        let (message, digest) =
-            advance_vector_digest(&MLDSA44, &NONCE, &identity, &[], &[], None, None);
+        let (message, digest) = advance_vector_digest(
+            None,
+            &AdvanceSigner::new(&MLDSA44, &identity),
+            &NONCE,
+            &[],
+            &[],
+            None,
+        );
         Self {
             mollusk,
             sk,
@@ -467,8 +481,11 @@ impl World {
     }
 
     fn advance(&self, signature: &[u8]) -> TransactionResult {
-        let advance =
-            create_advance_instructions(&MLDSA44, &self.identity, &self.message, signature, None);
+        let advance = create_advance_instructions(
+            None,
+            &self.message,
+            &[(AdvanceSigner::new(&MLDSA44, &self.identity), signature)],
+        );
         process_transaction(
             &self.mollusk,
             &advance.iter().collect::<Vec<_>>(),
@@ -513,10 +530,13 @@ fn advance_empty() {
         verify_offline(&world.identity, &NONCE, &signature),
         Ok(world.digest)
     );
-    let [verify, advance]: [_; 2] =
-        create_advance_instructions(&MLDSA44, &world.identity, &world.message, &signature, None)
-            .try_into()
-            .unwrap();
+    let [verify, advance]: [_; 2] = create_advance_instructions(
+        None,
+        &world.message,
+        &[(AdvanceSigner::new(&MLDSA44, &world.identity), &signature)],
+    )
+    .try_into()
+    .unwrap();
     let expected = expected_advanced_data(world.digest, &MLDSA44, &world.identity, &world.identity);
 
     let result = process_transaction(
@@ -576,13 +596,19 @@ fn client_encoding_matches_typescript() {
     );
     assert_eq!(bump, 253);
     let post = create_passthrough_instruction(
-        &MLDSA44,
-        &identity,
+        &[PassthroughSigner::vector(&MLDSA44, &identity)],
         &[create_withdraw_subinstruction(
             &MLDSA44, &identity, &receiver, 1234,
         )],
     );
-    let (_, digest) = advance_vector_digest(&MLDSA44, &NONCE, &identity, &[], &[post], None, None);
+    let (_, digest) = advance_vector_digest(
+        None,
+        &AdvanceSigner::new(&MLDSA44, &identity),
+        &NONCE,
+        &[],
+        &[post],
+        None,
+    );
     assert_eq!(
         digest,
         [
@@ -597,9 +623,19 @@ fn advance_round_trips_spl_mint_authority() {
     let (pk, sk) = keypair();
     let identity = mldsa44_identity(&pk);
     run_round_trip_spl(&MLDSA44, &identity, |nonce, pre, post| {
-        let (message, digest) =
-            advance_vector_digest(&MLDSA44, nonce, &identity, pre, post, None, None);
-        create_advance_instructions(&MLDSA44, &identity, &message, &sign(&digest, &sk), None)
+        let (message, digest) = advance_vector_digest(
+            None,
+            &AdvanceSigner::new(&MLDSA44, &identity),
+            nonce,
+            pre,
+            post,
+            None,
+        );
+        create_advance_instructions(
+            None,
+            &message,
+            &[(AdvanceSigner::new(&MLDSA44, &identity), &sign(&digest, &sk))],
+        )
     });
 }
 
@@ -703,4 +739,143 @@ fn advance_nonzero_hint_padding_fails() {
     signature[free] = 0;
     signature[HINT_COUNTS - 1] = 1;
     world.assert_rejected(&signature);
+}
+
+// With an Ed25519 signer: two verifier programs, one message.
+
+/// The account and an Ed25519 account sign one `Advance`, and one
+/// `Passthrough` withdraws from both. Returns the accounts, the transaction
+/// `[ML-DSA-44 Verify, Ed25519 Verify, Advance, Passthrough]`, and the two
+/// digests.
+fn with_ed25519(world: &World) -> (Accounts, Vec<Instruction>, [[u8; 32]; 2]) {
+    use ed25519_dalek::Signer as _;
+
+    let key = ed25519_dalek::SigningKey::from_bytes(&[1; 32]);
+    let ed25519 = ed25519_pubkey(&key);
+    let (ed25519_vector, _) = find_vector_pda(&ED25519, &ed25519);
+    let receiver = Address::new_unique();
+    let mut mldsa44 = world.account.clone();
+    mldsa44.lamports += FUNDS;
+    let accounts = vec![
+        (world.vector, mldsa44),
+        (
+            ed25519_vector,
+            build_vector_account(NONCE, &ED25519, &ed25519, FUNDS, &ed25519),
+        ),
+        (receiver, Account::new(1_000_000, 0, &Address::default())),
+    ];
+
+    let signers = [
+        AdvanceSigner::new(&MLDSA44, &world.identity),
+        AdvanceSigner::new(&ED25519, &ed25519),
+    ];
+    let passthrough = create_passthrough_instruction(
+        &[
+            PassthroughSigner::vector(&MLDSA44, &world.identity),
+            PassthroughSigner::vector(&ED25519, &ed25519),
+        ],
+        &[
+            create_withdraw_subinstruction(&MLDSA44, &world.identity, &receiver, 1_000_000_000),
+            create_withdraw_subinstruction(&ED25519, &ed25519, &receiver, 2_000_000_000),
+        ],
+    );
+    let message = advance_message(
+        None,
+        &signers,
+        &[],
+        core::slice::from_ref(&passthrough),
+        None,
+    );
+    let digests = [
+        signer_digest(&message, &NONCE, &world.vector, &[]),
+        signer_digest(&message, &NONCE, &ed25519_vector, &[]),
+    ];
+    let mldsa44_signature = sign(&digests[0], &world.sk);
+    let ed25519_signature = key.sign(&vector_core::signed(&digests[1])).to_bytes();
+    let mut transaction = create_advance_instructions(
+        None,
+        &message,
+        &[
+            (signers[0], &mldsa44_signature),
+            (signers[1], &ed25519_signature),
+        ],
+    );
+    transaction.push(passthrough);
+    (accounts, transaction, digests)
+}
+
+/// Two schemes, two verifier programs, one `Advance`: each `Verify` names
+/// the same message, and each account moves to its own digest of it.
+#[test]
+fn mldsa44_and_ed25519_sign_one_advance() {
+    let world = World::new();
+    let (accounts, transaction, digests) = with_ed25519(&world);
+    assert_eq!(transaction[0].accounts[1], transaction[1].accounts[1]);
+
+    let transaction: Vec<_> = transaction.iter().collect();
+    let landed = process_transaction(&world.mollusk, &transaction, &accounts, &[]);
+    assert_eq!(landed.program_result, TransactionProgramResult::Success);
+    println!(
+        "mldsa44 and ed25519 advance, two withdraws: {} CUs",
+        landed.compute_units_consumed
+    );
+    for (before, after) in accounts.iter().zip(&landed.resulting_accounts) {
+        assert_eq!(before.0, after.0);
+    }
+    let [mldsa44, ed25519, receiver] = &landed.resulting_accounts[..] else {
+        panic!("three accounts");
+    };
+    assert_eq!(mldsa44.1.data[..32], digests[0]);
+    assert_eq!(ed25519.1.data[..32], digests[1]);
+    assert_eq!(mldsa44.1.lamports, accounts[0].1.lamports - 1_000_000_000);
+    assert_eq!(ed25519.1.lamports, FUNDS - 2_000_000_000);
+    assert_eq!(receiver.1.lamports, 1_000_000 + 3_000_000_000);
+
+    // Both nonces moved: the signatures are over digests of the old ones.
+    let replayed = process_transaction(
+        &world.mollusk,
+        &transaction,
+        &landed.resulting_accounts,
+        &[],
+    );
+    assert_eq!(
+        replayed.program_result,
+        TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
+    );
+    assert_eq!(replayed.resulting_accounts, landed.resulting_accounts);
+}
+
+/// One signature does not stand in for the other: with either one wrong,
+/// the two `Verify`s in the other order, or one missing, nothing moves.
+#[test]
+fn advance_with_mldsa44_and_ed25519_needs_both_signatures() {
+    let world = World::new();
+    let (accounts, transaction, _) = with_ed25519(&world);
+    let refused = |transaction: &[Instruction], at: usize| {
+        let transaction: Vec<_> = transaction.iter().collect();
+        let result = process_transaction(&world.mollusk, &transaction, &accounts, &[]);
+        assert_eq!(
+            result.program_result,
+            TransactionProgramResult::Failure(at, ProgramError::MissingRequiredSignature)
+        );
+        assert_eq!(result.resulting_accounts, accounts);
+    };
+
+    // Each verifier refuses a signature that is not its key's.
+    let mut wrong_mldsa44 = transaction.clone();
+    wrong_mldsa44[0].data[1 + Z_START] ^= 1;
+    refused(&wrong_mldsa44, 0);
+    let mut wrong_ed25519 = transaction.clone();
+    *wrong_ed25519[1].data.last_mut().unwrap() ^= 1;
+    refused(&wrong_ed25519, 1);
+
+    // Both `Verify`s pass: the `Advance` takes each in its signer's place.
+    let mut swapped = transaction.clone();
+    swapped.swap(0, 1);
+    refused(&swapped, 2);
+
+    // The `Advance`, now the second instruction, lists two signers.
+    let mut without_ed25519 = transaction.clone();
+    without_ed25519.remove(1);
+    refused(&without_ed25519, 1);
 }

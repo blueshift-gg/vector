@@ -9,11 +9,10 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
-use vector_adapter::{ed25519_pubkey, sign_advance_instructions_ed25519, ED25519};
 use vector_core::{
-    create_multi_passthrough_instruction, create_passthrough_instruction,
-    create_system_passthrough_instruction, create_withdraw_subinstruction, find_system_pda,
-    find_vector_pda, PassthroughSigner, VectorError,
+    create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
+    find_system_pda, find_vector_pda, sign_advance_instructions_ed25519, PassthroughSigner,
+    VectorError, ED25519,
 };
 
 use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
@@ -98,8 +97,10 @@ impl World {
 fn system_passthrough_signs_as_the_system_pda() {
     let world = World::new();
     let pay = transfer(&world.system, &world.receiver, 4_000_000);
-    let system_passthrough =
-        create_system_passthrough_instruction(&ED25519, &world.identity, &[pay]);
+    let system_passthrough = create_passthrough_instruction(
+        &[PassthroughSigner::system(&ED25519, &world.identity)],
+        &[pay],
+    );
     let (result, accounts) = world.run(vec![system_passthrough], 0);
     assert_eq!(result, TransactionProgramResult::Success);
     assert_eq!(World::lamports(&accounts, &world.system), 3_000_000);
@@ -109,7 +110,10 @@ fn system_passthrough_signs_as_the_system_pda() {
     // program owns it.
     let mut as_vector = transfer(&world.vector, &world.receiver, 4_000_000);
     as_vector.accounts[0].is_signer = false;
-    let passthrough = create_passthrough_instruction(&ED25519, &world.identity, &[as_vector]);
+    let passthrough = create_passthrough_instruction(
+        &[PassthroughSigner::vector(&ED25519, &world.identity)],
+        &[as_vector],
+    );
     let (result, _) = world.run(vec![passthrough], 0);
     assert!(matches!(result, TransactionProgramResult::Failure(2, _)));
 
@@ -117,7 +121,10 @@ fn system_passthrough_signs_as_the_system_pda() {
     let other = Address::new_unique();
     let mut stolen = transfer(&other, &world.receiver, 1);
     stolen.accounts[0].is_signer = false;
-    let wrong = create_system_passthrough_instruction(&ED25519, &world.identity, &[stolen]);
+    let wrong = create_passthrough_instruction(
+        &[PassthroughSigner::system(&ED25519, &world.identity)],
+        &[stolen],
+    );
     let mut world = world;
     world
         .accounts
@@ -130,7 +137,7 @@ fn system_passthrough_signs_as_the_system_pda() {
 #[test]
 fn passthrough_signs_as_the_account_and_its_system_pda_at_once() {
     let world = World::new();
-    let both = create_multi_passthrough_instruction(
+    let both = create_passthrough_instruction(
         &[
             PassthroughSigner::vector(&ED25519, &world.identity),
             PassthroughSigner::system(&ED25519, &world.identity),
@@ -152,8 +159,7 @@ fn passthrough_needs_an_earlier_advance_listing_the_account() {
     let receiver = world.receiver;
     let withdraw = |identity: &[u8]| {
         create_passthrough_instruction(
-            &ED25519,
-            identity,
+            &[PassthroughSigner::vector(&ED25519, identity)],
             &[create_withdraw_subinstruction(
                 &ED25519, identity, &receiver, 1_000_000,
             )],
@@ -200,7 +206,7 @@ fn passthrough_limits() {
         create_withdraw_subinstruction(&ED25519, &world.identity, &world.receiver, 1_000_000);
 
     // One signer more than the builder takes.
-    let mut too_many_signers = create_multi_passthrough_instruction(&[signer; 16], &[withdraw]);
+    let mut too_many_signers = create_passthrough_instruction(&[signer; 16], &[withdraw]);
     too_many_signers.data[1] = 17;
     too_many_signers.data.insert(2, 0);
     let vector = too_many_signers.accounts[1].clone();
@@ -215,8 +221,10 @@ fn passthrough_limits() {
     too_many_accounts
         .accounts
         .resize(65, too_many_accounts.accounts[1].clone());
-    let passthrough =
-        create_system_passthrough_instruction(&ED25519, &world.identity, &[too_many_accounts]);
+    let passthrough = create_passthrough_instruction(
+        &[PassthroughSigner::system(&ED25519, &world.identity)],
+        &[too_many_accounts],
+    );
     let (result, _) = world.run(vec![passthrough], 0);
     assert_eq!(
         result,

@@ -9,7 +9,7 @@ import { keccak_256 } from "@noble/hashes/sha3";
 
 import { IdentityMismatchError, MalformedSignatureError, Scheme, checkEntry } from "../scheme.js";
 import { bytesEqual, concatBytes } from "../bytes.js";
-import { createInitializeInstruction, createMultiAdvanceInstructions } from "../instructions.js";
+import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { advanceVectorDigest, signedMessage } from "../digest.js";
 
 /** The EIP-191 verifier program. */
@@ -101,31 +101,17 @@ export function signAdvanceInstructionsEip191(
 ): TransactionInstruction[] {
   const identity = eip191EthAddress(privateKey);
   const { message, digest } = advanceVectorDigest(
-    EIP191,
+    { scheme: EIP191, identity },
     nonce,
-    identity,
     preInstructions,
     postInstructions,
     feePayer,
     validUntil
   );
   const signature = signDigestEip191(privateKey, digest);
-  return createMultiAdvanceInstructions(
+  return createAdvanceInstructions(
     message,
     [{ scheme: EIP191, identity, signature }],
     validUntil
   );
-}
-
-/**
- * Sign an advance with nothing around it. Landing it only moves the nonce,
- * which cancels everything signed against the old one. Its transaction is
- * these instructions and nothing else.
- */
-export function signRevocationInstructionsEip191(
-  privateKey: Uint8Array,
-  nonce: Uint8Array,
-  validUntil?: bigint | number
-): TransactionInstruction[] {
-  return signAdvanceInstructionsEip191(privateKey, nonce, [], [], undefined, validUntil);
 }

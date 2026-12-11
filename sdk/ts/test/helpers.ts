@@ -29,12 +29,17 @@ import {
 } from "@solana/spl-token";
 
 import {
+  AdvanceSigner,
   Scheme,
   V1Limits,
+  advanceMessage,
   advanceVectorDigest,
+  createAdvanceInstructions,
   createV1Transaction,
   fetchVectorAccount,
   createPassthroughInstruction,
+  findVectorPda,
+  verifyAdvanceTransaction,
 } from "../src/index.js";
 
 // ── PublicKey shims (spl-token@0.4 expects v1 API) ─────────────────────
@@ -96,6 +101,35 @@ export const FEE_PAYER_SEED = new Uint8Array(32);
 FEE_PAYER_SEED[0] = 1;
 
 // ── Helpers ──────────────────────────────────────────────────────────
+
+/**
+ * Check one signer's `signature` of a one-signer advance through
+ * `verifyAdvanceTransaction`, on the instructions it would be sent in.
+ * `nonce` is the vector's own, or for a signer with a `nonceAccount` the
+ * pair of the two. Returns the digest; throws the signer's error.
+ */
+export function verifyAdvanceSignature(
+  signer: AdvanceSigner & { current?: Uint8Array },
+  nonce: Uint8Array | { account: Uint8Array; vector: Uint8Array },
+  preInstructions: TransactionInstruction[],
+  postInstructions: TransactionInstruction[],
+  signature: Uint8Array,
+  feePayer?: PublicKey,
+  validUntil?: bigint | number
+): Uint8Array {
+  const message = advanceMessage([signer], preInstructions, postInstructions, feePayer, validUntil);
+  const advance = createAdvanceInstructions(message, [{ ...signer, signature }], validUntil);
+  const [own, account] = nonce instanceof Uint8Array ? [nonce, nonce] : [nonce.vector, nonce.account];
+  const vector = findVectorPda(signer.scheme, signer.identity)[0];
+  const [result] = verifyAdvanceTransaction({
+    transaction: [...preInstructions, ...advance, ...postInstructions],
+    feePayer,
+    vectors: [{ scheme: signer.scheme, identity: signer.identity, nonce: own, current: signer.current }],
+    nonceAccounts: signer.nonceAccount ? [{ address: signer.nonceAccount, nonce: account, vector }] : [],
+  }).signers;
+  if (result.error) throw result.error;
+  return result.digest;
+}
 
 /**
  * Send `instructions` as one V1 transaction, signed by `signers` (the first
@@ -214,7 +248,7 @@ export async function splMintAuthorityRoundTrip(
   //    `extraPreInstructions` are committed to as pre-instructions and
   //    must appear before `advance` in the actual transaction in the
   //    same order.
-  const passthroughIx = createPassthroughInstruction(scheme, identity, [pdaToEoa]);
+  const passthroughIx = createPassthroughInstruction([{ scheme: scheme, identity }], [pdaToEoa]);
   const postIxs = [passthroughIx, mintToIx, eoaToPda];
   const advanceIxs = signAdvance(currentNonce, extraPreInstructions, postIxs);
   await sendTx(
@@ -224,14 +258,7 @@ export async function splMintAuthorityRoundTrip(
   );
 
   // 5. Verify: nonce advanced to the digest, tokens minted, authority back.
-  const nextNonce = advanceVectorDigest(
-    scheme,
-    currentNonce,
-    identity,
-    extraPreInstructions,
-    postIxs,
-    feePayer.publicKey
-  ).digest;
+  const nextNonce = advanceVectorDigest({ scheme: scheme, identity }, currentNonce, extraPreInstructions, postIxs, feePayer.publicKey).digest;
 
   const account = await fetchVectorAccount(connection, scheme, identity);
   expect(Buffer.from(account.nonce)).toEqual(Buffer.from(nextNonce));

@@ -1,13 +1,13 @@
 //! Ed25519, through its verifier program: the identity is the 32-byte
 //! public key, and a signature is over `"vector:" || digest`.
 
+use crate::{
+    advance_vector_digest, create_advance_instructions, create_initialize_instruction, signed,
+    AdvanceSigner, Scheme,
+};
 use ed25519_dalek::{Signer as Ed25519Signer, SigningKey};
 use solana_address::Address;
 use solana_instruction::Instruction;
-use vector_core::{
-    advance_vector_digest, create_advance_instructions, create_initialize_instruction, signed,
-    Scheme,
-};
 use vector_ed25519::{verify, IDENTITY_LEN};
 
 /// The Ed25519 verifier program.
@@ -43,26 +43,15 @@ pub fn sign_advance_instructions_ed25519(
     valid_until: Option<u64>,
 ) -> Vec<Instruction> {
     let identity = ed25519_pubkey(signing_key);
+    let signer = AdvanceSigner::new(&ED25519, &identity);
     let (message, digest) = advance_vector_digest(
-        &ED25519,
+        valid_until,
+        &signer,
         nonce,
-        &identity,
         pre_instructions,
         post_instructions,
         fee_payer,
-        valid_until,
     );
     let signature = signing_key.sign(&signed(&digest)).to_bytes();
-    create_advance_instructions(&ED25519, &identity, &message, &signature, valid_until)
-}
-
-/// Sign an advance with nothing around it. Landing it only moves the nonce,
-/// which cancels everything signed against the old one. Its transaction is
-/// these instructions and nothing else.
-pub fn sign_revocation_instructions_ed25519(
-    signing_key: &SigningKey,
-    nonce: &[u8; 32],
-    valid_until: Option<u64>,
-) -> Vec<Instruction> {
-    sign_advance_instructions_ed25519(signing_key, nonce, &[], &[], None, valid_until)
+    create_advance_instructions(valid_until, &message, &[(signer, &signature)])
 }

@@ -2,9 +2,9 @@
 //! `solana_xmss::SigningKey`: each key permits 256 signing attempts,
 //! including failed salt sampling.
 
+use crate::{create_initialize_instruction, Scheme};
 use solana_address::Address;
 use solana_instruction::Instruction;
-use vector_core::{create_initialize_instruction, Scheme};
 use vector_xmss::{verify, IDENTITY_LEN};
 
 /// The XMSS verifier program.

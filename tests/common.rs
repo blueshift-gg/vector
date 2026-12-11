@@ -14,13 +14,11 @@ use spl_token_interface::{
     instruction::{mint_to, set_authority, AuthorityType},
     state::{Account as TokenAccount, AccountState, Mint},
 };
-use vector_adapter::{
-    ED25519_VERIFIER, EIP191_VERIFIER, FALCON512_VERIFIER, MLDSA44_VERIFIER, SECP256K1_VERIFIER,
-    WINTERNITZ_VERIFIER, XMSS_VERIFIER,
-};
 use vector_core::{
     advance_vector_digest, create_passthrough_instruction, find_system_pda, find_vector_pda,
-    vector_seed, Scheme, VectorAccount, PROGRAM_ID,
+    vector_seed, AdvanceSigner, PassthroughSigner, Scheme, VectorAccount, ED25519_VERIFIER,
+    EIP191_VERIFIER, FALCON512_VERIFIER, MLDSA44_VERIFIER, PROGRAM_ID, SECP256K1_VERIFIER,
+    WINTERNITZ_VERIFIER, XMSS_VERIFIER,
 };
 
 /// What a key that signs 32 bytes (Winternitz, XMSS, plain secp256k1) signs
@@ -237,7 +235,10 @@ where
     // The transaction is `[verify, advance, passthrough, mint_to,
     // eoa_to_pda]`, and the advance's signature covers all of it but the
     // `Verify`.
-    let passthrough_ix = create_passthrough_instruction(scheme, identity, &[pda_to_eoa_ix]);
+    let passthrough_ix = create_passthrough_instruction(
+        &[PassthroughSigner::vector(scheme, identity)],
+        &[pda_to_eoa_ix],
+    );
     let post_ixs = [
         passthrough_ix.clone(),
         mint_to_ix.clone(),
@@ -245,8 +246,14 @@ where
     ];
     let advance_ixs = sign_advance(&NONCE, &[], &post_ixs);
 
-    let (_, next_nonce) =
-        advance_vector_digest(scheme, &NONCE, identity, &[], &post_ixs, None, None);
+    let (_, next_nonce) = advance_vector_digest(
+        None,
+        &AdvanceSigner::new(scheme, identity),
+        &NONCE,
+        &[],
+        &post_ixs,
+        None,
+    );
 
     let expected_vector_data =
         expected_advanced_data(next_nonce, scheme, identity, stored_identity);

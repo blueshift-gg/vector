@@ -8,12 +8,10 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
 use solana_winternitz::{self as winternitz, hazmat};
-use vector_adapter::{create_initialize_winternitz, WINTERNITZ};
 use vector_core::{
     advance_vector_digest, create_advance_instructions, create_close_subinstruction,
-    create_passthrough_instruction, create_rotating_advance_instructions,
-    create_withdraw_subinstruction, find_vector_pda, rotating_advance_vector_digest, VectorAccount,
-    PROGRAM_ID,
+    create_initialize_winternitz, create_passthrough_instruction, create_withdraw_subinstruction,
+    find_vector_pda, AdvanceSigner, PassthroughSigner, VectorAccount, PROGRAM_ID, WINTERNITZ,
 };
 
 use crate::common::{
@@ -45,17 +43,21 @@ fn initialize_and_client_encoding() {
     assert_eq!(bump, 253);
     let receiver = Address::new_from_array([9; 32]);
     let close = create_close_subinstruction(&WINTERNITZ, &identity, &receiver);
-    let passthrough = create_passthrough_instruction(&WINTERNITZ, &identity, &[close]);
+    let passthrough = create_passthrough_instruction(
+        &[PassthroughSigner::vector(&WINTERNITZ, &identity)],
+        &[close],
+    );
     assert_eq!(
-        rotating_advance_vector_digest(
-            &WINTERNITZ,
+        advance_vector_digest(
+            None,
+            &AdvanceSigner {
+                next_key: &[7; 41],
+                ..AdvanceSigner::new(&WINTERNITZ, &identity)
+            },
             &NONCE,
-            &identity,
-            &[7; 41],
             &[],
             &[passthrough],
-            None,
-            None,
+            None
         )
         .1,
         [
@@ -113,16 +115,20 @@ fn signature_binds_withdrawal_and_rejects_replay() {
     let receiver = Address::new_unique();
     let other = Address::new_unique();
     let withdraw = create_withdraw_subinstruction(&WINTERNITZ, &identity, &receiver, 5_000_000);
-    let passthrough = create_passthrough_instruction(&WINTERNITZ, &identity, &[withdraw]);
+    let passthrough = create_passthrough_instruction(
+        &[PassthroughSigner::vector(&WINTERNITZ, &identity)],
+        &[withdraw],
+    );
     let next_key = [7; 41];
-    let (message, digest) = rotating_advance_vector_digest(
-        &WINTERNITZ,
+    let (message, digest) = advance_vector_digest(
+        None,
+        &AdvanceSigner {
+            next_key: &next_key,
+            ..AdvanceSigner::new(&WINTERNITZ, &identity)
+        },
         &NONCE,
-        &identity,
-        &next_key,
         &[],
         std::slice::from_ref(&passthrough),
-        None,
         None,
     );
     let signature = signer
@@ -130,19 +136,25 @@ fn signature_binds_withdrawal_and_rejects_replay() {
         .unwrap()
         .to_bytes();
     let advance = |signature: &[u8]| {
-        create_rotating_advance_instructions(
-            &WINTERNITZ,
-            &identity,
-            &next_key,
-            &message,
-            signature,
+        create_advance_instructions(
             None,
+            &message,
+            &[(
+                AdvanceSigner {
+                    next_key: &next_key,
+                    ..AdvanceSigner::new(&WINTERNITZ, &identity)
+                },
+                signature,
+            )],
         )
     };
     let expected = expected_advanced_data(digest, &WINTERNITZ, &identity, &next_key);
 
     let other_withdraw = create_withdraw_subinstruction(&WINTERNITZ, &identity, &other, 5_000_000);
-    let changed_action = create_passthrough_instruction(&WINTERNITZ, &identity, &[other_withdraw]);
+    let changed_action = create_passthrough_instruction(
+        &[PassthroughSigner::vector(&WINTERNITZ, &identity)],
+        &[other_withdraw],
+    );
     let mut tampered = signature;
     tampered[winternitz::SIGNATURE_LEN - 1] ^= 1;
     let mut wrong_key = account.clone();
@@ -236,14 +248,15 @@ fn advance_with(
     nonce: &[u8; 32],
     next_key: &[u8],
 ) -> (TransactionProgramResult, Account, [u8; 32]) {
-    let (message, digest) = rotating_advance_vector_digest(
-        &WINTERNITZ,
-        nonce,
-        identity,
-        next_key,
-        &[],
-        &[],
+    let (message, digest) = advance_vector_digest(
         None,
+        &AdvanceSigner {
+            next_key,
+            ..AdvanceSigner::new(&WINTERNITZ, identity)
+        },
+        nonce,
+        &[],
+        &[],
         None,
     );
     let signature = key
@@ -253,13 +266,16 @@ fn advance_with(
             crate::rotation::fill(state),
         )
         .unwrap();
-    let advance = create_rotating_advance_instructions(
-        &WINTERNITZ,
-        identity,
-        next_key,
-        &message,
-        signature.as_bytes(),
+    let advance = create_advance_instructions(
         None,
+        &message,
+        &[(
+            AdvanceSigner {
+                next_key,
+                ..AdvanceSigner::new(&WINTERNITZ, identity)
+            },
+            signature.as_bytes(),
+        )],
     );
     // The account is named by the first key, whichever key it holds now.
     let (vector, _) = find_vector_pda(&WINTERNITZ, identity);
@@ -313,14 +329,15 @@ fn wrong_length_next_key_or_signature_is_refused() {
     let mollusk = mollusk();
     let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
     let account = build_vector_account(NONCE, &WINTERNITZ, &identity, rent(), &identity);
-    let (message, digest) = rotating_advance_vector_digest(
-        &WINTERNITZ,
-        &NONCE,
-        &identity,
-        &next_key,
-        &[],
-        &[],
+    let (message, digest) = advance_vector_digest(
         None,
+        &AdvanceSigner {
+            next_key: &next_key,
+            ..AdvanceSigner::new(&WINTERNITZ, &identity)
+        },
+        &NONCE,
+        &[],
+        &[],
         None,
     );
     let signature = key
@@ -330,13 +347,16 @@ fn wrong_length_next_key_or_signature_is_refused() {
             crate::rotation::fill(&mut state),
         )
         .unwrap();
-    let advance = create_rotating_advance_instructions(
-        &WINTERNITZ,
-        &identity,
-        &next_key,
-        &message,
-        signature.as_bytes(),
+    let advance = create_advance_instructions(
         None,
+        &message,
+        &[(
+            AdvanceSigner {
+                next_key: &next_key,
+                ..AdvanceSigner::new(&WINTERNITZ, &identity)
+            },
+            signature.as_bytes(),
+        )],
     );
     // A `Verify` is `[1, next_key, signature]`.
     let key_end = 1 + next_key.len();
@@ -370,8 +390,14 @@ fn a_verify_without_a_next_key_is_refused() {
     let identity = key.verifying_key().to_bytes();
     let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
     let account = build_vector_account(NONCE, &WINTERNITZ, &identity, rent(), &identity);
-    let (message, digest) =
-        advance_vector_digest(&WINTERNITZ, &NONCE, &identity, &[], &[], None, None);
+    let (message, digest) = advance_vector_digest(
+        None,
+        &AdvanceSigner::new(&WINTERNITZ, &identity),
+        &NONCE,
+        &[],
+        &[],
+        None,
+    );
     let signature = key
         .sign_at(
             0,
@@ -379,8 +405,14 @@ fn a_verify_without_a_next_key_is_refused() {
             crate::rotation::fill(&mut state),
         )
         .unwrap();
-    let advance =
-        create_advance_instructions(&WINTERNITZ, &identity, &message, signature.as_bytes(), None);
+    let advance = create_advance_instructions(
+        None,
+        &message,
+        &[(
+            AdvanceSigner::new(&WINTERNITZ, &identity),
+            signature.as_bytes(),
+        )],
+    );
     assert_eq!(advance[0].data[0], 0);
     process_transaction(
         &mollusk(),
@@ -401,13 +433,16 @@ fn an_account_of_a_key_of_another_length_never_signs() {
         let identity = vec![1; length];
         let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
         let account = build_vector_account(NONCE, &WINTERNITZ, &identity, rent(), &identity);
-        let advance = create_rotating_advance_instructions(
-            &WINTERNITZ,
-            &identity,
-            &vec![2; length],
-            &[0; 32],
-            &[0; winternitz::SIGNATURE_LEN],
+        let advance = create_advance_instructions(
             None,
+            &[0; 32],
+            &[(
+                AdvanceSigner {
+                    next_key: &vec![2; length],
+                    ..AdvanceSigner::new(&WINTERNITZ, &identity)
+                },
+                &[0; winternitz::SIGNATURE_LEN],
+            )],
         );
         process_transaction(
             &mollusk(),

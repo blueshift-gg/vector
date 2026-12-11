@@ -1,5 +1,5 @@
 //! Instruction builders for every scheme. Each scheme's own helpers, such as
-//! `create_initialize_ed25519`, are in the `vector-adapter` crate.
+//! `create_initialize_ed25519`, are in its module.
 
 /// The most an account grows in one instruction.
 pub use pinocchio::account::MAX_PERMITTED_DATA_INCREASE;
@@ -7,7 +7,7 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 
 use crate::scheme::{
-    expiry, find_system_pda, find_vector_pda, Scheme, VectorAccount, ADVANCE_DISCRIMINATOR,
+    find_system_pda, find_vector_pda, Scheme, VectorAccount, ADVANCE_DISCRIMINATOR,
     CLOSE_DISCRIMINATOR, INITIALIZE_DISCRIMINATOR, INITIALIZE_NONCE_DISCRIMINATOR,
     INSTRUCTIONS_SYSVAR_ID, MAX_PASSTHROUGH_SIGNERS, PASSTHROUGH_DISCRIMINATOR, PROGRAM_ID,
     SYSTEM_PROGRAM_ID, WITHDRAW_DISCRIMINATOR,
@@ -96,102 +96,62 @@ impl<'a> AdvanceSigner<'a> {
 /// [`signed`](crate::signed) of its [`signer_digest`](crate::signer_digest).
 pub type Signed<'a> = (AdvanceSigner<'a>, &'a [u8]);
 
-/// Build the instructions of an advance by one signer, whose key never
-/// changes: its `Verify`, then the `advance`. Put them together, in this
-/// order, after the transaction's `pre_instructions`. The advance moves the
-/// nonce; pair it with [`create_passthrough_instruction`] to act.
-/// `message` and the digest that `signature` is over are
-/// [`advance_vector_digest`](crate::advance_vector_digest)'s, made with the
-/// same `valid_until`.
-pub fn create_advance_instructions(
-    scheme: &Scheme,
-    identity: &[u8],
-    message: &[u8; 32],
-    signature: &[u8],
-    valid_until: Option<u64>,
-) -> Vec<Instruction> {
-    let signer = AdvanceSigner::new(scheme, identity);
-    create_multi_advance_instructions(expiry(valid_until), message, &[(signer, signature)])
-}
-
-/// [`create_advance_instructions`] for an account whose key changes
-/// (Winternitz, XMSS): `next_key` is what it stores next, and the signature
-/// covers it (see [`rotating_advance_vector_digest`](crate::rotating_advance_vector_digest)).
-/// Persist that signer before authorizing these instructions.
-pub fn create_rotating_advance_instructions(
-    scheme: &Scheme,
-    identity: &[u8],
-    next_key: &[u8],
-    message: &[u8; 32],
-    signature: &[u8],
-    valid_until: Option<u64>,
-) -> Vec<Instruction> {
-    let signer = AdvanceSigner {
-        next_key,
-        ..AdvanceSigner::new(scheme, identity)
-    };
-    create_multi_advance_instructions(expiry(valid_until), message, &[(signer, signature)])
-}
-
-/// Build the instructions of an advance by several signers: the `Verify` of
-/// each, in order, then the `advance`. Every signer signs its own
+/// Build the instructions of an advance: the `Verify` of each signer, in
+/// order, then the `advance`. Put them together, in this order, after the
+/// transaction's `pre_instructions`. Every signer signs its own
 /// [`signer_digest`](crate::signer_digest) of the one `message`, their
-/// [`advance_message`](crate::advance_message).
+/// [`advance_message`](crate::advance_message). The advance moves the
+/// nonces; pair it with [`create_passthrough_instruction`] to act.
 ///
 /// `valid_until` is the last slot the transaction may land in, for every
 /// signer: after it, `Advance` fails with `VectorError::Expired`. The message
 /// covers it, so no one can extend it without every signer signing again.
-/// [`NEVER_EXPIRES`] for none.
-pub fn create_multi_advance_instructions(
-    valid_until: u64,
+/// `None` for no expiry.
+///
+/// A `Verify`'s accounts, read-only: `[vector_pda, message, nonce_account?]`.
+/// The message is an address only: no account is there. Its data: `[0]`, or
+/// `[1, ...next_key]`, then the signature.
+pub fn create_advance_instructions(
+    valid_until: Option<u64>,
     message: &[u8; 32],
     signed: &[Signed],
 ) -> Vec<Instruction> {
     let signers: Vec<AdvanceSigner> = signed.iter().map(|(signer, _)| *signer).collect();
     signed
         .iter()
-        .map(|(signer, signature)| create_verify_instruction(signer, message, signature))
-        .chain([create_advance_instruction(valid_until, &signers)])
+        .map(|(signer, signature)| {
+            let (vector, _) = find_vector_pda(signer.scheme, signer.identity);
+            let accounts = [
+                Some(vector),
+                Some(Address::from(*message)),
+                signer.nonce_account,
+            ];
+            let mut data = vec![!signer.next_key.is_empty() as u8];
+            data.extend_from_slice(signer.next_key);
+            data.extend_from_slice(signature);
+            Instruction {
+                program_id: signer.scheme.verifier,
+                accounts: accounts
+                    .into_iter()
+                    .flatten()
+                    .map(|account| AccountMeta::new_readonly(account, false))
+                    .collect(),
+                data,
+            }
+        })
+        .chain([advance_instruction(valid_until, &signers)])
         .collect()
 }
 
-/// Build one signer's `Verify`: its verifier checks `signature` there, over
-/// the signer's digest of `message`.
-///
-/// Accounts, read-only: `[vector_pda, message, nonce_account?]`. The
-/// message is an address only: no account is there. Data: `[0]`, or
-/// `[1, ...next_key]`, then the signature.
-pub fn create_verify_instruction(
-    signer: &AdvanceSigner,
-    message: &[u8; 32],
-    signature: &[u8],
-) -> Instruction {
-    let (vector, _) = find_vector_pda(signer.scheme, signer.identity);
-    let accounts = [
-        Some(vector),
-        Some(Address::from(*message)),
-        signer.nonce_account,
-    ];
-    let mut data = vec![!signer.next_key.is_empty() as u8];
-    data.extend_from_slice(signer.next_key);
-    data.extend_from_slice(signature);
-    Instruction {
-        program_id: signer.scheme.verifier,
-        accounts: accounts
-            .into_iter()
-            .flatten()
-            .map(|account| AccountMeta::new_readonly(account, false))
-            .collect(),
-        data,
-    }
-}
-
-/// Build the `advance` itself. It goes right after the `Verify` of each of
-/// `signers`, in order: [`create_multi_advance_instructions`] builds both.
+/// The `advance` itself, which the message covers.
 ///
 /// Accounts: `[{vector_pda(writable), nonce_account(writable)?}...,
-/// instructions_sysvar]`. Data: `[ADVANCE_DISCRIMINATOR, valid_until]`.
-pub fn create_advance_instruction(valid_until: u64, signers: &[AdvanceSigner]) -> Instruction {
+/// instructions_sysvar]`. Data: `[ADVANCE_DISCRIMINATOR, valid_until]`, a
+/// slot (u64 LE), `u64::MAX` for none.
+pub(crate) fn advance_instruction(
+    valid_until: Option<u64>,
+    signers: &[AdvanceSigner],
+) -> Instruction {
     let mut accounts = Vec::with_capacity(signers.len() + 1);
     for signer in signers {
         let (vector, _) = find_vector_pda(signer.scheme, signer.identity);
@@ -202,7 +162,7 @@ pub fn create_advance_instruction(valid_until: u64, signers: &[AdvanceSigner]) -
     }
     accounts.push(AccountMeta::new_readonly(INSTRUCTIONS_SYSVAR_ID, false));
     let mut data = vec![ADVANCE_DISCRIMINATOR];
-    data.extend_from_slice(&valid_until.to_le_bytes());
+    data.extend_from_slice(&valid_until.unwrap_or(vector::NEVER_EXPIRES).to_le_bytes());
     Instruction {
         program_id: PROGRAM_ID,
         accounts,
@@ -242,44 +202,18 @@ impl<'a> PassthroughSigner<'a> {
     }
 }
 
-/// Build a `passthrough` instruction: run `instructions` as the vector
-/// account, which signs each of them. It needs an `advance` listing the same
-/// account earlier in the transaction ([`create_advance_instructions`]). That
-/// advance's signature covers the whole transaction, this instruction
-/// included, so there is no second signature here.
-pub fn create_passthrough_instruction(
-    scheme: &Scheme,
-    identity: &[u8],
-    instructions: &[Instruction],
-) -> Instruction {
-    create_multi_passthrough_instruction(
-        &[PassthroughSigner::vector(scheme, identity)],
-        instructions,
-    )
-}
-
-/// [`create_passthrough_instruction`], signing as the account's system PDA
-/// instead of the account.
-pub fn create_system_passthrough_instruction(
-    scheme: &Scheme,
-    identity: &[u8],
-    instructions: &[Instruction],
-) -> Instruction {
-    create_multi_passthrough_instruction(
-        &[PassthroughSigner::system(scheme, identity)],
-        instructions,
-    )
-}
-
-/// Build a `passthrough` for several signers, each a vector account or its
-/// system PDA. The transaction's first `advance` must come earlier and list
-/// every one of the accounts.
+/// Build a `passthrough` instruction: run `instructions` as `signers`, each
+/// a vector account or its system PDA, which sign each of them. The
+/// transaction's first `advance` must come earlier and list every one of
+/// the accounts ([`create_advance_instructions`]). That advance's signatures
+/// cover the whole transaction, this instruction included, so there is no
+/// second signature here.
 ///
 /// Accounts: `[instructions_sysvar, vector_pda..., sub_ix_program,
 /// ...sub_ix accounts...]` repeated per sub-instruction.
 /// Data: `[PASSTHROUGH_DISCRIMINATOR, num_signers(u8), system(u8)...,
 /// num_ixs(u8), {num_accounts(u8), data_len(u16 LE), data}...]`.
-pub fn create_multi_passthrough_instruction(
+pub fn create_passthrough_instruction(
     signers: &[PassthroughSigner],
     instructions: &[Instruction],
 ) -> Instruction {

@@ -4,11 +4,9 @@
  */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 
-import { NEVER_EXPIRES, sha256, writeU16LE } from "./bytes.js";
-import { Scheme, findVectorPda } from "./scheme.js";
-import { AdvanceSigner, createAdvanceInstruction, constructInstructionsData } from "./instructions.js";
-
-export { NEVER_EXPIRES };
+import { sha256 } from "./bytes.js";
+import { findVectorPda } from "./scheme.js";
+import { AdvanceSigner, createAdvanceInstructions } from "./instructions.js";
 
 /**
  * What every signature starts with: a key signs `vector:` and then the
@@ -87,11 +85,11 @@ function promoteToMessageFlags(
  * instruction of the transaction as the instructions sysvar holds them,
  * without the `Verify`s, which carry the signatures, and then the index of
  * the advance. The advance's `validUntil` (the last slot the transaction may
- * land in; default never expires) is in it, so every signature covers the
- * one expiry.
+ * land in; without one it never expires) is in it, so every signature covers
+ * the one expiry.
  *
  * The `Verify`s of `signers` and the advance go after `preInstructions`
- * (`createMultiAdvanceInstructions`). A passthrough is one of the pre or
+ * (`createAdvanceInstructions`). A passthrough is one of the pre or
  * post instructions, so the message covers it. `feePayer` only matters when
  * it is also an account of one of the instructions.
  */
@@ -102,12 +100,12 @@ export function advanceMessage(
   feePayer?: PublicKey,
   validUntil?: bigint | number
 ): Uint8Array {
-  // A `Verify` lists its accounts read-only, so leaving them out changes no
+  // The advance is the same whatever the message and the signatures. A
+  // `Verify` lists its accounts read-only, so leaving them out changes no
   // flag.
-  const signed = promoteToMessageFlags(
-    [...preInstructions, createAdvanceInstruction(signers, validUntil), ...postInstructions],
-    feePayer
-  );
+  const unsigned = signers.map((signer) => ({ ...signer, signature: new Uint8Array() }));
+  const advance = createAdvanceInstructions(new Uint8Array(32), unsigned, validUntil).at(-1)!;
+  const signed = promoteToMessageFlags([...preInstructions, advance, ...postInstructions], feePayer);
   return messageOf(signed, preInstructions.length + signers.length);
 }
 
@@ -128,15 +126,27 @@ export function transactionMessage(
 }
 
 /**
- * The sysvar is the number of instructions and where each starts (u16
- * each), the instructions, and the index of the executing one (u16): hash
- * the `signed` instructions, then `advanceIndex`.
+ * Hash the `signed` instructions as the instructions sysvar holds them, then
+ * `advanceIndex`. The sysvar is the number of instructions and where each
+ * starts (u16 each), which is not hashed, then each instruction: its
+ * accounts (their number, then a flags byte and the address of each), its
+ * program, and its data behind its length.
  */
 function messageOf(signed: TransactionInstruction[], advanceIndex: number): Uint8Array {
-  const buffer = constructInstructionsData(signed);
-  const index = new Uint8Array(2);
-  writeU16LE(index, advanceIndex, 0);
-  return sha256(buffer.subarray(2 + 2 * signed.length, buffer.length - 2), index);
+  const u16 = (value: number) => Uint8Array.of(value & 0xff, value >> 8);
+  return sha256(
+    ...signed.flatMap((ix) => [
+      u16(ix.keys.length),
+      ...ix.keys.flatMap((meta) => [
+        Uint8Array.of(Number(meta.isSigner) | (Number(meta.isWritable) << 1)),
+        meta.pubkey.toBytes(),
+      ]),
+      ix.programId.toBytes(),
+      u16(ix.data.length),
+      ix.data,
+    ]),
+    u16(advanceIndex)
+  );
 }
 
 /**
@@ -155,72 +165,20 @@ export function signerDigest(
   return sha256(message, nonce, vector.toBytes(), nextKey);
 }
 
-/** A message, and one signer's digest of it. */
-export type MessageDigest = { message: Uint8Array; digest: Uint8Array };
-
 /**
- * The {@link advanceMessage} of an advance with one signer, whose key never
- * changes, and its {@link signerDigest}: the message goes in the
- * instructions, and the key signs the digest.
+ * The {@link advanceMessage} of an advance with one signer, and its
+ * {@link signerDigest}: the message goes in the instructions, and the key
+ * signs the digest. `nonce` is the one it signs over.
  */
 export function advanceVectorDigest(
-  scheme: Scheme,
+  signer: AdvanceSigner,
   nonce: Uint8Array,
-  identity: Uint8Array,
   preInstructions: TransactionInstruction[],
   postInstructions: TransactionInstruction[],
   feePayer?: PublicKey,
   validUntil?: bigint | number
-): MessageDigest {
-  return rotatingAdvanceVectorDigest(
-    scheme,
-    nonce,
-    identity,
-    new Uint8Array(),
-    preInstructions,
-    postInstructions,
-    feePayer,
-    validUntil
-  );
-}
-
-/**
- * {@link advanceVectorDigest} for Winternitz and XMSS, whose key rotates.
- * `nextKey` is what the account stores next: for Winternitz the next key,
- * which must change every time; for XMSS `xmssNextKey`, whose key may stay
- * until its tree runs out. `identity` stays the first key's.
- */
-export function rotatingAdvanceVectorDigest(
-  scheme: Scheme,
-  nonce: Uint8Array,
-  identity: Uint8Array,
-  nextKey: Uint8Array,
-  preInstructions: TransactionInstruction[],
-  postInstructions: TransactionInstruction[],
-  feePayer?: PublicKey,
-  validUntil?: bigint | number
-): MessageDigest {
-  const message = advanceMessage(
-    [{ scheme, identity, nextKey }],
-    preInstructions,
-    postInstructions,
-    feePayer,
-    validUntil
-  );
-  const digest = signerDigest(message, nonce, findVectorPda(scheme, identity)[0], { nextKey });
-  return { message, digest };
-}
-
-/**
- * The message and digest of an advance with nothing around it. Landing that advance only
- * moves the nonce, which cancels everything signed against the old one. It
- * and its `Verify` are the only instructions of their transaction.
- */
-export function revocationDigest(
-  scheme: Scheme,
-  nonce: Uint8Array,
-  identity: Uint8Array,
-  validUntil?: bigint | number
-): MessageDigest {
-  return advanceVectorDigest(scheme, nonce, identity, [], [], undefined, validUntil);
+): { message: Uint8Array; digest: Uint8Array } {
+  const message = advanceMessage([signer], preInstructions, postInstructions, feePayer, validUntil);
+  const vector = findVectorPda(signer.scheme, signer.identity)[0];
+  return { message, digest: signerDigest(message, nonce, vector, signer) };
 }

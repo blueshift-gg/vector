@@ -12,11 +12,11 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_xmss::hazmat::SecretKey;
-use vector_adapter::{ed25519_pubkey, xmss_identity, xmss_next_key, ED25519, XMSS};
 use vector_core::{
-    advance_message, create_multi_advance_instructions, create_passthrough_instruction,
-    create_withdraw_subinstruction, find_vector_pda, signed, signed_nonce, signer_digest,
-    AdvanceSigner, NEVER_EXPIRES, PROGRAM_ID,
+    advance_message, create_advance_instructions, create_passthrough_instruction,
+    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, signed, signed_nonce,
+    signer_digest, xmss_identity, xmss_next_key, AdvanceSigner, PassthroughSigner, ED25519,
+    PROGRAM_ID, XMSS,
 };
 
 use crate::common::{at, build_vector_account, process_transaction, NONCE};
@@ -85,8 +85,7 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     ];
 
     let passthrough = create_passthrough_instruction(
-        &ED25519,
-        &alice,
+        &[PassthroughSigner::vector(&ED25519, &alice)],
         &[create_withdraw_subinstruction(
             &ED25519, &alice, &receiver, 1_000,
         )],
@@ -102,7 +101,7 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
         },
     ];
     let message = advance_message(
-        NEVER_EXPIRES,
+        None,
         &signers,
         &[],
         std::slice::from_ref(&passthrough),
@@ -118,8 +117,8 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
             fill(&mut state),
         )
         .unwrap();
-    let mut transaction = create_multi_advance_instructions(
-        NEVER_EXPIRES,
+    let mut transaction = create_advance_instructions(
+        None,
         &message,
         &[
             (signers[0], &alice_signature[..]),

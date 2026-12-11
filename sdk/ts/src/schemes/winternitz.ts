@@ -1,15 +1,15 @@
 /** DKKW25 one-time Winternitz, through its verifier program. Signing state belongs to the caller's persistent signer.
  *
  * A one-time key signs 32 bytes: `signedDigest(digest)`, the SHA-256 of
- * `"vector:" || digest`, where `digest` is `rotatingAdvanceVectorDigest`'s.
+ * `"vector:" || digest`, where `digest` is `advanceVectorDigest`'s.
  */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import * as winternitz from "@blueshift-gg/solana-winternitz";
 
 import { RejectedError, Scheme, checkEntry } from "../scheme.js";
 import { bytesEqual } from "../bytes.js";
-import { createInitializeInstruction, createMultiAdvanceInstructions } from "../instructions.js";
-import { rotatingAdvanceVectorDigest, signedDigest } from "../digest.js";
+import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
+import { advanceVectorDigest, signedDigest } from "../digest.js";
 
 /** The Winternitz verifier program. */
 export const WINTERNITZ_VERIFIER = new PublicKey("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
@@ -84,18 +84,16 @@ export function signAdvanceInstructionsWinternitz(
   feePayer?: PublicKey,
   validUntil?: bigint | number
 ): TransactionInstruction[] {
-  const { message, digest } = rotatingAdvanceVectorDigest(
-    WINTERNITZ,
+  const { message, digest } = advanceVectorDigest(
+    { scheme: WINTERNITZ, identity, nextKey },
     nonce,
-    identity,
-    nextKey,
     preInstructions,
     postInstructions,
     feePayer,
     validUntil
   );
   const signature = signDigestWinternitz(signer, digest);
-  return createMultiAdvanceInstructions(
+  return createAdvanceInstructions(
     message,
     [{ scheme: WINTERNITZ, identity, nextKey, signature }],
     validUntil

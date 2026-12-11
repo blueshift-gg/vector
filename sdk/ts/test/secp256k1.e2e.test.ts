@@ -82,14 +82,7 @@ describe("vector-secp256k1", () => {
     const tx = advanceIx;
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest(
-      SECP256K1,
-      currentNonce,
-      SECP256K1_IDENTITY,
-      [],
-      [],
-      feePayer.publicKey
-    ).digest;
+    currentNonce = advanceVectorDigest({ scheme: SECP256K1, identity: SECP256K1_IDENTITY }, currentNonce, [], [], feePayer.publicKey).digest;
 
     const account = await fetchVectorAccount(
       connection,
@@ -142,11 +135,7 @@ describe("vector-secp256k1", () => {
       feePayer.publicKey,
       withdrawAmount
     );
-    const passthroughIx = createPassthroughInstruction(
-      SECP256K1,
-      SECP256K1_IDENTITY,
-      [withdrawSub]
-    );
+    const passthroughIx = createPassthroughInstruction([{ scheme: SECP256K1, identity: SECP256K1_IDENTITY }], [withdrawSub]);
     const advanceIx = signAdvanceInstructionsSecp256k1(
       SECP_KEY,
       currentNonce,
@@ -157,14 +146,7 @@ describe("vector-secp256k1", () => {
     const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest(
-      SECP256K1,
-      currentNonce,
-      SECP256K1_IDENTITY,
-      [],
-      [passthroughIx],
-      feePayer.publicKey
-    ).digest;
+    currentNonce = advanceVectorDigest({ scheme: SECP256K1, identity: SECP256K1_IDENTITY }, currentNonce, [], [passthroughIx], feePayer.publicKey).digest;
 
     const after = await connection.getAccountInfo(vectorPda);
     expect(after).not.toBeNull();
@@ -179,11 +161,7 @@ describe("vector-secp256k1", () => {
       SECP256K1_IDENTITY,
       feePayer.publicKey
     );
-    const passthroughIx = createPassthroughInstruction(
-      SECP256K1,
-      SECP256K1_IDENTITY,
-      [closeSub]
-    );
+    const passthroughIx = createPassthroughInstruction([{ scheme: SECP256K1, identity: SECP256K1_IDENTITY }], [closeSub]);
     const advanceIx = signAdvanceInstructionsSecp256k1(
       SECP_KEY,
       currentNonce,

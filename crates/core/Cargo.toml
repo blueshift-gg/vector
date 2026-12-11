@@ -3,7 +3,7 @@ name = "vector-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Client-side helpers for building Vector program instructions"
+description = "Client-side helpers for the Vector program and its verifier programs"
 
 [dependencies]
 # The program itself, as a library: its ID, header and discriminators.
@@ -14,7 +14,18 @@ pinocchio = { workspace = true }
 solana-address = { workspace = true, features = ["curve25519", "decode"] }
 solana-instruction = { workspace = true }
 solana-instructions-sysvar = "3.0.0"
+# Each verifier, as a library: its ID and its check.
+vector-ed25519 = { path = "../../programs/ed25519", features = ["no-entrypoint"] }
+vector-mldsa44 = { path = "../../programs/mldsa44", features = ["no-entrypoint"] }
+vector-eip191 = { path = "../../programs/eip191", features = ["no-entrypoint"] }
+vector-falcon512 = { path = "../../programs/falcon512", features = ["no-entrypoint"] }
+vector-secp256k1 = { path = "../../programs/secp256k1", features = ["no-entrypoint"] }
+vector-winternitz = { path = "../../programs/winternitz", features = ["no-entrypoint"] }
+vector-xmss = { path = "../../programs/xmss", features = ["no-entrypoint"] }
 sha2 = "0.10"
+k256 = { version = "0.13", features = ["ecdsa"] }
+sha3 = "0.10"
+ed25519-dalek = "=2.1.1"
 
 [lints]
 workspace = true

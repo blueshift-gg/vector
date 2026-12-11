@@ -2,9 +2,9 @@
 //! `solana_winternitz::SigningKey`: each key permits one signing attempt,
 //! including failed salt sampling.
 
+use crate::{create_initialize_instruction, Scheme};
 use solana_address::Address;
 use solana_instruction::Instruction;
-use vector_core::{create_initialize_instruction, Scheme};
 use vector_winternitz::{verify, IDENTITY_LEN};
 
 /// The Winternitz verifier program.

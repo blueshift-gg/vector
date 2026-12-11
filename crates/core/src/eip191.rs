@@ -1,14 +1,14 @@
 //! EIP-191, through its verifier program: secp256k1 ECDSA in an "Ethereum
 //! Signed Message" envelope. The identity is the 20-byte Ethereum address.
 
+use crate::{
+    advance_vector_digest, create_advance_instructions, create_initialize_instruction, signed,
+    AdvanceSigner, Scheme,
+};
 use k256::ecdsa::{signature::hazmat::PrehashSigner, SigningKey as Secp256k1SigningKey};
 use sha3::{Digest, Keccak256};
 use solana_address::Address;
 use solana_instruction::Instruction;
-use vector_core::{
-    advance_vector_digest, create_advance_instructions, create_initialize_instruction, signed,
-    Scheme,
-};
 use vector_eip191::{verify, IDENTITY_LEN};
 
 /// The EIP-191 verifier program.
@@ -62,14 +62,14 @@ pub fn sign_advance_instructions_secp256k1_eip191(
     valid_until: Option<u64>,
 ) -> Vec<Instruction> {
     let identity = secp256k1_eip191_eth_address(signing_key);
+    let signer = AdvanceSigner::new(&EIP191, &identity);
     let (message, digest) = advance_vector_digest(
-        &EIP191,
+        valid_until,
+        &signer,
         nonce,
-        &identity,
         pre_instructions,
         post_instructions,
         fee_payer,
-        valid_until,
     );
     let (rs, recid) = signing_key
         .sign_prehash(&eip191_envelope_hash(&digest))
@@ -77,5 +77,5 @@ pub fn sign_advance_instructions_secp256k1_eip191(
     let mut signature = [0u8; 65];
     signature[..64].copy_from_slice(&rs.to_bytes());
     signature[64] = recid.to_byte();
-    create_advance_instructions(&EIP191, &identity, &message, &signature, valid_until)
+    create_advance_instructions(valid_until, &message, &[(signer, &signature)])
 }

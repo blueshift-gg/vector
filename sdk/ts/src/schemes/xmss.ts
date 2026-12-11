@@ -1,15 +1,15 @@
 /** DKKW25 generalized XMSS, through its verifier program. Signing state belongs to the caller's persistent signer.
  *
  * A one-time key signs 32 bytes: `signedDigest(digest)`, the SHA-256 of
- * `"vector:" || digest`, where `digest` is `rotatingAdvanceVectorDigest`'s.
+ * `"vector:" || digest`, where `digest` is `advanceVectorDigest`'s.
  */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import * as xmss from "@blueshift-gg/solana-xmss";
 
 import { RejectedError, Scheme, checkEntry } from "../scheme.js";
 import { bytesEqual, concatBytes } from "../bytes.js";
-import { createInitializeInstruction, createMultiAdvanceInstructions } from "../instructions.js";
-import { rotatingAdvanceVectorDigest, signedDigest } from "../digest.js";
+import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
+import { advanceVectorDigest, signedDigest } from "../digest.js";
 
 /** The XMSS verifier program. */
 export const XMSS_VERIFIER = new PublicKey("DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P");
@@ -131,18 +131,16 @@ export function signAdvanceInstructionsXmss(
   feePayer?: PublicKey,
   validUntil?: bigint | number
 ): TransactionInstruction[] {
-  const { message, digest } = rotatingAdvanceVectorDigest(
-    XMSS,
+  const { message, digest } = advanceVectorDigest(
+    { scheme: XMSS, identity, nextKey },
     nonce,
-    identity,
-    nextKey,
     preInstructions,
     postInstructions,
     feePayer,
     validUntil
   );
   const signature = signDigestXmss(signer, digest);
-  return createMultiAdvanceInstructions(
+  return createAdvanceInstructions(
     message,
     [{ scheme: XMSS, identity, nextKey, signature }],
     validUntil

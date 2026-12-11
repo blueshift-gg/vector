@@ -10,7 +10,7 @@ import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { falcon512 as nobleFalcon } from "@noble/post-quantum/falcon.js";
 
 import { Scheme, checkEntry } from "../scheme.js";
-import { createInitializeInstruction, createMultiAdvanceInstructions } from "../instructions.js";
+import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { advanceVectorDigest, signedMessage } from "../digest.js";
 import { readU16LE, writeU16LE } from "../bytes.js";
 
@@ -178,16 +178,15 @@ export function signAdvanceInstructionsFalcon512(
 ): TransactionInstruction[] {
   const identity = falcon512Identity(keypair.publicKey);
   const { message, digest } = advanceVectorDigest(
-    FALCON512,
+    { scheme: FALCON512, identity },
     nonce,
-    identity,
     preInstructions,
     postInstructions,
     feePayer,
     validUntil
   );
   const signature = signDigestFalcon512(keypair, digest);
-  return createMultiAdvanceInstructions(
+  return createAdvanceInstructions(
     message,
     [{ scheme: FALCON512, identity, signature }],
     validUntil

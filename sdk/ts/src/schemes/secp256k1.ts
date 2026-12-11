@@ -6,7 +6,7 @@ import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
 import { Scheme, checkEntry } from "../scheme.js";
-import { createInitializeInstruction, createMultiAdvanceInstructions } from "../instructions.js";
+import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { sha256 } from "../bytes.js";
 import { advanceVectorDigest, signedMessage } from "../digest.js";
 
@@ -67,31 +67,17 @@ export function signAdvanceInstructionsSecp256k1(
 ): TransactionInstruction[] {
   const identity = secp256k1CompressedPubkey(privateKey);
   const { message, digest } = advanceVectorDigest(
-    SECP256K1,
+    { scheme: SECP256K1, identity },
     nonce,
-    identity,
     preInstructions,
     postInstructions,
     feePayer,
     validUntil
   );
   const signature = signDigestSecp256k1(privateKey, digest);
-  return createMultiAdvanceInstructions(
+  return createAdvanceInstructions(
     message,
     [{ scheme: SECP256K1, identity, signature }],
     validUntil
   );
-}
-
-/**
- * Sign an advance with nothing around it. Landing it only moves the nonce,
- * which cancels everything signed against the old one. Its transaction is
- * these instructions and nothing else.
- */
-export function signRevocationInstructionsSecp256k1(
-  privateKey: Uint8Array,
-  nonce: Uint8Array,
-  validUntil?: bigint | number
-): TransactionInstruction[] {
-  return signAdvanceInstructionsSecp256k1(privateKey, nonce, [], [], undefined, validUntil);
 }

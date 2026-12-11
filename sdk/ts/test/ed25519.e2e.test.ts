@@ -18,7 +18,6 @@ import {
   createInitializeEd25519,
   createCloseSubinstruction,
   createPassthroughInstruction,
-  createSystemPassthroughInstruction,
   createWithdrawSubinstruction,
   signAdvanceInstructionsEd25519,
   advanceVectorDigest,
@@ -112,11 +111,7 @@ describe("vector-ed25519", () => {
       feePayer.publicKey,
       withdrawAmount
     );
-    const passthroughIx = createPassthroughInstruction(
-      ED25519,
-      ED25519_IDENTITY,
-      [withdrawSub]
-    );
+    const passthroughIx = createPassthroughInstruction([{ scheme: ED25519, identity: ED25519_IDENTITY }], [withdrawSub]);
     const advanceIx = signAdvanceInstructionsEd25519(
       SIGNER_KEY,
       currentNonce,
@@ -127,14 +122,7 @@ describe("vector-ed25519", () => {
     const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest(
-      ED25519,
-      currentNonce,
-      ED25519_IDENTITY,
-      [],
-      [passthroughIx],
-      feePayer.publicKey
-    ).digest;
+    currentNonce = advanceVectorDigest({ scheme: ED25519, identity: ED25519_IDENTITY }, currentNonce, [], [passthroughIx], feePayer.publicKey).digest;
 
     const after = await connection.getAccountInfo(vectorPda);
     expect(after).not.toBeNull();
@@ -163,11 +151,7 @@ describe("vector-ed25519", () => {
       toPubkey: receiver,
       lamports: 2_000_000,
     });
-    const passthroughIx = createSystemPassthroughInstruction(
-      ED25519,
-      ED25519_IDENTITY,
-      [pay]
-    );
+    const passthroughIx = createPassthroughInstruction([{ scheme: ED25519, identity: ED25519_IDENTITY, system: true }], [pay]);
     const advanceIx = signAdvanceInstructionsEd25519(
       SIGNER_KEY,
       currentNonce,
@@ -176,14 +160,7 @@ describe("vector-ed25519", () => {
       feePayer.publicKey
     );
     await sendTx(connection, [...advanceIx, passthroughIx], [feePayer]);
-    currentNonce = advanceVectorDigest(
-      ED25519,
-      currentNonce,
-      ED25519_IDENTITY,
-      [],
-      [passthroughIx],
-      feePayer.publicKey
-    ).digest;
+    currentNonce = advanceVectorDigest({ scheme: ED25519, identity: ED25519_IDENTITY }, currentNonce, [], [passthroughIx], feePayer.publicKey).digest;
 
     expect(Number(await connection.getBalance(systemPda))).toBe(3_000_000);
     expect(Number(await connection.getBalance(receiver))).toBe(2_000_000);
@@ -191,7 +168,7 @@ describe("vector-ed25519", () => {
 
   test("a signature lands through its validUntil slot, and is refused past it", async () => {
     const slot = BigInt(await connection.getSlot());
-    const passthroughIx = createPassthroughInstruction(ED25519, ED25519_IDENTITY, [
+    const passthroughIx = createPassthroughInstruction([{ scheme: ED25519, identity: ED25519_IDENTITY }], [
       createWithdrawSubinstruction(ED25519, ED25519_IDENTITY, feePayer.publicKey, 1n),
     ]);
     const advanceIx = signAdvanceInstructionsEd25519(
@@ -224,11 +201,7 @@ describe("vector-ed25519", () => {
       ED25519_IDENTITY,
       feePayer.publicKey
     );
-    const passthroughIx = createPassthroughInstruction(
-      ED25519,
-      ED25519_IDENTITY,
-      [closeSub]
-    );
+    const passthroughIx = createPassthroughInstruction([{ scheme: ED25519, identity: ED25519_IDENTITY }], [closeSub]);
     const advanceIx = signAdvanceInstructionsEd25519(
       SIGNER_KEY,
       currentNonce,

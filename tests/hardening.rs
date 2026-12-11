@@ -18,17 +18,14 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
-use vector_adapter::{
-    ed25519_pubkey, secp256k1_eip191_eth_address, sign_advance_instructions_ed25519,
-    sign_advance_instructions_secp256k1_eip191, ED25519, ED25519_VERIFIER, EIP191,
-    SECP256K1_VERIFIER,
-};
 use vector_core::{
-    advance_message, advance_vector_digest, create_advance_instruction,
-    create_advance_instructions, create_close_subinstruction, create_initialize_instruction,
-    create_initialize_nonce_instruction, create_multi_advance_instructions,
-    create_passthrough_instruction, find_vector_pda, signed, signer_digest, AdvanceSigner,
-    NonceAccount, Scheme, VectorAccount, VectorError, NEVER_EXPIRES, PROGRAM_ID,
+    advance_message, advance_vector_digest, create_advance_instructions,
+    create_close_subinstruction, create_initialize_instruction,
+    create_initialize_nonce_instruction, create_passthrough_instruction, ed25519_pubkey,
+    find_vector_pda, secp256k1_eip191_eth_address, sign_advance_instructions_ed25519,
+    sign_advance_instructions_secp256k1_eip191, signed, signer_digest, AdvanceSigner, NonceAccount,
+    PassthroughSigner, Scheme, VectorAccount, VectorError, ED25519, ED25519_VERIFIER, EIP191,
+    PROGRAM_ID, SECP256K1_VERIFIER,
 };
 
 use crate::common::{at, build_vector_account, mollusk, process_transaction, NONCE, RENT};
@@ -76,8 +73,7 @@ impl World {
 
     fn close(&self) -> Instruction {
         create_passthrough_instruction(
-            &ED25519,
-            &self.identity,
+            &[PassthroughSigner::vector(&ED25519, &self.identity)],
             &[create_close_subinstruction(
                 &ED25519,
                 &self.identity,
@@ -106,17 +102,17 @@ impl World {
         sign_over: impl Fn(&[u8; 32]) -> [u8; 64],
     ) -> Vec<Instruction> {
         let signer = AdvanceSigner::new(&ED25519, &self.identity);
-        let message = advance_message(valid_until, &[signer], pre, post, None);
+        let message = advance_message(Some(valid_until), &[signer], pre, post, None);
         let digest = signer_digest(&message, &NONCE, &self.vector, &[]);
         let signature = sign_over(&digest);
         let advance =
-            create_multi_advance_instructions(valid_until, &message, &[(signer, &signature[..])]);
+            create_advance_instructions(Some(valid_until), &message, &[(signer, &signature[..])]);
         [pre.to_vec(), advance, post.to_vec()].concat()
     }
 
     /// A signed advance with nothing around it: `[Verify, Advance]`.
     fn signed_advance(&self) -> Vec<Instruction> {
-        self.advance(NEVER_EXPIRES, &[], |d| self.signs(d))
+        self.advance(u64::MAX, &[], |d| self.signs(d))
     }
 
     /// Run `transaction` over `accounts` in slot 1. A failure changes
@@ -278,8 +274,7 @@ fn eip191_takes_a_wallets_v() {
     let account = build_vector_account(NONCE, &EIP191, &address, 10_000_000_000, &address);
     let receiver = Address::new_unique();
     let post = create_passthrough_instruction(
-        &EIP191,
-        &address,
+        &[PassthroughSigner::vector(&EIP191, &address)],
         &[create_close_subinstruction(&EIP191, &address, &receiver)],
     );
     let advance = sign_advance_instructions_secp256k1_eip191(
@@ -369,7 +364,14 @@ fn ed25519_verify_refuses_small_order_non_canonical_and_off_curve_keys() {
             vector,
             build_vector_account(NONCE, &ED25519, &key, 10_000_000_000, &key),
         )];
-        let (message, digest) = advance_vector_digest(&ED25519, &NONCE, &key, &[], &[], None, None);
+        let (message, digest) = advance_vector_digest(
+            None,
+            &AdvanceSigner::new(&ED25519, &key),
+            &NONCE,
+            &[],
+            &[],
+            None,
+        );
         // No one holds a secret for these keys, and no one needs one: with
         // `s = 0` and `R` a small-order point, the equation a verifier
         // checks holds for about one `R` in eight. Dalek's `verify` is such
@@ -384,7 +386,11 @@ fn ed25519_verify_refuses_small_order_non_canonical_and_off_curve_keys() {
             });
         forged += signature.is_some() as usize;
         let signature = signature.unwrap_or(vec![0; 64]);
-        let transaction = create_advance_instructions(&ED25519, &key, &message, &signature, None);
+        let transaction = create_advance_instructions(
+            None,
+            &message,
+            &[(AdvanceSigner::new(&ED25519, &key), &signature)],
+        );
         let result = process_transaction(
             &mollusk,
             &transaction.iter().collect::<Vec<_>>(),
@@ -451,10 +457,8 @@ fn advance_refuses_a_zeroed_account_of_the_program() {
     // Something before it, where its `Verify` would be: of the zero
     // address, the System program, as the zeroed header says.
     let before = transfer(&world.receiver, &world.receiver, 0);
-    let mut advance = create_advance_instruction(
-        NEVER_EXPIRES,
-        &[AdvanceSigner::new(&ED25519, &world.identity)],
-    );
+    let signer = AdvanceSigner::new(&ED25519, &world.identity);
+    let mut advance = create_advance_instructions(None, &[0; 32], &[(signer, &[])]).remove(1);
     advance.accounts[0].pubkey = zeroed;
     assert_eq!(
         world.run(&[before, advance], &accounts),
@@ -479,7 +483,7 @@ fn advance_refuses_a_signer_with_no_verify_before_it() {
     );
 
     let before = transfer(&world.receiver, &world.receiver, 0);
-    let signed = world.advance_after(std::slice::from_ref(&before), NEVER_EXPIRES, &[], |d| {
+    let signed = world.advance_after(std::slice::from_ref(&before), u64::MAX, &[], |d| {
         world.signs(d)
     });
     let [before, _, advance] = signed.try_into().unwrap();
@@ -528,14 +532,21 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
             &world.identity,
         ),
     )];
-    let (message, digest) =
-        advance_vector_digest(&other, &NONCE, &world.identity, &[], &[], None, None);
-    let mut transaction = create_advance_instructions(
-        &other,
-        &world.identity,
-        &message,
-        &world.signs(&digest),
+    let (message, digest) = advance_vector_digest(
         None,
+        &AdvanceSigner::new(&other, &world.identity),
+        &NONCE,
+        &[],
+        &[],
+        None,
+    );
+    let mut transaction = create_advance_instructions(
+        None,
+        &message,
+        &[(
+            AdvanceSigner::new(&other, &world.identity),
+            &world.signs(&digest),
+        )],
     );
 
     // By its own verifier, which cannot read the key.
@@ -576,10 +587,9 @@ fn advance_refuses_a_verify_about_another_account() {
     ));
 
     let signer = AdvanceSigner::new(&ED25519, &world.identity);
-    let message = advance_message(NEVER_EXPIRES, &[signer], &[], &[], None);
+    let message = advance_message(None, &[signer], &[], &[], None);
     let signature = world.signs(&signer_digest(&message, &NONCE, &twin, &[]));
-    let mut transaction =
-        create_multi_advance_instructions(NEVER_EXPIRES, &message, &[(signer, &signature[..])]);
+    let mut transaction = create_advance_instructions(None, &message, &[(signer, &signature[..])]);
     transaction[0].accounts[0].pubkey = twin;
     assert_eq!(
         world.run(&transaction, &accounts),
@@ -600,7 +610,7 @@ fn advance_refuses_a_digest_of_another_order_of_the_instructions() {
 
     let one = transfer(&world.receiver, &world.receiver, 1);
     let two = transfer(&world.receiver, &world.receiver, 2);
-    let signed = world.advance(NEVER_EXPIRES, &[one, two], |d| world.signs(d));
+    let signed = world.advance(u64::MAX, &[one, two], |d| world.signs(d));
     assert_eq!(
         world.run(&signed, &accounts),
         TransactionProgramResult::Success

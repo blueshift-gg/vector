@@ -1,14 +1,14 @@
 //! ML-DSA-44 with an empty FIPS 204 context, through its verifier program.
-//! Sign with an external signer: sign [`signed`](vector_core::signed) of the
+//! Sign with an external signer: sign [`signed`](crate::signed) of the
 //! digest.
 //!
 //! The account stores the public key prepared, [`mldsa44_identity`]: 20,544
 //! bytes, which the verifier expands on chain as the account is created
 //! ([`create_initialize_mldsa44`]).
 
+use crate::{create_initialize_from_instructions, Scheme, SYSTEM_PROGRAM_ID};
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
-use vector_core::{create_initialize_from_instructions, Scheme, SYSTEM_PROGRAM_ID};
 
 /// The ML-DSA-44 verifier program, and the lengths of a public key and of
 /// the identity.

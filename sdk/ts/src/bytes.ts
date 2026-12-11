@@ -40,12 +40,3 @@ export const VALID_UNTIL_LEN = 8;
 
 /** A `validUntil` that never expires: `u64::MAX`. */
 export const NEVER_EXPIRES = 0xffff_ffff_ffff_ffffn;
-
-/** `validUntil` as the 8 bytes the digest and the instruction data carry. */
-export function validUntilBytes(validUntil: bigint | number = NEVER_EXPIRES): Uint8Array {
-  const value = BigInt(validUntil);
-  if (value < 0n || value > NEVER_EXPIRES) throw new Error("validUntil must fit a u64");
-  const bytes = new Uint8Array(VALID_UNTIL_LEN);
-  writeU64LE(bytes, value, 0);
-  return bytes;
-}

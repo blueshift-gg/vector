@@ -3,7 +3,6 @@
  * header, and PDA derivation.
  */
 import { Connection, PublicKey } from "@solana/web3.js";
-import { ed25519 } from "@noble/curves/ed25519.js";
 
 import { concatBytes, readU64LE, sha256 } from "./bytes.js";
 
@@ -66,8 +65,7 @@ export type Entry = { digest: Uint8Array; nextKey?: Uint8Array; signature: Uint8
 
 /**
  * A signing scheme: the verifier program that checks its signatures, and
- * that program's check, for verifying offline. Mirrors the `Scheme` struct
- * in the Rust `vector-core` crate.
+ * that program's check, for verifying offline.
  */
 export interface Scheme {
   /** The verifier program. An account's address commits to it. */
@@ -260,20 +258,11 @@ function findProgramAddressSync(
   for (let bump = 255; bump >= 0; bump--) {
     buf[bumpOffset] = bump;
     const hash = sha256(buf);
-    if (!isOnCurve(hash)) {
+    if (!PublicKey.isOnCurve(hash)) {
       return [new PublicKey(hash), bump];
     }
   }
   throw new Error("Unable to find a viable PDA bump seed");
-}
-
-function isOnCurve(point: Uint8Array): boolean {
-  try {
-    ed25519.Point.fromBytes(point);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 // ── Query ────────────────────────────────────────────────────────────

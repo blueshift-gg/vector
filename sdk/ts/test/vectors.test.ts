@@ -20,18 +20,17 @@ import {
   AdvanceSigner,
   advanceMessage,
   advanceVectorDigest,
-  createMultiAdvanceInstructions,
+  createAdvanceInstructions,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   findSystemPda,
   findVectorPda,
-  rotatingAdvanceVectorDigest,
   signedNonce,
   signerDigest,
   vectorSeed,
-  verifyAdvanceSignature,
   verifyAdvanceTransaction,
 } from "../src/index.js";
+import { verifyAdvanceSignature } from "./helpers.js";
 
 const SCHEMES = [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS];
 
@@ -75,12 +74,12 @@ const signers: AdvanceSigner[] = listed.map((s: any) => ({
 }));
 const signedOver = (s: any) =>
   s.scheme === ED25519 ? signedNonce(nonceAccountNonce, s.nonce) : s.nonce;
-const passthrough = createPassthroughInstruction(ED25519, listed[0].identity, [
+const passthrough = createPassthroughInstruction([{ scheme: ED25519, identity: listed[0].identity }], [
   createWithdrawSubinstruction(ED25519, listed[0].identity, feePayer, 1_000n),
 ]);
 
 const message = advanceMessage(signers, [], [passthrough], feePayer, validUntil);
-const instructions = createMultiAdvanceInstructions(
+const instructions = createAdvanceInstructions(
   message,
   listed.map((s: any, i: number) => ({ ...signers[i], signature: s.signature })),
   validUntil
@@ -109,16 +108,8 @@ test("every scheme's account, digest and instruction bytes match Rust", () => {
     );
     const alone =
       s.nextKey.length === 0
-        ? advanceVectorDigest(s.scheme, s.nonce, s.identity, [], [passthrough], feePayer).digest
-        : rotatingAdvanceVectorDigest(
-            s.scheme,
-            s.nonce,
-            s.identity,
-            s.nextKey,
-            [],
-            [passthrough],
-            feePayer
-          ).digest;
+        ? advanceVectorDigest({ scheme: s.scheme, identity: s.identity }, s.nonce, [], [passthrough], feePayer).digest
+        : advanceVectorDigest({ scheme: s.scheme, identity: s.identity, nextKey: s.nextKey }, s.nonce, [], [passthrough], feePayer).digest;
     expect(hex(alone)).toBe(s.json.aloneDigest);
   }
 });

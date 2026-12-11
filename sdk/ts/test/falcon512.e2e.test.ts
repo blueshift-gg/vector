@@ -88,14 +88,7 @@ describe("vector-falcon512", () => {
     const tx = advanceIx;
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest(
-      FALCON512,
-      currentNonce,
-      FALCON_IDENTITY,
-      [],
-      [],
-      feePayer.publicKey
-    ).digest;
+    currentNonce = advanceVectorDigest({ scheme: FALCON512, identity: FALCON_IDENTITY }, currentNonce, [], [], feePayer.publicKey).digest;
 
     const account = await fetchVectorAccount(
       connection,
@@ -148,11 +141,7 @@ describe("vector-falcon512", () => {
       feePayer.publicKey,
       withdrawAmount
     );
-    const passthroughIx = createPassthroughInstruction(
-      FALCON512,
-      FALCON_IDENTITY,
-      [withdrawSub]
-    );
+    const passthroughIx = createPassthroughInstruction([{ scheme: FALCON512, identity: FALCON_IDENTITY }], [withdrawSub]);
     const advanceIx = signAdvanceInstructionsFalcon512(
       FALCON_KP,
       currentNonce,
@@ -163,14 +152,7 @@ describe("vector-falcon512", () => {
     const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest(
-      FALCON512,
-      currentNonce,
-      FALCON_IDENTITY,
-      [],
-      [passthroughIx],
-      feePayer.publicKey
-    ).digest;
+    currentNonce = advanceVectorDigest({ scheme: FALCON512, identity: FALCON_IDENTITY }, currentNonce, [], [passthroughIx], feePayer.publicKey).digest;
 
     const after = await connection.getAccountInfo(vectorPda);
     expect(after).not.toBeNull();
@@ -185,11 +167,7 @@ describe("vector-falcon512", () => {
       FALCON_IDENTITY,
       feePayer.publicKey
     );
-    const passthroughIx = createPassthroughInstruction(
-      FALCON512,
-      FALCON_IDENTITY,
-      [closeSub]
-    );
+    const passthroughIx = createPassthroughInstruction([{ scheme: FALCON512, identity: FALCON_IDENTITY }], [closeSub]);
     const advanceIx = signAdvanceInstructionsFalcon512(
       FALCON_KP,
       currentNonce,

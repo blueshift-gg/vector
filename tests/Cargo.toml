@@ -15,7 +15,6 @@ path = "lib.rs"
 [dev-dependencies]
 sha2 = "0.10"
 vector-core = { path = "../crates/core" }
-vector-adapter = { path = "../crates/adapter" }
 vector-ed25519 = { path = "../programs/ed25519", features = ["no-entrypoint"] }
 vector-mldsa44 = { path = "../programs/mldsa44", features = ["no-entrypoint"] }
 vector-falcon512 = { path = "../programs/falcon512", features = ["no-entrypoint"] }

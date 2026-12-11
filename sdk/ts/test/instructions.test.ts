@@ -78,7 +78,7 @@ test("passthrough preserves external signers", () => {
     ],
     data: new Uint8Array(),
   });
-  const outer = createPassthroughInstruction(ED25519, identity, [nested]);
+  const outer = createPassthroughInstruction([{ scheme: ED25519, identity }], [nested]);
   expect(outer.keys.slice(3)).toEqual([
     { pubkey: pda, isSigner: false, isWritable: false },
     { pubkey: cosigner, isSigner: true, isWritable: true },

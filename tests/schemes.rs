@@ -9,16 +9,13 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
-use vector_adapter::{
-    ED25519, EIP191, FALCON512, FALCON512_PUBKEY_LEN, FALCON512_SIGNATURE_LEN, MLDSA44,
-    MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS, XMSS_PUBLIC_KEY_LEN,
-};
 use vector_core::{
-    create_advance_instruction, create_initialize_instruction, create_passthrough_instruction,
-    find_system_pda, find_vector_pda, vector_seed, AdvanceSigner, NonceAccount, Scheme,
-    VectorAccount, VectorError, CLOSE_DISCRIMINATOR, INITIALIZE_DISCRIMINATOR,
-    INITIALIZE_NONCE_DISCRIMINATOR, MAX_PASSTHROUGH_SIGNERS, MAX_PERMITTED_DATA_INCREASE,
-    NEVER_EXPIRES, PROGRAM_ID,
+    create_advance_instructions, create_initialize_instruction, create_passthrough_instruction,
+    find_system_pda, find_vector_pda, vector_seed, AdvanceSigner, NonceAccount, PassthroughSigner,
+    Scheme, VectorAccount, VectorError, CLOSE_DISCRIMINATOR, ED25519, EIP191, FALCON512,
+    FALCON512_PUBKEY_LEN, FALCON512_SIGNATURE_LEN, INITIALIZE_DISCRIMINATOR,
+    INITIALIZE_NONCE_DISCRIMINATOR, MAX_PASSTHROUGH_SIGNERS, MAX_PERMITTED_DATA_INCREASE, MLDSA44,
+    MLDSA44_IDENTITY_LEN, PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS, XMSS_PUBLIC_KEY_LEN,
 };
 
 use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
@@ -142,7 +139,8 @@ fn advance_refuses_an_account_that_is_not_a_vector_account() {
     let (system_program, _) = keyed_account_for_system_program();
     let (from, to) = (Address::new_unique(), Address::new_unique());
     let before = transfer(&from, &to, 1);
-    let advance = create_advance_instruction(NEVER_EXPIRES, &[AdvanceSigner::new(&ED25519, &KEY)]);
+    let signer = AdvanceSigner::new(&ED25519, &KEY);
+    let advance = create_advance_instructions(None, &[0; 32], &[(signer, &[])]).remove(1);
 
     let mut foreign = build_vector_account(NONCE, &ED25519, &KEY, 10_000_000, &KEY);
     foreign.owner = Address::new_unique();
@@ -176,7 +174,7 @@ fn advance_refuses_an_account_that_is_not_a_vector_account() {
     // Nor does a passthrough act for a zeroed account.
     let zeroed = Account::new(10_000_000, account_len(&KEY), &PROGRAM_ID);
     mollusk.process_and_validate_instruction(
-        &create_passthrough_instruction(&ED25519, &KEY, &[]),
+        &create_passthrough_instruction(&[PassthroughSigner::vector(&ED25519, &KEY)], &[]),
         &[(vector, zeroed)],
         &[Check::err(VectorError::NotAdvanced.into())],
     );

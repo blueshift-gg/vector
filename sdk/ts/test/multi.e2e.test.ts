@@ -32,8 +32,8 @@ import {
   falcon512Keygen,
   signDigestFalcon512,
   createInitializeNonceInstruction,
-  createMultiAdvanceInstructions,
-  createMultiPassthroughInstruction,
+  createAdvanceInstructions,
+  createPassthroughInstruction,
   createWithdrawSubinstruction,
   ed25519Identity,
   secp256k1CompressedPubkey,
@@ -122,7 +122,7 @@ describe("vector-multi", () => {
     ]);
     const nonce = await fetchNonceAccount(connection, nonceAccount.publicKey);
 
-    const passthrough = createMultiPassthroughInstruction(
+    const passthrough = createPassthroughInstruction(
       [
         { scheme: ED25519, identity: ALICE },
         { scheme: SECP256K1, identity: BOB },
@@ -143,7 +143,7 @@ describe("vector-multi", () => {
     const carolDigest = signerDigest(message, carol.nonce, carolPda);
     // Each signer's `Verify`, where its verifier checks its signature, then
     // the advance.
-    const advance = createMultiAdvanceInstructions(message, [
+    const advance = createAdvanceInstructions(message, [
       { ...signers[0], signature: signDigestEd25519(ALICE_KEY, aliceDigest) },
       { ...signers[1], signature: signDigestSecp256k1(BOB_KEY, bobDigest) },
       { ...signers[2], signature: signDigestEip191(CAROL_KEY, carolDigest) },
@@ -224,7 +224,7 @@ describe("vector-multi", () => {
       signerDigest(message, bob.nonce, bobPda),
       signerDigest(message, dave.nonce, davePda),
     ];
-    const advance = createMultiAdvanceInstructions(message, [
+    const advance = createAdvanceInstructions(message, [
       { ...signers[0], signature: signDigestEd25519(ALICE_KEY, digests[0]) },
       { ...signers[1], signature: signDigestSecp256k1(BOB_KEY, digests[1]) },
       { ...signers[2], signature: signDigestFalcon512(DAVE_KP, digests[2]) },

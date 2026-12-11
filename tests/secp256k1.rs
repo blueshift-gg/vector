@@ -3,13 +3,11 @@
 use mollusk_svm::{program::keyed_account_for_system_program, result::Check};
 use solana_account::Account;
 use solana_address::Address;
-use vector_adapter::{
-    create_initialize_secp256k1_ecdsa, secp256k1_compressed_pubkey,
-    sign_advance_instructions_secp256k1_ecdsa, SECP256K1,
-};
 use vector_core::{
-    advance_vector_digest, create_close_subinstruction, create_passthrough_instruction,
-    create_withdraw_subinstruction, find_vector_pda, PROGRAM_ID,
+    advance_vector_digest, create_close_subinstruction, create_initialize_secp256k1_ecdsa,
+    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda,
+    secp256k1_compressed_pubkey, sign_advance_instructions_secp256k1_ecdsa, AdvanceSigner,
+    PassthroughSigner, PROGRAM_ID, SECP256K1,
 };
 
 use crate::common::{
@@ -69,8 +67,14 @@ fn advance_empty() {
 
     let advance_ixs = sign_advance_instructions_secp256k1_ecdsa(&key, &NONCE, &[], &[], None, None);
 
-    let (_, next_nonce) =
-        advance_vector_digest(&SECP256K1, &NONCE, &identity, &[], &[], None, None);
+    let (_, next_nonce) = advance_vector_digest(
+        None,
+        &AdvanceSigner::new(&SECP256K1, &identity),
+        &NONCE,
+        &[],
+        &[],
+        None,
+    );
     let expected_vector_data = expected_advanced_data(next_nonce, &SECP256K1, &identity, &identity);
 
     let accounts = vec![(vector, vector_account)];
@@ -114,7 +118,10 @@ fn close_via_advance() {
     );
 
     let close_sub = create_close_subinstruction(&SECP256K1, &identity, &eoa);
-    let passthrough_ix = create_passthrough_instruction(&SECP256K1, &identity, &[close_sub]);
+    let passthrough_ix = create_passthrough_instruction(
+        &[PassthroughSigner::vector(&SECP256K1, &identity)],
+        &[close_sub],
+    );
     let advance_ixs = sign_advance_instructions_secp256k1_ecdsa(
         &key,
         &NONCE,
@@ -169,7 +176,10 @@ fn withdraw_via_advance() {
     );
 
     let withdraw_sub = create_withdraw_subinstruction(&SECP256K1, &identity, &eoa, withdraw_amount);
-    let passthrough_ix = create_passthrough_instruction(&SECP256K1, &identity, &[withdraw_sub]);
+    let passthrough_ix = create_passthrough_instruction(
+        &[PassthroughSigner::vector(&SECP256K1, &identity)],
+        &[withdraw_sub],
+    );
     let advance_ixs = sign_advance_instructions_secp256k1_ecdsa(
         &key,
         &NONCE,

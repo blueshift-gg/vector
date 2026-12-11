@@ -7,11 +7,11 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use vector_adapter::{ed25519_pubkey, sign_advance_instructions_ed25519, ED25519};
 use vector_core::{
-    advance_message, create_multi_advance_instructions, create_passthrough_instruction,
-    create_withdraw_subinstruction, find_vector_pda, signer_digest, AdvanceSigner, Scheme,
-    VectorError, NEVER_EXPIRES,
+    advance_message, create_advance_instructions, create_passthrough_instruction,
+    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda,
+    sign_advance_instructions_ed25519, signer_digest, AdvanceSigner, PassthroughSigner, Scheme,
+    VectorError, ED25519,
 };
 
 use crate::common::{
@@ -58,14 +58,14 @@ impl World {
     /// A `Passthrough` withdrawing `lamports` from the account to the receiver.
     fn withdraw(&self, scheme: &Scheme, identity: &[u8], lamports: u64) -> Instruction {
         let withdraw = create_withdraw_subinstruction(scheme, identity, &self.receiver, lamports);
-        create_passthrough_instruction(scheme, identity, &[withdraw])
+        create_passthrough_instruction(&[PassthroughSigner::vector(scheme, identity)], &[withdraw])
     }
 
     /// Alice and Bob sign one `Advance`; each then withdraws from their own
     /// account. Returns the transaction, `[Alice's Verify, Bob's Verify,
     /// Advance, withdraw, withdraw]`, and their two digests.
     fn alice_and_bob(&self) -> (Vec<Instruction>, [u8; 32], [u8; 32]) {
-        self.alice_and_bob_until(NEVER_EXPIRES)
+        self.alice_and_bob_until(u64::MAX)
     }
 
     /// [`Self::alice_and_bob`], good through slot `valid_until`.
@@ -77,7 +77,7 @@ impl World {
             self.withdraw(&ED25519, &bob, 2_000_000_000),
         ];
         let message = advance_message(
-            valid_until,
+            Some(valid_until),
             &[
                 AdvanceSigner::new(&ED25519, &alice),
                 AdvanceSigner::new(&ED25519, &bob),
@@ -94,8 +94,8 @@ impl World {
             .sign(&vector_core::signed(&alice_digest))
             .to_bytes();
         let bob_signature = self.bob.sign(&vector_core::signed(&bob_digest)).to_bytes();
-        let mut transaction = create_multi_advance_instructions(
-            valid_until,
+        let mut transaction = create_advance_instructions(
+            Some(valid_until),
             &message,
             &[
                 (AdvanceSigner::new(&ED25519, &alice), &alice_signature[..]),
@@ -270,7 +270,10 @@ fn advance_errors() {
     // Called from inside another instruction, where the instruction list is
     // not the caller's.
     let alice = ed25519_pubkey(&world.alice);
-    let outer = create_passthrough_instruction(&ED25519, &alice, &[transaction[ADVANCE].clone()]);
+    let outer = create_passthrough_instruction(
+        &[PassthroughSigner::vector(&ED25519, &alice)],
+        &[transaction[ADVANCE].clone()],
+    );
     let mut by_cpi = sign_advance_instructions_ed25519(
         &world.alice,
         &NONCE,

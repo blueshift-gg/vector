@@ -29,10 +29,9 @@ import {
   xmssNextKey,
   signAdvanceInstructionsWinternitz,
   signAdvanceInstructionsXmss,
-  verifyAdvanceSignature,
   RejectedError,
 } from "../src/index.js";
-import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
+import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx, verifyAdvanceSignature } from "./helpers.js";
 
 const fill = (bytes: Uint8Array) => {
   crypto.getRandomValues(bytes);
@@ -87,7 +86,7 @@ describe("vector-rotating", () => {
       const { nonce } = await fetchVectorAccount(connection, WINTERNITZ, identity);
       const post = withdraw
         ? [
-            createPassthroughInstruction(WINTERNITZ, identity, [
+            createPassthroughInstruction([{ scheme: WINTERNITZ, identity }], [
               createWithdrawSubinstruction(WINTERNITZ, identity, feePayer.publicKey, 1_000n),
             ]),
           ]
@@ -118,7 +117,7 @@ describe("vector-rotating", () => {
 
     const { nonce } = await fetchVectorAccount(connection, WINTERNITZ, identity);
     // Key 2's one signature: a close.
-    const close = createPassthroughInstruction(WINTERNITZ, identity, [
+    const close = createPassthroughInstruction([{ scheme: WINTERNITZ, identity }], [
       createCloseSubinstruction(WINTERNITZ, identity, feePayer.publicKey),
     ]);
     const advance = signAdvanceInstructionsWinternitz(
@@ -213,7 +212,7 @@ describe("vector-rotating", () => {
 
     // Leaf 4 rotates to the second key, with a withdrawal; its counter
     // starts at 0.
-    const withdraw = createPassthroughInstruction(XMSS, identity, [
+    const withdraw = createPassthroughInstruction([{ scheme: XMSS, identity }], [
       createWithdrawSubinstruction(XMSS, identity, feePayer.publicKey, 1_000n),
     ]);
     a = await advance(first, 4, xmssNextKey(secondKey, 0), [withdraw]);

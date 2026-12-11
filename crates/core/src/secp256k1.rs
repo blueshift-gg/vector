@@ -2,14 +2,14 @@
 //! 33-byte sec1-compressed pubkey, verified via standard ECDSA (no envelope,
 //! no recovery byte).
 
+use crate::{
+    advance_vector_digest, create_advance_instructions, create_initialize_instruction, signed,
+    AdvanceSigner, Scheme,
+};
 use k256::ecdsa::{signature::hazmat::PrehashSigner, SigningKey as Secp256k1SigningKey};
 use sha2::{Digest, Sha256};
 use solana_address::Address;
 use solana_instruction::Instruction;
-use vector_core::{
-    advance_vector_digest, create_advance_instructions, create_initialize_instruction, signed,
-    Scheme,
-};
 use vector_secp256k1::{verify, IDENTITY_LEN};
 
 /// The plain secp256k1 ECDSA verifier program.
@@ -49,18 +49,18 @@ pub fn sign_advance_instructions_secp256k1_ecdsa(
     valid_until: Option<u64>,
 ) -> Vec<Instruction> {
     let identity = secp256k1_compressed_pubkey(signing_key);
+    let signer = AdvanceSigner::new(&SECP256K1, &identity);
     let (message, digest) = advance_vector_digest(
-        &SECP256K1,
+        valid_until,
+        &signer,
         nonce,
-        &identity,
         pre_instructions,
         post_instructions,
         fee_payer,
-        valid_until,
     );
     let (signature, _recid) = signing_key
         .sign_prehash(&Sha256::digest(signed(&digest)))
         .expect("secp256k1 signing failed");
     let signature = signature.to_bytes();
-    create_advance_instructions(&SECP256K1, &identity, &message, &signature, valid_until)
+    create_advance_instructions(valid_until, &message, &[(signer, &signature)])
 }

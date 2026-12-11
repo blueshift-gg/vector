@@ -17,14 +17,12 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
-use vector_adapter::{
-    ed25519_pubkey, sign_advance_instructions_ed25519, ED25519, FALCON512_VERIFIER,
-};
 use vector_core::{
     create_initialize_from_instructions, create_initialize_instruction,
     create_initialize_nonce_instruction, create_passthrough_instruction,
-    create_withdraw_subinstruction, find_system_pda, find_vector_pda, vector_seed, Scheme,
-    VectorAccount, VectorError, PROGRAM_ID,
+    create_withdraw_subinstruction, ed25519_pubkey, find_system_pda, find_vector_pda,
+    sign_advance_instructions_ed25519, vector_seed, PassthroughSigner, Scheme, VectorAccount,
+    VectorError, ED25519, FALCON512_VERIFIER, PROGRAM_ID,
 };
 
 use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
@@ -445,8 +443,7 @@ fn an_unfinished_account_acts_for_no_one() {
     let accounts = [(vector, account), (receiver, Account::default())];
 
     let passthrough = create_passthrough_instruction(
-        &ED25519,
-        &identity,
+        &[PassthroughSigner::vector(&ED25519, &identity)],
         &[create_withdraw_subinstruction(
             &ED25519, &identity, &receiver, 1,
         )],
