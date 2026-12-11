@@ -41,7 +41,8 @@ pub const SECP256K1_PRIVKEY: [u8; 32] = [
 ];
 
 /// Each verifier program, and its ELF.
-const VERIFIERS: [(Address, &str); 7] = [
+const VERIFIERS: [(Address, &str); 8] = [
+    (vector_mayo2::ID, "../target/deploy/vector_mayo2"),
     (ED25519, "../target/deploy/vector_ed25519"),
     (MLDSA44, "../target/deploy/vector_mldsa44"),
     (FALCON512, "../target/deploy/vector_falcon512"),

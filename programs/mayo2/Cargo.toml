@@ -1,0 +1,21 @@
+[package]
+name = "vector-mayo2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MAYO-2 verifier for Vector accounts"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+no-entrypoint = []
+
+[dependencies]
+pinocchio = { workspace = true, features = ["cpi"] }
+solana-address = { workspace = true, features = ["decode"] }
+solana-mayo2 = { workspace = true }
+vector-verifier = { workspace = true }
+
+[lints]
+workspace = true

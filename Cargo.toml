@@ -4,6 +4,7 @@ members = [
     "programs/vector",
     "programs/ed25519",
     "programs/mldsa44",
+    "programs/mayo2",
     "programs/falcon512",
     "programs/secp256k1",
     "programs/eip191",
@@ -23,6 +24,7 @@ default-members = [
     "programs/vector",
     "programs/ed25519",
     "programs/mldsa44",
+    "programs/mayo2",
     "programs/falcon512",
     "programs/secp256k1",
     "programs/eip191",
@@ -47,6 +49,7 @@ pinocchio-system = "0.6.1"
 brine-ed25519 = { version = "0.7.0", features = ["fast-sha512"] }
 solana-falcon512 = "0.2.1"
 solana-ml-dsa = "0.2.0"
+solana-mayo2 = "0.0.1"
 solana-winternitz = { version = "0.3.0", default-features = false }
 solana-xmss = { version = "0.1.0", default-features = false }
 solana-secp256k1 = "0.2.1"
@@ -64,6 +67,9 @@ codegen-units = 1
 overflow-checks = false
 
 [profile.release.package.solana-ml-dsa]
+overflow-checks = false
+
+[profile.release.package.solana-mayo2]
 overflow-checks = false
 
 [profile.release.package.solana-shake]
@@ -89,3 +95,5 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"
 # Temporary: until solana-ml-dsa 0.2.0 is published (blueshift-gg/solana-ml-dsa#6).
 [patch.crates-io]
 solana-ml-dsa = { git = "https://github.com/blueshift-gg/solana-ml-dsa", rev = "5a9aec2" }
+# Proof of concept: `prepare_range_into`, not yet in a release.
+solana-mayo2 = { path = "../solana-mayo2-window" }
