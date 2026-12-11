@@ -7,7 +7,7 @@
  * install only if missing; subsequent imports are no-ops. Needs a validator:
  * `bun run validator`.
  */
-import { expect } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import {
   PublicKey,
   Connection,
@@ -31,9 +31,14 @@ import {
 import {
   V1Limits,
   advanceMessage,
+  createCloseSubinstruction,
+  createInitializeInstruction,
   createV1Transaction,
+  createWithdrawSubinstruction,
   fetchVectorAccount,
+  findVectorPda,
   createPassthroughInstruction,
+  signAdvanceInstructions,
 } from "../src/index.js";
 
 // ── PublicKey shims (spl-token@0.4 expects v1 API) ─────────────────────
@@ -126,7 +131,7 @@ export async function sendTx(
  * the vector PDA to an EOA, mints, and hands it back — all authorised by a
  * single signed `advance` whose message commits to a sibling `passthrough`
  * (running the PDA→EOA `set_authority` CPI) plus the `mint_to` + EOA→PDA
- * `set_authority` post-instructions. Mirrors the Rust `run_round_trip_spl`.
+ * `set_authority` post-instructions. Mirrors the Rust `Key::round_trip_spl`.
  * Returns the advanced nonce.
  *
  * `signAdvance` is the scheme's signer closure already bound to its key and
@@ -238,4 +243,115 @@ export async function splMintAuthorityRoundTrip(
   expect(mintInfo.mintAuthority!.toBase58()).toBe(vectorPda.toBase58());
 
   return nextNonce;
+}
+
+/**
+ * The tests every scheme with one fixed key shares, as `vector-<name>`:
+ * initialize, an empty advance, the SPL round trip, a withdrawal and a close,
+ * in that order on one account. `sign` signs an advance's message with the
+ * key of `identity`.
+ */
+export function describeScheme(
+  name: string,
+  scheme: PublicKey,
+  identity: Uint8Array,
+  sign: (message: Uint8Array) => Uint8Array
+): void {
+  describe(`vector-${name}`, () => {
+    let connection: Connection;
+    let feePayer: Keypair;
+    let currentNonce: Uint8Array;
+    const [vectorPda, vectorBump] = findVectorPda(scheme, identity);
+
+    /** A signed advance at the current nonce, and the nonce it moves to. */
+    const signAdvance = (
+      pre: TransactionInstruction[],
+      post: TransactionInstruction[],
+      nonce = currentNonce
+    ) =>
+      signAdvanceInstructions({ scheme, identity, nonce }, sign, pre, post, feePayer.publicKey);
+    const nextNonce = (post: TransactionInstruction[]) =>
+      advanceMessage([{ scheme, identity, nonce: currentNonce }], [], post, feePayer.publicKey);
+
+    beforeAll(async () => {
+      connection = new Connection(RPC_URL, { commitment: "confirmed", wsEndpoint: WS_URL });
+      feePayer = await Keypair.fromSeed(FEE_PAYER_SEED);
+    });
+
+    afterAll(() => {
+      (connection as any)._rpcWebSocket?.close();
+    });
+
+    test(`initialize ${name} vector account`, async () => {
+      await sendTx(
+        connection,
+        [createInitializeInstruction(feePayer.publicKey, scheme, identity)],
+        [feePayer]
+      );
+
+      const account = await fetchVectorAccount(connection, scheme, identity);
+      expect(account.bump).toBe(vectorBump);
+      currentNonce = new Uint8Array(account.nonce);
+    });
+
+    // The verifier program checks the signature in `Verify`; the advance
+    // checks that it did.
+    test("advance with empty payload", async () => {
+      await sendTx(connection, signAdvance([], []), [feePayer]);
+      currentNonce = nextNonce([]);
+
+      const account = await fetchVectorAccount(connection, scheme, identity);
+      expect(account.nonce).toEqual(currentNonce);
+    });
+
+    test("advance round-trips SPL mint authority", async () => {
+      currentNonce = await splMintAuthorityRoundTrip(
+        connection,
+        feePayer,
+        scheme,
+        identity,
+        vectorPda,
+        currentNonce,
+        (nonce, pre, post) => signAdvance(pre, post, nonce)
+      );
+    });
+
+    test("withdraw lamports via advance", async () => {
+      // A new account holds exactly its rent, and `withdraw` takes only what
+      // is above it. So top the account up first.
+      await sendTx(
+        connection,
+        [
+          SystemProgram.transfer({
+            fromPubkey: feePayer.publicKey,
+            toPubkey: vectorPda,
+            lamports: 5_000_000,
+          }),
+        ],
+        [feePayer]
+      );
+      const before = (await connection.getAccountInfo(vectorPda))!.lamports;
+      const amount = 1_000n;
+
+      const passthrough = createPassthroughInstruction(
+        [{ scheme, identity }],
+        [createWithdrawSubinstruction(scheme, identity, feePayer.publicKey, amount)]
+      );
+      await sendTx(connection, [...signAdvance([], [passthrough]), passthrough], [feePayer]);
+      currentNonce = nextNonce([passthrough]);
+
+      const after = (await connection.getAccountInfo(vectorPda))!.lamports;
+      expect(Number(after)).toBe(Number(before) - Number(amount));
+    });
+
+    test(`close ${name} vector account via advance`, async () => {
+      const passthrough = createPassthroughInstruction(
+        [{ scheme, identity }],
+        [createCloseSubinstruction(scheme, identity, feePayer.publicKey)]
+      );
+      await sendTx(connection, [...signAdvance([], [passthrough]), passthrough], [feePayer]);
+
+      expect(await connection.getAccountInfo(vectorPda)).toBeNull();
+    });
+  });
 }

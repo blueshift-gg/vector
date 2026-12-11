@@ -2,12 +2,11 @@
  * Plain secp256k1 ECDSA, through its verifier program. The identity is the
  * 33-byte compressed public key.
  */
-import { PublicKey, TransactionInstruction } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
-import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
 import { sha256 } from "../bytes.js";
-import { advanceMessage, signed } from "../message.js";
+import { signed } from "../message.js";
 
 /** Plain secp256k1 ECDSA. The identity is the 33-byte compressed pubkey. */
 export const SECP256K1 = new PublicKey("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
@@ -18,52 +17,9 @@ export function secp256k1CompressedPubkey(privateKey: Uint8Array): Uint8Array {
 }
 
 /**
- * Initialize a plain-secp256k1 vector account. `compressedPubkey` is the
- * 33-byte sec1-compressed pubkey.
- */
-export function createInitializeSecp256k1(
-  payer: PublicKey,
-  compressedPubkey: Uint8Array
-): TransactionInstruction {
-  return createInitializeInstruction(payer, SECP256K1, compressedPubkey);
-}
-
-/**
  * Sign an advance's message (`advanceMessage`) with a plain secp256k1 key: the
- * 64-byte `(r, s)` over the SHA-256 of `"vector:" || message`. For an advance
- * with several signers.
+ * 64-byte `(r, s)` over the SHA-256 of `"vector:" || message`.
  */
 export function signMessageSecp256k1(privateKey: Uint8Array, message: Uint8Array): Uint8Array {
   return secp256k1.sign(sha256(signed(message)), privateKey).toBytes("compact");
-}
-
-/**
- * Sign an advance with a plain secp256k1 key: its `Verify`, then the advance, to put
- * together after `preInstructions`. Put any passthrough among
- * `preInstructions` or `postInstructions`, so the signature covers it.
- * @param privateKey 32-byte secp256k1 private key
- * @param validUntil last slot the signature may land in; default never expires
- */
-export function signAdvanceInstructionsSecp256k1(
-  privateKey: Uint8Array,
-  nonce: Uint8Array,
-  preInstructions: TransactionInstruction[],
-  postInstructions: TransactionInstruction[],
-  feePayer?: PublicKey,
-  validUntil?: bigint | number
-): TransactionInstruction[] {
-  const identity = secp256k1CompressedPubkey(privateKey);
-  const message = advanceMessage(
-    [{ scheme: SECP256K1, identity, nonce }],
-    preInstructions,
-    postInstructions,
-    feePayer,
-    validUntil
-  );
-  const signature = signMessageSecp256k1(privateKey, message);
-  return createAdvanceInstructions(
-    message,
-    [{ scheme: SECP256K1, identity, signature }],
-    validUntil
-  );
 }

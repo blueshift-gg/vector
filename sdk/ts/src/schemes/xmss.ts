@@ -3,11 +3,10 @@
  * A one-time key signs 32 bytes: `signedHash(message)`, the SHA-256 of
  * `"vector:" || message`, where `message` is `advanceMessage`'s.
  */
-import { PublicKey, TransactionInstruction } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 
-import { concatBytes } from "../bytes.js";
-import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
-import { advanceMessage, signedHash } from "../message.js";
+import { concatBytes, view } from "../bytes.js";
+import { signedHash } from "../message.js";
 
 /** Length of an XMSS public key. */
 export const XMSS_PUBLIC_KEY_LEN = 41;
@@ -38,7 +37,7 @@ export function xmssNextKey(publicKey: Uint8Array, nextLeaf: number): Uint8Array
     throw new Error(`XMSS public key must be ${XMSS_PUBLIC_KEY_LEN} bytes`);
   }
   const leaf = new Uint8Array(4);
-  new DataView(leaf.buffer).setUint32(0, nextLeaf, true);
+  view(leaf).setUint32(0, nextLeaf, true);
   return concatBytes(publicKey, leaf);
 }
 
@@ -48,14 +47,6 @@ export function xmssNextKey(publicKey: Uint8Array, nextLeaf: number): Uint8Array
  */
 export function xmssIdentity(publicKey: Uint8Array): Uint8Array {
   return xmssNextKey(publicKey, 0);
-}
-
-/** Initialize a stable account with its first signing key. */
-export function createInitializeXmss(
-  payer: PublicKey,
-  publicKey: Uint8Array
-): TransactionInstruction {
-  return createInitializeInstruction(payer, XMSS, xmssIdentity(publicKey));
 }
 
 /**
@@ -69,43 +60,13 @@ export interface XmssSigner {
 
 /**
  * Sign an advance's message (`advanceMessage`): `signedHash(message)`.
- * For an advance with several signers. The signature spends its leaf even if
- * the transaction never lands: rebroadcast it unchanged, never sign another
- * message with the same leaf. Sync it with the account's leaf counter first: `signer.requireNextLeafAtLeast(nextLeaf)`.
+ * The signature spends its leaf even if the transaction never lands:
+ * rebroadcast it unchanged, never sign another message with the same leaf.
+ * Sync the signer with the account's leaf counter first:
+ * `signer.requireNextLeafAtLeast(nextLeaf)`. The advance carries what the
+ * account stores next (`nextKey`, {@link xmssNextKey}): the same key with the
+ * leaf after the one that signs, or another key with leaf 0.
  */
 export function signMessageXmss(signer: XmssSigner, message: Uint8Array): Uint8Array {
   return signer.sign(signedHash(message)).toBytes();
-}
-
-/**
- * Sign an advance of the account named by `identity` ({@link xmssIdentity}
- * of its first key): its `Verify`, then the advance, to put together after
- * `preInstructions`. `nextKey` is what the account stores after it
- * ({@link xmssNextKey}): the same key with the leaf after the one `signer`
- * signs with next, or another key with leaf 0; the message covers it. Sync it
- * with the account's leaf counter first: `signer.requireNextLeafAtLeast(nextLeaf)`.
- */
-export function signAdvanceInstructionsXmss(
-  signer: XmssSigner,
-  identity: Uint8Array,
-  nonce: Uint8Array,
-  nextKey: Uint8Array,
-  preInstructions: TransactionInstruction[],
-  postInstructions: TransactionInstruction[],
-  feePayer?: PublicKey,
-  validUntil?: bigint | number
-): TransactionInstruction[] {
-  const message = advanceMessage(
-    [{ scheme: XMSS, identity, nextKey, nonce }],
-    preInstructions,
-    postInstructions,
-    feePayer,
-    validUntil
-  );
-  const signature = signMessageXmss(signer, message);
-  return createAdvanceInstructions(
-    message,
-    [{ scheme: XMSS, identity, nextKey, signature }],
-    validUntil
-  );
 }

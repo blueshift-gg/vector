@@ -3,7 +3,7 @@ import { PublicKey } from "@solana/web3.js";
 import {
   WINTERNITZ,
   VECTOR_HEADER_LEN,
-  createInitializeWinternitz,
+  createInitializeInstruction,
   createPassthroughInstruction,
   createCloseSubinstruction,
   findVectorPda,
@@ -21,7 +21,7 @@ test("Winternitz account and rotation message match Rust", () => {
   expect(bump).toBe(253);
   expect(VECTOR_HEADER_LEN + identity.length).toBe(112 + 41);
 
-  const initialize = createInitializeWinternitz(receiver, publicKey);
+  const initialize = createInitializeInstruction(receiver, WINTERNITZ, publicKey);
   expect(initialize.keys[1].pubkey.toString()).toBe(pda.toString());
   expect(Array.from(initialize.data)).toEqual([2, ...identity]);
 

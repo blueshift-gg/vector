@@ -96,3 +96,26 @@ export function advanceMessage(
     transaction
   );
 }
+
+/**
+ * Sign an advance with one key: its `Verify`, then the advance, to put
+ * together after `preInstructions`. `sign` signs the advance's message as
+ * the signer's scheme does: `signMessageEd25519` and the like, bound to a
+ * key, or the caller's own signer. Put any passthrough among
+ * `preInstructions` or `postInstructions`, so the signature covers it.
+ * `validUntil` is the last slot it may land in; without one it never expires.
+ *
+ * For several signers, sign their one {@link advanceMessage} and build the
+ * advance with `createAdvanceInstructions`.
+ */
+export function signAdvanceInstructions(
+  signer: AdvanceSigner & { nonce: Uint8Array },
+  sign: (message: Uint8Array) => Uint8Array,
+  preInstructions: TransactionInstruction[],
+  postInstructions: TransactionInstruction[],
+  feePayer?: PublicKey,
+  validUntil?: bigint | number
+): TransactionInstruction[] {
+  const message = advanceMessage([signer], preInstructions, postInstructions, feePayer, validUntil);
+  return createAdvanceInstructions(message, [{ ...signer, signature: sign(message) }], validUntil);
+}

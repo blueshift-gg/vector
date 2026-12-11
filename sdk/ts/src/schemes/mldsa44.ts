@@ -9,12 +9,8 @@
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 
-import {
-  createAdvanceInstructions,
-  createInitializeInstruction,
-  MAX_PERMITTED_DATA_INCREASE,
-} from "../instructions.js";
-import { advanceMessage, signed } from "../message.js";
+import { createInitializeInstruction, MAX_PERMITTED_DATA_INCREASE } from "../instructions.js";
+import { signed } from "../message.js";
 import { VECTOR_HEADER_LEN } from "../scheme.js";
 
 /** ML-DSA-44 public key length. */
@@ -82,40 +78,9 @@ export function createInitializeMlDsa44(
 
 /**
  * Sign an advance's message (`advanceMessage`) with an ML-DSA-44 keypair:
- * `"vector:" || message`, empty context. For an advance with several signers.
+ * `"vector:" || message`, empty context. The 2,420-byte signature needs a V1
+ * transaction.
  */
 export function signMessageMlDsa44(keypair: MlDsa44Keypair, message: Uint8Array): Uint8Array {
   return Uint8Array.from(ml_dsa44.sign(signed(message), keypair.secretKey));
-}
-
-/**
- * Sign an advance with an ML-DSA-44 keypair (empty context): its `Verify`, then the advance, to put
- * together after `preInstructions`. Put any passthrough among
- * `preInstructions` or `postInstructions`, so the signature covers it. The
- * 2,420-byte signature needs a V1 transaction.
- * @param keypair ML-DSA-44 keypair
- * @param validUntil last slot the signature may land in; default never expires
- */
-export function signAdvanceInstructionsMlDsa44(
-  keypair: MlDsa44Keypair,
-  nonce: Uint8Array,
-  preInstructions: TransactionInstruction[],
-  postInstructions: TransactionInstruction[],
-  feePayer?: PublicKey,
-  validUntil?: bigint | number
-): TransactionInstruction[] {
-  const identity = keypair.publicKey;
-  const message = advanceMessage(
-    [{ scheme: MLDSA44, identity, nonce }],
-    preInstructions,
-    postInstructions,
-    feePayer,
-    validUntil
-  );
-  const signature = signMessageMlDsa44(keypair, message);
-  return createAdvanceInstructions(
-    message,
-    [{ scheme: MLDSA44, identity, signature }],
-    validUntil
-  );
 }

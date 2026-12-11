@@ -8,21 +8,9 @@ export function sha256(...parts: Uint8Array[]): Uint8Array {
   return nobleSha256(parts.length === 1 ? parts[0] : concatBytes(...parts));
 }
 
-export function writeU16LE(buf: Uint8Array, value: number, offset: number): void {
-  buf[offset] = value & 0xff;
-  buf[offset + 1] = (value >> 8) & 0xff;
-}
-
-export function writeU64LE(buf: Uint8Array, value: bigint, offset: number): void {
-  for (let i = 0; i < 8; i++) {
-    buf[offset + i] = Number((value >> BigInt(8 * i)) & 0xffn);
-  }
-}
-
-export function readU64LE(buf: Uint8Array, offset: number): bigint {
-  let value = 0n;
-  for (let i = 7; i >= 0; i--) value = (value << 8n) | BigInt(buf[offset + i]);
-  return value;
+/** A view of `bytes` for reading and writing little-endian numbers. */
+export function view(bytes: Uint8Array): DataView {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
 /** Length of the `validUntil` that starts `advance` data: a slot (u64 LE). */

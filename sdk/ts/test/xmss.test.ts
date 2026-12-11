@@ -3,7 +3,7 @@ import { PublicKey } from "@solana/web3.js";
 import {
   XMSS,
   VECTOR_HEADER_LEN,
-  createInitializeXmss,
+  createInitializeInstruction,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   xmssIdentity,
@@ -23,7 +23,7 @@ test("XMSS account and rotation message match Rust", () => {
   expect(bump).toBe(254);
   expect(VECTOR_HEADER_LEN + identity.length).toBe(112 + 45);
 
-  const initialize = createInitializeXmss(receiver, publicKey);
+  const initialize = createInitializeInstruction(receiver, XMSS, identity);
   expect(initialize.keys[1].pubkey.toString()).toBe(pda.toString());
   expect(Array.from(initialize.data)).toEqual([2, ...identity]);
   expect(Array.from(identity)).toEqual([...publicKey, 0, 0, 0, 0]);

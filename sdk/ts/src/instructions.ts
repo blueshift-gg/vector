@@ -1,6 +1,5 @@
 /**
- * Instruction builders for every scheme. Each scheme's own helpers, such as
- * `createInitializeEd25519`, are in `./schemes/*`.
+ * Instruction builders for every scheme.
  */
 import {
   PublicKey,
@@ -9,7 +8,7 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 
-import { concatBytes, NEVER_EXPIRES, VALID_UNTIL_LEN, writeU16LE, writeU64LE } from "./bytes.js";
+import { concatBytes, NEVER_EXPIRES, VALID_UNTIL_LEN, view } from "./bytes.js";
 import {
   findSystemPda,
   findVectorPda,
@@ -31,8 +30,8 @@ export const MAX_PERMITTED_DATA_INCREASE = 10240;
 /**
  * Build an `initialize` instruction for `identity`: the key the account is
  * created with, as its verifier reads it. The program asks the verifier
- * what follows the key: nothing, for every scheme but ML-DSA-44
- * (`createInitializeMlDsa44`).
+ * what follows the key: nothing, for every scheme but ML-DSA-44, which
+ * takes several calls (`createInitializeMlDsa44`).
  *
  * Accounts: `[payer, vector_pda, system_program, verifier]`.
  * Data: `[INITIALIZE_DISCRIMINATOR, ...identity]`.
@@ -66,7 +65,9 @@ export type AdvanceSigner = {
   scheme: PublicKey;
   /** The identity the account was created with. */
   identity: Uint8Array;
+  /** A nonce account of the vector, whose nonce the signature is over and moves. */
   nonceAccount?: PublicKey;
+  /** What the account stores next; the message covers it. */
   nextKey?: Uint8Array;
 };
 
@@ -100,7 +101,7 @@ export function createAdvanceInstructions(
   if (until < 0n || until > NEVER_EXPIRES) throw new Error("validUntil must fit a u64");
   const data = new Uint8Array(1 + VALID_UNTIL_LEN);
   data[0] = ADVANCE_DISCRIMINATOR;
-  writeU64LE(data, until, 1);
+  view(data).setBigUint64(1, until, true);
 
   const accounts = signed.map(({ scheme, identity, nonceAccount }) => [
     findVectorPda(scheme, identity)[0],
@@ -216,7 +217,7 @@ export function createPassthroughInstruction(
       );
     }
     data[off++] = ix.keys.length;
-    writeU16LE(data, ix.data.length, off);
+    view(data).setUint16(off, ix.data.length, true);
     off += 2;
     data.set(ix.data, off);
     off += ix.data.length;
@@ -312,7 +313,7 @@ export function createWithdrawSubinstruction(
   const [vectorPda] = findVectorPda(scheme, identity);
   const data = new Uint8Array(1 + 8);
   data[0] = WITHDRAW_DISCRIMINATOR;
-  writeU64LE(data, lamports, 1);
+  view(data).setBigUint64(1, lamports, true);
   return new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [

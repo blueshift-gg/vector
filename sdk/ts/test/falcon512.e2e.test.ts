@@ -1,184 +1,22 @@
 /**
- * Falcon-512 (post-quantum) integration tests. See `helpers.ts` for shared
- * scaffolding.
+ * Falcon-512 (post-quantum) integration tests: the tests every scheme shares
+ * (`helpers.ts`). The account stores the prepared key, as the client
+ * computed it.
  */
-import { describe, test, expect, beforeAll, afterAll } from "vitest";
-import {
-  PublicKey,
-  Connection,
-  Keypair,
-  SystemProgram,
-} from "@solana/web3.js";
 import {
   FALCON512,
   falcon512Identity,
   falcon512Keygen,
-  findVectorPda,
-  fetchVectorAccount,
-  createInitializeFalcon512,
-  createCloseSubinstruction,
-  createPassthroughInstruction,
-  createWithdrawSubinstruction,
-  signAdvanceInstructionsFalcon512,
-  advanceMessage,
+  signMessageFalcon512,
 } from "../src/index.js";
-import {
-  RPC_URL,
-  WS_URL,
-  FEE_PAYER_SEED,
-  sendTx,
-  splMintAuthorityRoundTrip,
-} from "./helpers.js";
+import { describeScheme } from "./helpers.js";
 
-// Falcon-512 deterministic test keypair (48-byte noble keygen seed) so the
-// PDA is stable across the block and across runs against a fresh validator.
-const FALCON_SEED = new Uint8Array(48);
-FALCON_SEED[47] = 0x01;
-const FALCON_KP = falcon512Keygen(FALCON_SEED);
-const FALCON_IDENTITY = falcon512Identity(FALCON_KP.publicKey);
+// A fixed keypair (48-byte noble keygen seed), so the account's address is
+// the same in every run against a new validator.
+const SEED = new Uint8Array(48);
+SEED[47] = 0x01;
+const KEYPAIR = falcon512Keygen(SEED);
 
-describe("vector-falcon512", () => {
-  let connection: Connection;
-  let feePayer: Keypair;
-  let vectorPda: PublicKey;
-  let vectorBump: number;
-  let currentNonce: Uint8Array;
-
-  beforeAll(async () => {
-    connection = new Connection(RPC_URL, {
-      commitment: "confirmed",
-      wsEndpoint: WS_URL,
-    });
-    feePayer = await Keypair.fromSeed(FEE_PAYER_SEED);
-
-    [vectorPda, vectorBump] = findVectorPda(FALCON512, FALCON_IDENTITY);
-  });
-
-  afterAll(() => {
-    (connection as any)._rpcWebSocket?.close();
-  });
-
-  // The account stores the prepared key, as the client computed it.
-  test("initialize falcon512 vector account", async () => {
-    const ix = createInitializeFalcon512(feePayer.publicKey, FALCON_KP.publicKey);
-    const tx = [ix];
-    await sendTx(connection, tx, [feePayer]);
-
-    const account = await fetchVectorAccount(
-      connection,
-      FALCON512,
-      FALCON_IDENTITY
-    );
-    expect(account.bump).toBe(vectorBump);
-
-    currentNonce = new Uint8Array(account.nonce);
-  });
-
-  // The verifier program checks the signature in `Verify`; the advance
-  // checks that it did.
-  test("advance with empty payload", async () => {
-    const advanceIx = signAdvanceInstructionsFalcon512(
-      FALCON_KP,
-      currentNonce,
-      [],
-      [],
-      feePayer.publicKey
-    );
-
-    const tx = advanceIx;
-    await sendTx(connection, tx, [feePayer]);
-
-    currentNonce = advanceMessage([{ scheme: FALCON512, identity: FALCON_IDENTITY, nonce: currentNonce }], [], [], feePayer.publicKey);
-
-    const account = await fetchVectorAccount(
-      connection,
-      FALCON512,
-      FALCON_IDENTITY
-    );
-    expect(account.nonce).toEqual(currentNonce);
-  });
-
-  test("advance round-trips SPL mint authority", async () => {
-    currentNonce = await splMintAuthorityRoundTrip(
-      connection,
-      feePayer,
-      FALCON512,
-      FALCON_IDENTITY,
-      vectorPda,
-      currentNonce,
-      (nonce, pre, post) =>
-        signAdvanceInstructionsFalcon512(
-          FALCON_KP,
-          nonce,
-          pre,
-          post,
-          feePayer.publicKey
-        )
-    );
-  });
-
-  test("withdraw lamports via advance", async () => {
-    // A freshly-initialized account holds exactly its rent-exempt minimum,
-    // and on-chain `withdraw` refuses to drop below that floor. Top the PDA
-    // up first so there are withdrawable lamports above rent-exemption.
-    const topUp = [
-      SystemProgram.transfer({
-        fromPubkey: feePayer.publicKey,
-        toPubkey: vectorPda,
-        lamports: 5_000_000,
-      })
-    ];
-    await sendTx(connection, topUp, [feePayer]);
-
-    const before = await connection.getAccountInfo(vectorPda);
-    expect(before).not.toBeNull();
-    const startingLamports = before!.lamports;
-    const withdrawAmount = 1_000n;
-
-    const withdrawSub = createWithdrawSubinstruction(
-      FALCON512,
-      FALCON_IDENTITY,
-      feePayer.publicKey,
-      withdrawAmount
-    );
-    const passthroughIx = createPassthroughInstruction([{ scheme: FALCON512, identity: FALCON_IDENTITY }], [withdrawSub]);
-    const advanceIx = signAdvanceInstructionsFalcon512(
-      FALCON_KP,
-      currentNonce,
-      [],
-      [passthroughIx],
-      feePayer.publicKey
-    );
-    const tx = [...advanceIx, passthroughIx];
-    await sendTx(connection, tx, [feePayer]);
-
-    currentNonce = advanceMessage([{ scheme: FALCON512, identity: FALCON_IDENTITY, nonce: currentNonce }], [], [passthroughIx], feePayer.publicKey);
-
-    const after = await connection.getAccountInfo(vectorPda);
-    expect(after).not.toBeNull();
-    expect(Number(after!.lamports)).toBe(
-      Number(startingLamports) - Number(withdrawAmount)
-    );
-  });
-
-  test("close falcon512 vector account via advance", async () => {
-    const closeSub = createCloseSubinstruction(
-      FALCON512,
-      FALCON_IDENTITY,
-      feePayer.publicKey
-    );
-    const passthroughIx = createPassthroughInstruction([{ scheme: FALCON512, identity: FALCON_IDENTITY }], [closeSub]);
-    const advanceIx = signAdvanceInstructionsFalcon512(
-      FALCON_KP,
-      currentNonce,
-      [],
-      [passthroughIx],
-      feePayer.publicKey
-    );
-    const tx = [...advanceIx, passthroughIx];
-    await sendTx(connection, tx, [feePayer]);
-
-    const info = await connection.getAccountInfo(vectorPda);
-    expect(info).toBeNull();
-  });
-});
+describeScheme("falcon512", FALCON512, falcon512Identity(KEYPAIR.publicKey), (message) =>
+  signMessageFalcon512(KEYPAIR, message)
+);

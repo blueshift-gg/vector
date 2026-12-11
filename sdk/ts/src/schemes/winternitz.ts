@@ -3,10 +3,9 @@
  * A one-time key signs 32 bytes: `signedHash(message)`, the SHA-256 of
  * `"vector:" || message`, where `message` is `advanceMessage`'s.
  */
-import { PublicKey, TransactionInstruction } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 
-import { createInitializeInstruction, createAdvanceInstructions } from "../instructions.js";
-import { advanceMessage, signedHash } from "../message.js";
+import { signedHash } from "../message.js";
 
 /** The verifier program's own errors, as `ProgramError::Custom(code)`. */
 export enum WinternitzError {
@@ -21,14 +20,6 @@ export enum WinternitzError {
  */
 export const WINTERNITZ = new PublicKey("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
 
-/** Initialize a stable account with its first signing key. */
-export function createInitializeWinternitz(
-  payer: PublicKey,
-  publicKey: Uint8Array
-): TransactionInstruction {
-  return createInitializeInstruction(payer, WINTERNITZ, publicKey);
-}
-
 /**
  * A persistent hash-based signer: `@blueshift-gg/solana-winternitz/signer`'s
  * `SigningKey`, which records its one use before it returns a
@@ -40,41 +31,11 @@ export interface WinternitzSigner {
 
 /**
  * Sign an advance's message (`advanceMessage`): `signedHash(message)`.
- * For an advance with several signers. The signature spends its leaf even if
- * the transaction never lands: rebroadcast it unchanged, never sign another
- * message with the same leaf.
+ * The signature spends its key even if the transaction never lands:
+ * rebroadcast it unchanged, never sign another message with the same key.
+ * The advance carries the key the account stores next (`nextKey`), another
+ * than the one that signs.
  */
 export function signMessageWinternitz(signer: WinternitzSigner, message: Uint8Array): Uint8Array {
   return signer.sign(signedHash(message)).toBytes();
-}
-
-/**
- * Sign an advance of the account named by `identity`, its first key: its
- * `Verify`, then the advance, to put together after `preInstructions`.
- * `nextKey` is the key the account stores after it, another than the one
- * that signs; the message covers it.
- */
-export function signAdvanceInstructionsWinternitz(
-  signer: WinternitzSigner,
-  identity: Uint8Array,
-  nonce: Uint8Array,
-  nextKey: Uint8Array,
-  preInstructions: TransactionInstruction[],
-  postInstructions: TransactionInstruction[],
-  feePayer?: PublicKey,
-  validUntil?: bigint | number
-): TransactionInstruction[] {
-  const message = advanceMessage(
-    [{ scheme: WINTERNITZ, identity, nextKey, nonce }],
-    preInstructions,
-    postInstructions,
-    feePayer,
-    validUntil
-  );
-  const signature = signMessageWinternitz(signer, message);
-  return createAdvanceInstructions(
-    message,
-    [{ scheme: WINTERNITZ, identity, nextKey, signature }],
-    validUntil
-  );
 }

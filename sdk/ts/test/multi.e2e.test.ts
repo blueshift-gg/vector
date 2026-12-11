@@ -21,10 +21,7 @@ import {
   PROGRAM_ID,
   advanceMessage,
   signedNonce,
-  createInitializeEd25519,
-  createInitializeSecp256k1,
-  createInitializeEip191,
-  createInitializeFalcon512,
+  createInitializeInstruction,
   falcon512Identity,
   falcon512Keygen,
   signMessageFalcon512,
@@ -33,7 +30,7 @@ import {
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   createCloseNonceSubinstruction,
-  signAdvanceInstructionsEd25519,
+  signAdvanceInstructions,
   ed25519Identity,
   secp256k1CompressedPubkey,
   eip191EthAddress,
@@ -78,9 +75,9 @@ describe("vector-multi", () => {
     await sendTx(
       connection,
       [
-        createInitializeEd25519(feePayer.publicKey, ALICE),
-        createInitializeSecp256k1(feePayer.publicKey, BOB),
-        createInitializeEip191(feePayer.publicKey, CAROL),
+        createInitializeInstruction(feePayer.publicKey, ED25519, ALICE),
+        createInitializeInstruction(feePayer.publicKey, SECP256K1, BOB),
+        createInitializeInstruction(feePayer.publicKey, EIP191, CAROL),
         ...[alicePda, bobPda].map((toPubkey) =>
           SystemProgram.transfer({ fromPubkey: feePayer.publicKey, toPubkey, lamports: 5_000_000 })
         )
@@ -176,7 +173,13 @@ describe("vector-multi", () => {
     const close = createPassthroughInstruction([{ scheme: ED25519, identity: ALICE }], [
       createCloseNonceSubinstruction(ED25519, ALICE, nonceAccount.publicKey, feePayer.publicKey),
     ]);
-    const advance = signAdvanceInstructionsEd25519(ALICE_KEY, nonce, [], [close], feePayer.publicKey);
+    const advance = signAdvanceInstructions(
+      { scheme: ED25519, identity: ALICE, nonce },
+      (message) => signMessageEd25519(ALICE_KEY, message),
+      [],
+      [close],
+      feePayer.publicKey
+    );
     await sendTx(connection, [...advance, close], [feePayer]);
     expect(await connection.getAccountInfo(nonceAccount.publicKey)).toBeNull();
     expect(await connection.getAccountInfo(alicePda)).not.toBeNull();
@@ -186,7 +189,7 @@ describe("vector-multi", () => {
   // no signer signs it, so the same signatures land under any limit that
   // covers them. Ed25519, secp256k1 and Falcon-512 take about 300K.
   test("Falcon-512 with other signers: the compute limit is not signed", async () => {
-    await sendTx(connection, [createInitializeFalcon512(feePayer.publicKey, DAVE_KP.publicKey)], [feePayer]);
+    await sendTx(connection, [createInitializeInstruction(feePayer.publicKey, FALCON512, DAVE)], [feePayer]);
     const [davePda] = findVectorPda(FALCON512, DAVE);
     const [alice, bob, dave] = await Promise.all([
       fetchVectorAccount(connection, ED25519, ALICE),

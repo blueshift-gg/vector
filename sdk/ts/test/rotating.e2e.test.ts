@@ -17,8 +17,7 @@ import {
   XMSS,
   VECTOR_HEADER_LEN,
   XmssError,
-  createInitializeWinternitz,
-  createInitializeXmss,
+  createInitializeInstruction,
   createCloseSubinstruction,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
@@ -26,8 +25,9 @@ import {
   findVectorPda,
   xmssIdentity,
   xmssNextKey,
-  signAdvanceInstructionsWinternitz,
-  signAdvanceInstructionsXmss,
+  signAdvanceInstructions,
+  signMessageWinternitz,
+  signMessageXmss,
   advanceMessage,
 } from "../src/index.js";
 import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
@@ -71,7 +71,7 @@ describe("vector-rotating", () => {
     await sendTx(
       connection,
       [
-        createInitializeWinternitz(feePayer.publicKey, pub[0]),
+        createInitializeInstruction(feePayer.publicKey, WINTERNITZ, pub[0]),
         SystemProgram.transfer({ fromPubkey: feePayer.publicKey, toPubkey: pda, lamports: 5_000_000 })
       ],
       [feePayer]
@@ -90,11 +90,9 @@ describe("vector-rotating", () => {
             ]),
           ]
         : [];
-      const advance = signAdvanceInstructionsWinternitz(
-        at(keys[signer], 0),
-        identity,
-        nonce,
-        pub[signer + 1],
+      const advance = signAdvanceInstructions(
+        { scheme: WINTERNITZ, identity, nonce, nextKey: pub[signer + 1] },
+        (message) => signMessageWinternitz(at(keys[signer], 0), message),
         [],
         post,
         feePayer.publicKey
@@ -115,11 +113,9 @@ describe("vector-rotating", () => {
     const close = createPassthroughInstruction([{ scheme: WINTERNITZ, identity }], [
       createCloseSubinstruction(WINTERNITZ, identity, feePayer.publicKey),
     ]);
-    const advance = signAdvanceInstructionsWinternitz(
-      at(keys[2], 0),
-      identity,
-      nonce,
-      pub[3],
+    const advance = signAdvanceInstructions(
+      { scheme: WINTERNITZ, identity, nonce, nextKey: pub[3] },
+      (message) => signMessageWinternitz(at(keys[2], 0), message),
       [],
       [close],
       feePayer.publicKey
@@ -130,7 +126,7 @@ describe("vector-rotating", () => {
     // Created again, it starts over at key 0, which has signed: only a
     // signer that kept its record may sign for it. Its nonce is new, so no
     // advance signed before verifies.
-    await sendTx(connection, [createInitializeWinternitz(feePayer.publicKey, pub[0])], [feePayer]);
+    await sendTx(connection, [createInitializeInstruction(feePayer.publicKey, WINTERNITZ, pub[0])], [feePayer]);
     expect(await onChain(connection, pda)).toEqual(identity);
     expect((await fetchVectorAccount(connection, WINTERNITZ, identity)).nonce).not.toEqual(nonce);
   });
@@ -147,7 +143,7 @@ describe("vector-rotating", () => {
     await sendTx(
       connection,
       [
-        createInitializeXmss(feePayer.publicKey, firstKey),
+        createInitializeInstruction(feePayer.publicKey, XMSS, identity),
         SystemProgram.transfer({ fromPubkey: feePayer.publicKey, toPubkey: pda, lamports: 5_000_000 })
       ],
       [feePayer]
@@ -161,8 +157,10 @@ describe("vector-rotating", () => {
       post: ReturnType<typeof createPassthroughInstruction>[] = []
     ) => {
       const { nonce } = await fetchVectorAccount(connection, XMSS, identity);
-      const ixs = signAdvanceInstructionsXmss(at(key, leaf), identity, nonce, nextKey, [], post, feePayer.publicKey);
-      const message = advanceMessage([{ scheme: XMSS, identity, nextKey, nonce }], [], post, feePayer.publicKey);
+      const signer = { scheme: XMSS, identity, nextKey, nonce };
+      const sign = (message: Uint8Array) => signMessageXmss(at(key, leaf), message);
+      const ixs = signAdvanceInstructions(signer, sign, [], post, feePayer.publicKey);
+      const message = advanceMessage([signer], [], post, feePayer.publicKey);
       return { transaction: [...ixs, ...post], message };
     };
 

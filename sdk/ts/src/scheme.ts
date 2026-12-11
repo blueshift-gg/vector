@@ -4,7 +4,7 @@
  */
 import { Connection, PublicKey } from "@solana/web3.js";
 
-import { concatBytes, readU64LE, sha256 } from "./bytes.js";
+import { sha256, view } from "./bytes.js";
 
 // ── Constants ────────────────────────────────────────────────────────
 
@@ -77,7 +77,7 @@ export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
     nonce: data.slice(0, 32),
     seed: data.slice(32, 64),
     verifier: new PublicKey(data.slice(64, 96)),
-    created: readU64LE(data, 96),
+    created: view(data).getBigUint64(96, true),
     bump: data[104],
     systemBump: data[105],
   };
@@ -90,7 +90,7 @@ export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
  * the verifier and the identity.
  */
 export function vectorSeed(scheme: PublicKey, identity: Uint8Array): Uint8Array {
-  return sha256(concatBytes(scheme.toBytes(), identity));
+  return sha256(scheme.toBytes(), identity);
 }
 
 /**
@@ -140,7 +140,7 @@ export function deserializeNonceAccount(data: Uint8Array): NonceAccount {
   return {
     nonce: data.slice(0, 32),
     vector: new PublicKey(data.slice(32, 64)),
-    created: readU64LE(data, 64),
+    created: view(data).getBigUint64(64, true),
   };
 }
 

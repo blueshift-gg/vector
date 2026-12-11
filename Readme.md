@@ -187,7 +187,7 @@ What the account stores after its header changes with every advance: a Winternit
 
 The address does not change: `seed = sha256(verifier || first identity)` is in the header and in the address. So the key can change without moving the account or its assets and authorities. This separation also appears in [Winterwallet's account layout](https://github.com/blueshift-gg/winterwallet/blob/672fc6789b1532ee680f24842d235e0be8737b61/program/src/state.rs).
 
-Both SDKs expose `WINTERNITZ` / `XMSS` and initialization helpers. A Winternitz account's identity is its first public key, and an XMSS account's is `xmss_identity` / `xmssIdentity` of its first public key (that key at leaf 0): keep using it for every instruction and message after rotation. Signing belongs to a persistent signer that records each leaf as used before it signs, such as the `SigningKey` of `@blueshift-gg/solana-winternitz/signer` or `@blueshift-gg/solana-xmss/signer` (Bun). The TypeScript SDK takes one: `signAdvanceInstructionsWinternitz(signer, identity, nonce, nextKey, pre, post, feePayer?)` and `signAdvanceInstructionsXmss(...)`, or `signMessageWinternitz` / `signMessageXmss` for an advance with several signers. Sync an XMSS signer with the account's counter first (`signer.requireNextLeafAtLeast(nextLeaf)`). An XMSS advance that keeps its key names the leaf after the one that signs it: `xmss_next_key(key, signer.next_leaf() + 1)` / `xmssNextKey`.
+Both SDKs expose `WINTERNITZ` / `XMSS`. A Winternitz account's identity is its first public key, and an XMSS account's is `xmss_identity` / `xmssIdentity` of its first public key (that key at leaf 0): keep using it for every instruction and message after rotation. Signing belongs to a persistent signer that records each leaf as used before it signs, such as the `SigningKey` of `@blueshift-gg/solana-winternitz/signer` or `@blueshift-gg/solana-xmss/signer` (Bun). The TypeScript SDK takes one: `signAdvanceInstructionsWinternitz(signer, identity, nonce, nextKey, pre, post, feePayer?)` and `signAdvanceInstructionsXmss(...)`, or `signMessageWinternitz` / `signMessageXmss` for an advance with several signers. Sync an XMSS signer with the account's counter first (`signer.requireNextLeafAtLeast(nextLeaf)`). An XMSS advance that keeps its key names the leaf after the one that signs it: `xmss_next_key(key, signer.next_leaf() + 1)` / `xmssNextKey`.
 
 ### Key rotation
 
@@ -446,9 +446,9 @@ Both SDKs are the same few functions. They build instructions and the message a 
 | | Rust (`vector-core`) | TypeScript (`@blueshift-gg/vector`) |
 |---|---|---|
 | Addresses | `find_vector_pda`, `find_system_pda`, `vector_seed` | `findVectorPda`, `findSystemPda`, `vectorSeed`, `fetchVectorAccount` |
-| Initialize | `create_initialize_instruction`, and one `create_initialize_<scheme>` each | `createInitializeInstruction`, and one `createInitialize<Scheme>` each |
-| Sign an advance | `sign_advance_instructions_ed25519` / `_secp256k1` / `_eip191` | `signAdvanceInstructions<Scheme>`, for all seven |
-| Build one from signatures | `advance_message`, `create_advance_instructions` | `advanceMessage`, `signMessage<Scheme>`, `createAdvanceInstructions` |
+| Initialize | `create_initialize_instruction`; `create_initialize_mldsa44` for ML-DSA-44's three | `createInitializeInstruction`; `createInitializeMlDsa44` for ML-DSA-44's three |
+| Sign an advance | `sign_advance_instructions`, with `sign_message_ed25519` / `_secp256k1` / `_eip191` or the caller's signer | `signAdvanceInstructions`, with `signMessage<Scheme>`, for all seven |
+| Several signers | `advance_message`, `create_advance_instructions` | `advanceMessage`, `createAdvanceInstructions` |
 | Act | `create_passthrough_instruction`, `create_withdraw_subinstruction`, `create_close_subinstruction` | `createPassthroughInstruction`, `createWithdrawSubinstruction`, `createCloseSubinstruction` |
 | Nonce accounts | `signed_nonce`, `create_initialize_nonce_instruction`, `create_close_nonce_subinstruction` | `signedNonce`, `createInitializeNonceInstruction`, `createCloseNonceSubinstruction`, `fetchNonceAccount` |
 | Send | | `createV1Transaction` |
@@ -461,34 +461,47 @@ One crate, one module per verifier. It depends on the program crates, so the pro
 
 ```rust
 use vector_core::{
-    create_passthrough_instruction, create_withdraw_subinstruction,
-    sign_advance_instructions_ed25519, PassthroughSigner, ED25519,
+    create_passthrough_instruction, create_withdraw_subinstruction, sign_advance_instructions,
+    sign_message_ed25519, AdvanceSigner, PassthroughSigner, ED25519,
 };
 
 let withdraw = create_withdraw_subinstruction(&ED25519, &pubkey, &receiver, lamports);
 let passthrough =
     create_passthrough_instruction(&[PassthroughSigner::vector(&ED25519, &pubkey)], &[withdraw]);
 // The `Verify` and the `Advance`, signed over everything in the transaction.
-let mut instructions =
-    sign_advance_instructions_ed25519(&key, &nonce, &[], &[passthrough.clone()], None, None);
+let mut instructions = sign_advance_instructions(
+    AdvanceSigner::new(&ED25519, &pubkey),
+    &nonce,
+    |message| sign_message_ed25519(&key, message),
+    &[],
+    &[passthrough.clone()],
+    None,
+    None,
+);
 instructions.push(passthrough);
 // Send `instructions` in one transaction, paid by anyone.
 ```
 
-Falcon-512, ML-DSA-44, Winternitz and XMSS signing is left to the caller (the verifier crates only verify): sign `signed(&message)` with an external signer (its SHA-256 for Winternitz and XMSS; ML-DSA-44 with an empty context; Falcon-512 zero-padded to `FALCON512_SIGNATURE_LEN`) and pass the signature to `create_advance_instructions(&message, &[(signer, &signature)], valid_until)`.
+Falcon-512, ML-DSA-44, Winternitz and XMSS signing is left to the caller (the verifier crates only verify): sign `signed(&message)` with an external signer (its SHA-256 for Winternitz and XMSS; ML-DSA-44 with an empty context; Falcon-512 zero-padded to `FALCON512_SIGNATURE_LEN`) in the closure `sign_advance_instructions` takes.
 
 ### TypeScript (`@blueshift-gg/vector`)
 
 ```ts
 import {
   ED25519, createPassthroughInstruction, createV1Transaction,
-  createWithdrawSubinstruction, signAdvanceInstructionsEd25519,
+  createWithdrawSubinstruction, signAdvanceInstructions, signMessageEd25519,
 } from "@blueshift-gg/vector";
 
 const withdraw = createWithdrawSubinstruction(ED25519, identity, receiver, lamports);
 const passthrough = createPassthroughInstruction([{ scheme: ED25519, identity }], [withdraw]);
 // The `Verify` and the `Advance`, signed over everything in the transaction.
-const advance = signAdvanceInstructionsEd25519(key, nonce, [], [passthrough], feePayer.publicKey);
+const advance = signAdvanceInstructions(
+  { scheme: ED25519, identity, nonce },
+  (message) => signMessageEd25519(key, message),
+  [],
+  [passthrough],
+  feePayer.publicKey
+);
 const tx = createV1Transaction({
   feePayer: feePayer.publicKey,
   instructions: [...advance, passthrough],
@@ -498,7 +511,7 @@ await tx.sign([feePayer]);
 await connection.sendTransaction(tx);
 ```
 
-It signs for Ed25519, EIP-191, Secp256k1, Falcon-512 and ML-DSA-44 with `@noble`, and takes a caller's persistent signer for Winternitz and XMSS (see [Key rotation](#key-rotation)). Each scheme is its own entrypoint, so a consumer only pulls the crypto it uses: `import { signAdvanceInstructionsFalcon512 } from "@blueshift-gg/vector/falcon512"`. `createV1Transaction` uses `DEFAULT_V1_LIMITS` (1,400,000 compute units, 64 MiB of loaded account data) unless `limits` says otherwise. Requires `@solana/web3.js` ^3.2.1 as a peer dependency; runs in Node and browsers.
+It signs for Ed25519, EIP-191, Secp256k1, Falcon-512 and ML-DSA-44 with `@noble`, and takes a caller's persistent signer for Winternitz and XMSS (see [Key rotation](#key-rotation)). Each scheme is its own entrypoint, so a consumer only pulls the crypto it uses: `import { signMessageFalcon512 } from "@blueshift-gg/vector/falcon512"`. `createV1Transaction` uses `DEFAULT_V1_LIMITS` (1,400,000 compute units, 64 MiB of loaded account data) unless `limits` says otherwise. Requires `@solana/web3.js` ^3.2.1 as a peer dependency; runs in Node and browsers.
 
 The signed message doubles as the next on-chain nonce, so a successful advance always replaces `nonce` with the message that authorized it.
 
@@ -522,7 +535,7 @@ A vector account holds one nonce, so the transactions signed over it run one at 
 
 An `advance` with empty pre/post instructions is an inert transition: it checks its `Verify`, installs the next nonce, and does nothing else. Signed at the outstanding nonce, it is a kill-switch — landing it orphans every signature derived from that nonce (see [Invalidation and Forward Exposure](#invalidation-and-forward-exposure)). Pre-sign the inert advance in the same session as the transactions it guards; broadcasting it later requires no further access to the key.
 
-A revocation is `sign_advance_instructions_*` / `signAdvanceInstructions*` with empty pre and post instructions, and it verifies as any advance does. The message covers the whole transaction, so it must be broadcast as a transaction of **only** the `Verify` and the advance: one more instruction invalidates the signature.
+A revocation is `sign_advance_instructions` / `signAdvanceInstructions` with empty pre and post instructions, and it verifies as any advance does. The message covers the whole transaction, so it must be broadcast as a transaction of **only** the `Verify` and the advance: one more instruction invalidates the signature.
 
 ### Ordered pre-signing
 

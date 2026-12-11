@@ -11,8 +11,8 @@
  * which pulls in only that scheme's crypto:
  *
  * ```ts
- * import { ED25519, signAdvanceInstructionsEd25519 } from "@blueshift-gg/vector";
- * import { ED25519, signAdvanceInstructionsEd25519 } from "@blueshift-gg/vector/ed25519";
+ * import { ED25519, signMessageEd25519 } from "@blueshift-gg/vector";
+ * import { ED25519, signMessageEd25519 } from "@blueshift-gg/vector/ed25519";
  * ```
  */
 
