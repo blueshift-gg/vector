@@ -6,14 +6,14 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
 use vector_core::{
-    advance_message, create_advance_instructions, create_initialize_instruction,
-    create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
-    find_vector_pda, sign_message_ed25519, signed, AdvanceSigner, PassthroughSigner, ED25519,
-    PROGRAM_ID,
+    advance_message, create_advance_instructions, create_close_subinstruction,
+    create_initialize_instruction, create_passthrough_instruction, create_withdraw_subinstruction,
+    ed25519_pubkey, find_vector_pda, sign_message_ed25519, signed, AdvanceSigner,
+    PassthroughSigner, ED25519, PROGRAM_ID,
 };
 
 use crate::common::{
-    account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction,
+    account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction, refs,
     sign_ed25519_advance, Key, NONCE,
 };
 
@@ -372,4 +372,62 @@ fn a_next_key_is_refused() {
         &[(vector, account)],
         &[Check::err(ProgramError::InvalidInstructionData)],
     );
+}
+
+/// A closed account can be opened again at its address, by anyone, and its
+/// key owns it again. Its nonce starts afresh from the latest slot hash, so
+/// an advance signed for the closed account does not land on the new one;
+/// one signed for the new nonce does.
+#[test]
+fn a_reopened_account_takes_no_advance_signed_before_it_closed() {
+    let mollusk = mollusk();
+    let key = signing_key();
+    let pubkey = ed25519_pubkey(&key);
+    let rent = mollusk.sysvars.rent.minimum_balance(account_len(&pubkey));
+    let (vector, _) = find_vector_pda(&ED25519, &pubkey);
+    let (system_program, system_program_account) = keyed_account_for_system_program();
+    let (payer, receiver) = (Address::new_unique(), Address::new_unique());
+    let accounts = [
+        (
+            vector,
+            build_vector_account(NONCE, &ED25519, &pubkey, rent, &pubkey),
+        ),
+        (receiver, Account::new(1_000_000_000, 0, &system_program)),
+        (payer, Account::new(1_000_000_000, 0, &system_program)),
+        (system_program, system_program_account),
+        (
+            ED25519,
+            mollusk_svm::program::create_program_account_loader_v3(&ED25519),
+        ),
+    ];
+
+    // Two advances signed at one nonce: one closes the account, one is kept.
+    let close = create_passthrough_instruction(
+        &[PassthroughSigner::vector(&ED25519, &pubkey)],
+        &[create_close_subinstruction(&ED25519, &pubkey, &receiver)],
+    );
+    let mut closing =
+        sign_ed25519_advance(&key, &NONCE, &[], std::slice::from_ref(&close), None, None);
+    closing.push(close);
+    let kept = sign_ed25519_advance(&key, &NONCE, &[], &[], None, None);
+
+    let closed = process_transaction(&mollusk, &refs(&closing), &accounts, &[Check::success()]);
+    let reopened = mollusk.process_and_validate_instruction(
+        &create_initialize_instruction(&payer, &ED25519, &pubkey),
+        &closed.resulting_accounts,
+        &[Check::success()],
+    );
+    let (_, account) = reopened
+        .resulting_accounts
+        .iter()
+        .find(|(address, _)| *address == vector)
+        .unwrap();
+    let nonce: [u8; 32] = account.data[..32].try_into().unwrap();
+    assert_ne!(nonce, NONCE);
+
+    let replayed = process_transaction(&mollusk, &refs(&kept), &reopened.resulting_accounts, &[]);
+    assert!(replayed.program_result.is_err());
+    let fresh = sign_ed25519_advance(&key, &nonce, &[], &[], None, None);
+    let advanced = process_transaction(&mollusk, &refs(&fresh), &reopened.resulting_accounts, &[]);
+    assert!(advanced.program_result.is_ok());
 }
