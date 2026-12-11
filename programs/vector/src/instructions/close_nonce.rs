@@ -26,7 +26,7 @@ use crate::{
 ///
 /// Account Checks:
 /// - Vector: signer, a vector account
-/// - Nonce: a nonce account of the vector, past the slot it was created in
+/// - Nonce: owned by the program, a nonce account of the vector, past the slot it was created in
 pub struct CloseNonce<'a> {
     nonce: &'a mut AccountView,
     receiver: &'a mut AccountView,
@@ -56,6 +56,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for CloseNonce<'a> {
 
         // Validates the nonce account: see `validate_nonce_account`.
 
+        check_account_owner(nonce)?;
         // SAFETY: Scoped immutable borrow of the nonce account data. No other
         // borrow of account data is alive.
         let nonce_account = unsafe { NonceAccount::load_unchecked(nonce.borrow_unchecked())? };

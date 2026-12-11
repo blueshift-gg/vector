@@ -341,6 +341,17 @@ fn a_nonce_account_serves_its_own_vector_only() {
     ));
     let (transaction, _) = world.sign(&[(None, NONCE)], &[close]);
     world.refused(&transaction, &accounts, 2, VectorError::ForeignNonce.into());
+
+    // Closing another program's account that reads as the vector's nonce
+    // account.
+    let mut accounts = world.accounts.clone();
+    accounts[2].1.owner = Address::new_unique();
+    world.refused(
+        &transaction,
+        &accounts,
+        2,
+        ProgramError::InvalidAccountOwner,
+    );
 }
 
 /// The message takes in the nonce each signer signs over, so `Advance`
