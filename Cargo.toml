@@ -86,7 +86,6 @@ overflow-checks = false
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
 
 
-# Temporary: the prepared key built a polynomial at a time, until
-# solana-ml-dsa releases it. Replaced by the release's version above.
+# Temporary: until solana-ml-dsa 0.2.0 is published (blueshift-gg/solana-ml-dsa#6).
 [patch.crates-io]
-solana-ml-dsa = { path = "../solana-ml-dsa-poly" }
+solana-ml-dsa = { git = "https://github.com/blueshift-gg/solana-ml-dsa", rev = "5a9aec2" }

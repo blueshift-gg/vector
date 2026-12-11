@@ -2538,6 +2538,7 @@ dependencies = [
 [[package]]
 name = "solana-ml-dsa"
 version = "0.2.0"
+source = "git+https://github.com/blueshift-gg/solana-ml-dsa?rev=5a9aec2#5a9aec2807e35b76722894cb6c93c11a219c6d3a"
 dependencies = [
  "solana-shake",
 ]
