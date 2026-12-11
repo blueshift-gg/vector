@@ -1,18 +1,14 @@
 use pinocchio::{
     error::ProgramError,
-    sysvars::{
-        clock::Clock,
-        instructions::{Instructions, IntrospectedInstruction},
-        Sysvar,
-    },
-    AccountView, Address, ProgramResult,
+    sysvars::{clock::Clock, instructions::Instructions, Sysvar},
+    AccountView, ProgramResult,
 };
 use solana_nostd_sha256::hashv;
 use vector_verifier::Entry;
 
 use crate::{
     error::VectorError,
-    instructions::top_level_only,
+    instructions::{is_account, top_level_only},
     state::{NonceAccount, VectorAccount},
 };
 
@@ -210,11 +206,4 @@ fn without_verifies(sysvar: &[u8], first_verify: usize, advance: usize) -> Optio
         sysvar.get(start(0)?..start(first_verify)?)?,
         sysvar.get(start(advance)?..)?,
     ])
-}
-
-/// Whether the account at `index` of `instruction` is the one at `address`.
-fn is_account(instruction: &IntrospectedInstruction, index: usize, address: &Address) -> bool {
-    instruction
-        .get_instruction_account_at(index)
-        .is_ok_and(|account| &account.key == address)
 }

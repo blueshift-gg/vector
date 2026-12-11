@@ -10,7 +10,7 @@ use pinocchio::{
 
 use crate::{
     error::VectorError,
-    instructions::{top_level_only, Advance},
+    instructions::{is_account, top_level_only, Advance},
     state::{VectorAccount, VECTOR_SEED},
 };
 
@@ -116,11 +116,8 @@ impl<'a> Passthrough<'a> {
                 // Only a vector account signs: `load` refuses anything else, a
                 // nonce account included.
                 let header = VectorAccount::load(signer)?;
-                let listed = (0..advance.num_account_metas()).any(|index| {
-                    advance
-                        .get_instruction_account_at(index)
-                        .is_ok_and(|meta| &meta.key == signer.address())
-                });
+                let listed = (0..advance.num_account_metas())
+                    .any(|index| is_account(&advance, index, signer.address()));
                 if !listed {
                     return Err(VectorError::NotAdvanced.into());
                 }

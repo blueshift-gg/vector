@@ -1,4 +1,7 @@
-use pinocchio::{error::ProgramError, AccountView, ProgramResult};
+use pinocchio::{
+    error::ProgramError, sysvars::instructions::IntrospectedInstruction, AccountView, Address,
+    ProgramResult,
+};
 
 pub mod advance;
 pub use advance::{Advance, NEVER_EXPIRES, VALID_UNTIL_LEN};
@@ -45,4 +48,11 @@ fn top_level_only() -> Result<(), ProgramError> {
 fn close_account(account: &mut AccountView, receiver: &mut AccountView) -> ProgramResult {
     receiver.set_lamports(receiver.lamports() + account.lamports());
     account.close()
+}
+
+/// Whether the account at `index` of `instruction` is the one at `address`.
+fn is_account(instruction: &IntrospectedInstruction, index: usize, address: &Address) -> bool {
+    instruction
+        .get_instruction_account_at(index)
+        .is_ok_and(|account| &account.key == address)
 }
