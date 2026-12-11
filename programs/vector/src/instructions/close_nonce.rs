@@ -5,7 +5,7 @@ use pinocchio::{
 };
 
 use crate::{
-    instructions::close::drain,
+    instructions::drain,
     state::{NonceAccount, VectorAccount},
 };
 

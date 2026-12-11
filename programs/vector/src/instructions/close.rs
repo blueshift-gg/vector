@@ -4,7 +4,7 @@ use pinocchio::{
     AccountView, ProgramResult,
 };
 
-use crate::{error::VectorError, state::VectorAccount};
+use crate::{error::VectorError, instructions::drain, state::VectorAccount};
 
 /// # Close
 ///
@@ -61,17 +61,4 @@ impl<'a> Close<'a> {
     pub fn process(&mut self) -> ProgramResult {
         drain(self.vector, self.receiver)
     }
-}
-
-/// Send all of `account`'s lamports to `receiver`. The runtime removes an
-/// account that has none when the transaction ends. A receiver that is the
-/// account fails, for the reason given in `Withdraw`.
-pub(super) fn drain(account: &mut AccountView, receiver: &mut AccountView) -> ProgramResult {
-    let lamports = receiver
-        .lamports()
-        .checked_add(account.lamports())
-        .ok_or(ProgramError::ArithmeticOverflow)?;
-    account.set_lamports(0);
-    receiver.set_lamports(lamports);
-    Ok(())
 }
