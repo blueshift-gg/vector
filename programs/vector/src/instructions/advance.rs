@@ -24,37 +24,22 @@ pub const NEVER_EXPIRES: u64 = u64::MAX;
 
 /// # Advance
 ///
-/// Check that every listed account signed this transaction, and move each
-/// account to its next nonce. It runs no CPI: pair it with `Passthrough`.
+/// Check that every listed account signed this transaction, and move each to
+/// its next nonce. It checks no signature itself: the instructions right
+/// before it are the verifiers' `Verify`s, one for each signer, in order (see
+/// [`vector_verifier`]). It runs no CPI: pair it with `Passthrough`.
 ///
-/// The program checks no signature. Each account names a verifier program,
-/// and the instructions right before this one are the verifiers' `Verify`s,
-/// one for each signer, in order. Each names the message as an account and
-/// fails unless its signature is the account's over it (see
-/// [`vector_verifier`]). `Advance` checks that the message is the one this
-/// transaction and its signers make.
-///
-/// Every signer signs the same message: every instruction of the
-/// transaction but those `Verify`s, which hold the signatures, the index of
-/// this one, and then, for each signer, its nonce and what its `Verify`
-/// holds but the signature.
+/// A signer's nonce is its vector account's. If one of its nonce accounts is
+/// listed right after it, it signs over that one instead, as [`NonceAccount`]
+/// describes, and only the nonce account moves.
 ///
 /// > Check the slot is not past `valid_until`
-/// > Hash the transaction without the `Verify`s
-/// > For each account, check that its `Verify` is of its verifier, on it
-/// >   and on the one message, and hash in its nonce and its next key
-/// > Check that the hash is that message
-/// > Store the message as each account's next nonce, and its next key
-///
-/// A signer signs over its account's own nonce, or over a nonce account of
-/// its vector listed right after it: `SHA256(nonce account's nonce ||
-/// vector's nonce)` stands in for the nonce, and the message moves the
-/// nonce account only. Each nonce account is a chain of its own, so
-/// transactions signed over different ones land in any order; moving the
-/// vector's own nonce cancels them all.
-///
-/// An account is listed once: its one signature is over the whole
-/// transaction. A next key replaces its identity.
+/// > `m = SHA256(the transaction's instructions, without the Verifys)`
+/// > For each signer, check that its `Verify` is of its verifier, on its
+/// >   account and on the one message. Then
+/// >   `m = SHA256(m || its nonce || its Verify's data without the signature)`,
+/// >   and store the message as its next nonce, and its next key if it sent one
+/// > Check that `m` is the message every signer signed, or fail the transaction
 ///
 /// Accounts:
 ///
@@ -68,7 +53,7 @@ pub const NEVER_EXPIRES: u64 = u64::MAX;
 ///   every signer; `u64::MAX` for none. The message covers it
 ///
 /// Account Checks:
-/// - Vector: at least one, each a vector account
+/// - Vector: at least one, each a vector account, each listed once
 /// - Nonce: one of the vector before it, past the slot it was created in
 /// - InstructionsSysvar: the instructions sysvar
 pub struct Advance<'a> {
@@ -107,8 +92,8 @@ impl<'a> Advance<'a> {
     pub const DISCRIMINATOR: &'a u8 = &0;
 
     pub fn process(&mut self) -> ProgramResult {
-        // The slot is checked before anything is hashed: an expired one is
-        // cheap.
+        // Checked before anything is hashed, so an expired transaction fails
+        // cheaply.
         let slot = Clock::get()?.slot;
         if slot > self.valid_until {
             return Err(VectorError::Expired.into());
@@ -116,8 +101,8 @@ impl<'a> Advance<'a> {
 
         let instructions = Instructions::try_from(self.instructions_sysvar)?;
         let index = instructions.load_current_index();
-        // The `Verify`s are the instructions right before this one, as many
-        // as there are signers: every account but the nonce accounts.
+        // The `Verify`s are the instructions right before this one, one for each
+        // signer. The signers are the accounts that are not nonce accounts.
         let signers = self.vectors.iter().filter(|a| !NonceAccount::is(a)).count();
         let mut verify = u16::try_from(signers)
             .ok()
@@ -125,18 +110,19 @@ impl<'a> Advance<'a> {
             .ok_or(ProgramError::MissingRequiredSignature)?;
         let advance = instructions.load_instruction_at(index.into())?;
 
-        // What every `Verify` names, and so what every key signed: only a
-        // claim until the message below is whole and equal to it. The
-        // accounts are written before that, and none is kept if it fails.
+        // The message every `Verify` names, read from the first. It is only a
+        // claim until the hash below is complete and equal to it. The accounts
+        // are written before that comparison: if it fails, the transaction fails
+        // and none of those writes is kept.
         let named = instructions
             .load_instruction_at(verify.into())?
             .get_instruction_account_at(1)?
             .key
             .to_bytes();
-        // The transaction as the sysvar holds it, without the `Verify`s:
-        // from the first instruction up to them, and from this one to the
-        // end, which is this one's index. The sysvar starts with the number
-        // of instructions and where each starts in it (u16 LE each).
+        // The sysvar starts with the number of instructions and the offset of
+        // each (u16 LE each). The instructions follow, and the index of the one
+        // that is running comes last. Hashed here: from the first instruction up
+        // to the first `Verify`, and from this instruction to the end.
         let sysvar = self.instructions_sysvar.try_borrow()?;
         let start = |index: u16| {
             let offset = sysvar.get(2 + 2 * usize::from(index)..)?.first_chunk()?;
@@ -154,12 +140,13 @@ impl<'a> Advance<'a> {
 
         let mut accounts = &mut *self.vectors;
         while let [vector, rest @ ..] = core::mem::take(&mut accounts) {
-            // A nonce account right after the vector holds the nonce it signs.
+            // A nonce account right after the vector is the one it signs over.
             let has_nonce = rest.first().is_some_and(NonceAccount::is);
             let (nonce, rest) = rest.split_at_mut(has_nonce.into());
             accounts = rest;
 
             let address = *vector.address();
+            // Listed once: its one signature is for the whole transaction.
             let listed = (0..advance.num_account_metas())
                 .filter(|&index| is_account(&advance, index, &address))
                 .count();
@@ -176,11 +163,11 @@ impl<'a> Advance<'a> {
             let mut account = vector.try_borrow_mut()?;
             let (header, identity) = VectorAccount::split(&mut account)?;
 
-            // This signer's `Verify`: of its verifier, on this account and
-            // on the message. No signature covers a `Verify`, so the
-            // message, which no other instruction names, is read-only:
-            // nothing is left to change. Any further account is the
-            // verifier's own.
+            // This signer's `Verify` must be of its verifier, on this account and
+            // on the message. The `Verify`s are not part of what is hashed, so
+            // each part of one is either checked here or hashed below. The message
+            // account's writable flag would be neither, so it must be off.
+            // Accounts after the first two are the verifier's own business.
             let verified = instructions.load_instruction_at(verify.into())?;
             verify += 1;
             if verified.get_program_id() != &header.verifier
@@ -195,7 +182,7 @@ impl<'a> Advance<'a> {
             let entry = Entry::parse(&named, data, identity.len())
                 .ok_or(ProgramError::InvalidInstructionData)?;
 
-            // The nonce this signature is over, and where the next one goes.
+            // The nonce this signature is over, and where the next one is stored.
             let (nonce, next) = match &mut external {
                 Some(external) => (
                     hashv(&[&external.nonce, &header.nonce]),
@@ -203,8 +190,8 @@ impl<'a> Advance<'a> {
                 ),
                 None => (header.nonce, &mut header.nonce),
             };
-            // The message takes in that nonce, and what the `Verify` holds
-            // but the signature: the next key.
+            // Hash in that nonce and the `Verify`'s data without the signature.
+            // A next key is part of that data, so the message covers it.
             let signed = &data[..data.len() - entry.signature.len()];
             message = hashv(&[&message, &nonce, signed]);
 

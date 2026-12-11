@@ -20,20 +20,20 @@ pub const MAX_SIGNERS: usize = 16;
 
 /// # Passthrough
 ///
-/// Run instructions as one or more accounts: each is invoked with them as
-/// signers. This is how an account moves funds, uses another program, or
-/// calls `Withdraw` and `Close` on itself.
+/// Run instructions with one or more vector accounts as their signers. This
+/// is how an account moves funds, uses another program, or calls `Withdraw`,
+/// `Close` and `CloseNonce` for itself.
 ///
-/// Each signer is a vector account, and signs either as itself or as its
-/// system PDA, `[vector address, system_bump]` under the program and owned by
-/// the System program. The system PDA is for what only a system account can
-/// do, such as `Transfer`, `Allocate` or `Assign`.
+/// Each signer signs as the vector account, or as its system PDA: the address
+/// `[vector address, system_bump]` under this program, which the System
+/// program owns. The system PDA is for what only a system account can do,
+/// such as `Transfer`, `Allocate` or `Assign`.
 ///
 /// It checks no signature. It requires the transaction's first `Advance` to
-/// come earlier and list every signer. `Advance` verifies a signature for
-/// every account it lists, and that signature is over the whole transaction,
-/// this instruction included. Only one `Advance` can succeed in a
-/// transaction: each one's message covers the other's signatures.
+/// come earlier and list every signer: `Advance` verified a signature from
+/// each account it lists, over the whole transaction, this instruction
+/// included. Only one `Advance` can succeed in a transaction, because each
+/// one's message would cover the other's signatures.
 ///
 /// > Find the first `Advance`, and check it lists each signer
 /// > Invoke each instruction, signing as whichever signers it names
@@ -53,7 +53,7 @@ pub const MAX_SIGNERS: usize = 16;
 ///
 /// Account Checks:
 /// - InstructionsSysvar: the instructions sysvar
-/// - Signer: owned by the program, listed in the first `Advance`
+/// - Signer: a vector account, listed in the first `Advance`
 pub struct Passthrough<'a> {
     instructions_sysvar: &'a AccountView,
     signers: &'a [AccountView],
@@ -107,14 +107,14 @@ impl<'a> Passthrough<'a> {
             })
             .ok_or(VectorError::NotAdvanced)?;
 
-        // Each signer's header, checked against that `Advance`. The headers
-        // are copied, so the seeds point at bytes no call can change.
+        // Each signer's header is checked against that `Advance`, and copied:
+        // the signing seeds then point at bytes no invoked program can change.
         let mut headers = [const { MaybeUninit::uninit() }; MAX_SIGNERS];
         let headers = fill(
             &mut headers,
             self.signers.iter().map(|signer| {
-                // A vector account of the program: not a nonce account,
-                // which no key signs as.
+                // Only a vector account signs: `load` refuses anything else, a
+                // nonce account included.
                 let header = VectorAccount::load(signer)?;
                 let listed = (0..advance.num_account_metas()).any(|index| {
                     advance

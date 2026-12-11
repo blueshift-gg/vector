@@ -15,17 +15,15 @@ pub enum VectorError {
     NotAdvanced,
     /// `Advance` or `CloseNonce`: the nonce account belongs to another vector.
     ForeignNonce,
-    /// `Advance` or `CloseNonce`: the nonce account was created in this slot. It
-    /// signs and closes from the next, so it is never created again at a
-    /// nonce it held.
+    /// `Advance` or `CloseNonce`: the nonce account was created in this slot.
+    /// `NonceAccount::borrow` says why it waits for the next.
     FreshNonce,
-    /// `Close`: the vector account was created in this slot. It closes from
-    /// the next, so an account closed and created again never starts from a
-    /// nonce it held before.
+    /// `Close`: the vector account was created in this slot. `Close` says why
+    /// it waits for the next.
     FreshVector,
     /// `Advance`: the transaction's `valid_until` slot has passed.
     Expired,
-    /// `Advance`: an account is listed twice. It signs the transaction once.
+    /// `Advance`: an account is listed twice.
     ListedTwice,
 }
 

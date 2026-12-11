@@ -4,12 +4,11 @@ use crate::state::VectorAccount;
 
 /// # Withdraw
 ///
-/// Send lamports from the account to the receiver, but not all of them:
-/// an account with none is removed, and only `Close` does that. The runtime
-/// refuses to leave it with less than rent-exemption.
+/// Send lamports from a vector account to the receiver, but never all of
+/// them. The runtime also refuses to leave the account with less than
+/// rent-exemption.
 ///
-/// It only runs inside a `Passthrough`, which is what makes the account a
-/// signer. The owner's signature on the `Advance` covers it.
+/// It runs inside a `Passthrough`, which is what makes the vector a signer.
 ///
 /// Accounts:
 ///
@@ -21,7 +20,7 @@ use crate::state::VectorAccount;
 /// - lamports: u64
 ///
 /// Account Checks:
-/// - Vector: signer, and a complete vector account of the program
+/// - Vector: signer, a vector account
 pub struct Withdraw<'a> {
     vector: &'a mut AccountView,
     receiver: &'a mut AccountView,
@@ -36,15 +35,15 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Withdraw<'a> {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
 
-        // Account Checks: the runtime refuses to debit an account the
-        // program does not own, or to change the lamports an instruction
-        // holds in total, so a receiver that is the vector fails.
+        // The receiver is not checked. The runtime refuses to debit an account
+        // the program does not own, and refuses an instruction that changes the
+        // lamports its accounts hold in total, as a receiver that is the vector
+        // would.
         if !vector.is_signer() {
             return Err(ProgramError::MissingRequiredSignature);
         }
 
-        // Only a vector account is the vector's to spend. A nonce account is
-        // the program's too, and its keypair can sign: it is not a vector.
+        // The signer must be a vector account: see `VectorAccount::load`.
         VectorAccount::load(vector)?;
 
         let lamports = u64::from_le_bytes(
@@ -68,7 +67,8 @@ impl<'a> Withdraw<'a> {
             .vector
             .lamports()
             .checked_sub(self.lamports)
-            // Emptying it would close it, without `Close`'s check.
+            // Taking every lamport would remove the account, without `Close`'s
+            // check of the slot it was created in.
             .filter(|remaining| *remaining != 0)
             .ok_or(ProgramError::InsufficientFunds)?;
         let received = self

@@ -9,13 +9,14 @@ use crate::state::{latest_slot_hash, NonceAccount, VectorAccount, NONCE_TAG};
 
 /// # InitializeNonce
 ///
-/// Make an account a nonce account of a vector: one more nonce its key can
-/// sign over, so its transactions need not wait on one another. As with the
-/// System program's nonce accounts, the caller creates the account first,
-/// assigned to this program and `NonceAccount::LEN` bytes long. The nonce account signs, as
-/// it does that `CreateAccount`, so no one can initialize it in between.
-/// Anyone can, for any vector: only the vector's key can advance it, from
-/// the next slot, and close it.
+/// Make an account a nonce account of a vector (see [`NonceAccount`]). As
+/// with the System program's nonce accounts, the caller creates the account
+/// first, assigned to this program and `NonceAccount::LEN` bytes long. The
+/// new account signs this instruction, as it signs that `CreateAccount`, so
+/// no one else can initialize it in between.
+///
+/// Anyone can do this, for any vector. Only the vector's key can then sign
+/// over the nonce account, or close it.
 ///
 /// > Write `nonce = SHA256("nonce" || address || latest slot hash)`, the
 /// >   vector, and the slot
@@ -47,15 +48,16 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for InitializeNonce<'a> {
             return Err(ProgramError::InvalidInstructionData);
         }
 
-        // Account Checks: a vector account is the program's and never
-        // `NonceAccount::LEN` bytes, so it is not a nonce account.
+        // `is` goes by owner and length, and a vector account is never that
+        // length.
         if !nonce.is_signer() {
             return Err(ProgramError::MissingRequiredSignature);
         }
         if !NonceAccount::is(nonce) {
             return Err(ProgramError::InvalidAccountData);
         }
-        // A vector address is never zero, so a zero one is a new account.
+        // An initialized nonce account names its vector, and no vector's
+        // address is zero. So a zero address means the account is new.
         if NonceAccount::load(nonce)?.vector != Address::default() {
             return Err(ProgramError::AccountAlreadyInitialized);
         }

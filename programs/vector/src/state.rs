@@ -9,29 +9,22 @@ use crate::error::VectorError;
 /// First seed of every vector account's address: `["vector", seed, [bump]]`.
 pub const VECTOR_SEED: &[u8] = b"vector";
 
-/// The header every vector account starts with. It is plain bytes: `repr(C)`
-/// with alignment 1, no padding and no invalid bit patterns.
+/// The header every vector account starts with.
 ///
 /// ```text
-/// nonce:    [u8; 32]  // offset   0 — what the next signature must be made over
-///                                   (zero until the identity is whole)
-/// seed:     [u8; 32]  // offset  32 — sha256 of the verifier and the first key
-/// verifier: [u8; 32]  // offset  64 — the program that checks its signatures
-/// created:  u64       // offset  96 — the slot it was created in
-/// bump:     u8        // offset 104 — PDA bump seed
-/// system_bump: u8     // offset 105 — bump of the account's system PDA
+/// nonce:    [u8; 32]  // offset   0: what the next signature must be made over
+/// seed:     [u8; 32]  // offset  32: SHA-256 of the verifier and the first key
+/// verifier: [u8; 32]  // offset  64: the program that checks its signatures
+/// created:  u64       // offset  96: the slot it was created in
+/// bump:     u8        // offset 104: bump of the account's address
+/// system_bump: u8     // offset 105: bump of its system PDA (see `Passthrough`)
 /// _pad:     [u8; 6]   // offset 106
 /// ```
 ///
 /// The identity follows: the key, and whatever its verifier added to it.
 ///
-/// Only `Close` empties the account, and not in its creation slot: so an
-/// account closed and created again starts from a slot hash it never had,
-/// and its first nonce is never one it held before.
-///
-/// The system PDA, `[vector address, system_bump]`, belongs to the System
-/// program: `Passthrough` can sign as it, for what only a system account can
-/// do.
+/// The struct is plain bytes: `repr(C)`, alignment 1, no padding, and every
+/// bit pattern is valid. So account data is read as one in place.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VectorAccount {
@@ -44,8 +37,9 @@ pub struct VectorAccount {
     _pad: [u8; 6],
 }
 
-// The identity starts where the verifiers read it. No vector account is as
-// short as a nonce account, so the length tells the two apart.
+// The identity starts where the verifiers read it. A vector account is
+// longer than a nonce account, so the length tells the two apart: neither
+// loads as the other.
 const _: () = assert!(VectorAccount::HEADER_LEN == vector_verifier::IDENTITY);
 const _: () = assert!(VectorAccount::HEADER_LEN > NonceAccount::LEN);
 
@@ -53,9 +47,13 @@ impl VectorAccount {
     /// Length of the header. The identity follows it.
     pub const HEADER_LEN: usize = size_of::<Self>();
 
-    /// Check that `account` is a vector account, and return a copy of its
-    /// header. Every instruction that acts for a vector account loads it
-    /// this way.
+    /// A copy of `account`'s header, if it is a vector account of the program.
+    /// Every instruction that acts for a vector account loads it this way.
+    ///
+    /// An instruction that takes the vector as a signer needs this check as
+    /// well. A nonce account is the program's too, and its keypair can sign a
+    /// transaction, but it does not load. An account that does is a PDA, which
+    /// signs only when `Passthrough` signs for it.
     pub fn load(account: &AccountView) -> Result<Self, ProgramError> {
         if !account.owned_by(&crate::ID) {
             return Err(ProgramError::InvalidAccountOwner);
@@ -65,11 +63,10 @@ impl VectorAccount {
 
     /// The header at the start of a vector account's data.
     ///
-    /// A nonce is a SHA-256: the first of the seed and a slot hash, every
-    /// later one an advance's message. So an account whose nonce is zero
-    /// is not a vector account: one of zeros that anyone assigned to the
-    /// program, or one whose identity `Initialize` has not finished
-    /// writing.
+    /// A zero nonce is refused. A real nonce is a SHA-256: of the seed and a
+    /// slot hash at first, then of each advance's message. A zero one means an
+    /// account of zeros that someone assigned to the program, or an account
+    /// whose identity `Initialize` has not finished writing.
     pub fn header(data: &[u8]) -> Result<&Self, ProgramError> {
         let header = data
             .get(..Self::HEADER_LEN)
@@ -88,8 +85,8 @@ impl VectorAccount {
         Self::unfinished(data)
     }
 
-    /// [`split`](Self::split) data that may not be a vector account yet,
-    /// for `Initialize` to make it one.
+    /// [`split`](Self::split) without the zero-nonce check, for `Initialize`,
+    /// which works on accounts that are not complete yet.
     pub fn unfinished(data: &mut [u8]) -> Result<(&mut Self, &mut [u8]), ProgramError> {
         let (header, identity) = data
             .split_at_mut_checked(Self::HEADER_LEN)
@@ -136,26 +133,23 @@ pub fn latest_slot_hash() -> Result<[u8; 40], ProgramError> {
 /// `SHA256("nonce" || address || latest slot hash)`.
 pub const NONCE_TAG: &[u8] = b"nonce";
 
-/// A nonce kept apart from its vector account. A vector can have any number,
-/// each its own hash chain, so its transactions need not wait for one
-/// another; the vector account still signs. Its address is any the caller
-/// creates, as for System nonce accounts; `Close` closes it.
+/// A nonce kept in an account of its own, apart from its vector account. A
+/// vector can have any number of them. Each is a hash chain of its own, so
+/// transactions signed over different nonce accounts land in any order. The
+/// vector's key still signs.
 ///
-/// A signature over it is over `SHA256(its nonce || the vector's)`, which
-/// takes in the vector's own nonce too: moving that nonce cancels every signature
-/// outstanding over every one of the vector's nonce accounts.
+/// A signature over a nonce account is over `SHA256(its nonce || the vector's
+/// nonce)`. That includes the vector's own nonce, so advancing the vector's
+/// nonce cancels every signature outstanding over any of its nonce accounts.
 ///
-/// Its first nonce takes in the slot hash of the slot it is created in, and
-/// it neither signs nor closes in that slot. So an account closed and created
-/// again never holds a nonce it held before.
+/// Its address is any account the caller creates, as with the System
+/// program's nonce accounts.
 ///
 /// ```text
-/// nonce:   [u8; 32]  // offset  0 — the current nonce
-/// vector:  [u8; 32]  // offset 32 — the vector account whose key signs
-/// created: u64       // offset 64 — the slot it was created in
+/// nonce:   [u8; 32]  // offset  0: the current nonce
+/// vector:  [u8; 32]  // offset 32: the vector account whose key signs
+/// created: u64       // offset 64: the slot it was created in
 /// ```
-///
-/// No vector account is as short, so the length tells the two apart.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NonceAccount {
@@ -167,7 +161,8 @@ pub struct NonceAccount {
 impl NonceAccount {
     pub const LEN: usize = size_of::<Self>();
 
-    /// Whether `account` is a nonce account: the program's, and [`LEN`](Self::LEN) bytes.
+    /// Whether `account` is a nonce account: owned by the program, and
+    /// [`LEN`](Self::LEN) bytes long.
     pub fn is(account: &AccountView) -> bool {
         account.owned_by(&crate::ID) && account.data_len() == Self::LEN
     }
@@ -182,7 +177,12 @@ impl NonceAccount {
     }
 
     /// [`load`](Self::load) `account` as a nonce account of the vector at
-    /// `vector`, past the slot it was created in.
+    /// `vector`, to sign over it or to close it.
+    ///
+    /// Both are refused in the slot the account was created in. Its first nonce
+    /// includes that slot's latest slot hash, so an account closed and created
+    /// again in a later slot starts at a different nonce, and never holds one it
+    /// held before.
     pub fn borrow<'a>(
         account: &'a mut AccountView,
         vector: &Address,

@@ -18,33 +18,24 @@ use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
 
 /// # Initialize
 ///
-/// Create the vector account for a key and the verifier of its scheme.
-/// Anyone can, for any key: only the key's owner can use the account
-/// afterwards.
+/// Create the vector account for a key and the verifier of its scheme. Anyone
+/// can, for any key: only the key's owner can use the account afterwards.
 ///
-/// The address is derived from the SHA-256 of the verifier and the key, so
-/// it commits to both. The first nonce is derived from that hash and the
-/// latest slot hash, so an account that is closed and created again in a
-/// later slot starts somewhere new.
+/// The identity is the key, then whatever the verifier's `Expand` returns
+/// (see [`vector_verifier`]). Vector checks nothing about either: an identity
+/// the verifier cannot read only strands the account of whoever created it.
 ///
-/// The key is stored as given, and the verifier is asked what follows it
-/// (its `Expand`): the identity is the key and all the verifier returns,
-/// [`EXPAND_LEN`] bytes a call at most, until it returns nothing. Most
-/// return nothing at once. One that expands its key (ML-DSA-44's) fills
-/// more than the [`MAX_PERMITTED_DATA_INCREASE`] bytes the runtime lets an
-/// account grow in an instruction, so its account takes this instruction
-/// again, without a key, until the verifier is done: in one transaction, or
-/// several. Until then the account has no nonce, so it is not yet a vector
-/// account and nothing acts for it.
+/// An account grows [`MAX_PERMITTED_DATA_INCREASE`] bytes an instruction. A
+/// longer identity takes this instruction again, without a key, until the
+/// verifier returns nothing. Until then the account's nonce is zero, so
+/// nothing acts for it (see [`VectorAccount::header`]).
 ///
-/// What a verifier returns is its own business, as the key is: it reads
-/// both when the key signs, and one it cannot read only strands the account
-/// of whoever created it.
-///
-/// > Create the account at the address for this verifier and key, or take
-/// > the one that still waits for the rest of its identity
-/// > Append what the verifier returns, while the account can grow
-/// > After all of it, write the nonce and the slot
+/// > Create the account at the address derived from the verifier and the
+/// >   key, holding the key. Or take one whose identity is not complete
+/// > Append what the verifier returns, while the account can still grow
+/// > Top up the rent for the account's length
+/// > Once the verifier returns nothing, write the first nonce,
+/// >   `SHA256(seed || latest slot hash)`, and the slot
 ///
 /// Accounts:
 ///
@@ -59,9 +50,9 @@ use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
 ///
 /// Account Checks:
 /// - Vector: at the address derived from the verifier and the key, or
-///   waiting for this verifier
-/// - Verifier: not the zero address; the address commits to it
-/// - Payer, SystemProgram: no need to check since the CPIs fail
+///   incomplete and created with this verifier
+/// - Verifier: not the zero address
+/// - Payer, SystemProgram: not checked, since the CPIs fail on wrong ones
 pub struct Initialize<'a> {
     payer: &'a AccountView,
     vector: &'a mut AccountView,
@@ -77,9 +68,9 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Initialize<'a> {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
 
-        // The zero address verifies nothing. An account of zeros that
-        // anyone assigned to the program names it, and so waits for no
-        // verifier.
+        // An account of zeros, which anyone can assign to the program, looks
+        // like one that waits for the zero address as its verifier. Refusing
+        // that address means no call continues such an account.
         if verifier.address() == &Address::default() {
             return Err(ProgramError::IncorrectProgramId);
         }
@@ -97,13 +88,13 @@ impl<'a> Initialize<'a> {
     pub const DISCRIMINATOR: &'a u8 = &2;
 
     pub fn process(&mut self) -> ProgramResult {
-        // As far as this instruction can grow the account: from nothing,
-        // for a new one.
+        // How far this instruction can grow the account. A new account has no
+        // data yet, so it grows from nothing.
         let limit = self.vector.data_len() + MAX_PERMITTED_DATA_INCREASE;
 
         if self.vector.owned_by(&crate::ID) {
-            // It waits for the rest of its identity, from the verifier it
-            // was created with.
+            // The account exists. It must be incomplete, and is continued only
+            // with the verifier it was created with, and without a key.
             let mut data = self.vector.try_borrow_mut()?;
             let (waiting, _) = VectorAccount::unfinished(&mut data)?;
             if waiting.nonce != [0; 32] {
@@ -119,8 +110,8 @@ impl<'a> Initialize<'a> {
             self.create()?;
         }
 
-        // The verifier's `Expand`: what follows the identity so far. Asked
-        // only while the account can still take a whole answer.
+        // Ask the verifier's `Expand` for what follows the identity so far, as
+        // long as the account can still take a whole answer.
         let vector = *self.vector.address();
         let expand = InstructionView {
             program_id: &self.verifier,
@@ -136,8 +127,8 @@ impl<'a> Initialize<'a> {
             let Some(more) = get_return_data() else {
                 break true;
             };
-            // Return data is the last program's to set it: a program the
-            // verifier called, perhaps.
+            // Return data belongs to the last program that set it, which could
+            // be one the verifier called. Only the verifier's own is taken.
             if more.program_id() != &self.verifier {
                 return Err(ProgramError::IncorrectProgramId);
             }
@@ -145,8 +136,8 @@ impl<'a> Initialize<'a> {
             self.vector.try_borrow_mut()?[len..].copy_from_slice(more.as_slice());
         };
 
-        // The rent for what it holds now, each time: a later call may be
-        // another payer's, in another transaction.
+        // Each call leaves the account with the rent for its length now. The
+        // next call may be another payer's, in another transaction.
         let shortfall = Rent::get()?
             .try_minimum_balance(self.vector.data_len())?
             .saturating_sub(self.vector.lamports());
@@ -168,8 +159,8 @@ impl<'a> Initialize<'a> {
         Ok(())
     }
 
-    /// Create the account at the address of this verifier and key, holding
-    /// the key.
+    /// Create the account holding the key, at the address derived from
+    /// `SHA256(verifier || key)`. The address commits to both.
     fn create(&mut self) -> ProgramResult {
         let seed = hashv(&[self.verifier.as_ref(), self.key]);
         let (address, bump) = Address::find_program_address(&[VECTOR_SEED, &seed], &crate::ID);
@@ -177,10 +168,10 @@ impl<'a> Initialize<'a> {
             return Err(ProgramError::InvalidSeeds);
         }
 
-        // Anyone can send lamports to the address before it exists, and a
-        // plain `CreateAccount` refuses an address that holds any; this
-        // funds only the shortfall, and still fails on an account that has
-        // data.
+        // Anyone can send lamports to the address before the account exists,
+        // and a plain `CreateAccount` refuses an address that holds any. This
+        // call funds only the shortfall. It still fails on an account that
+        // has data.
         let seeds = [
             Seed::from(VECTOR_SEED),
             Seed::from(&seed),

@@ -1,10 +1,13 @@
-//! Vector — one program for every signing scheme, and no cryptography.
+//! Vector: one program for every signing scheme, and no cryptography.
 //!
-//! An account is controlled by a key, and names the verifier program that
-//! checks the key's signatures ([`vector_verifier`]). Its owner signs a
-//! whole transaction off-chain; the verifier checks that signature,
-//! [`Advance`] checks it was over this transaction, and [`Passthrough`]
-//! then acts for the account.
+//! A vector account is controlled by a key, and names a verifier: the program
+//! that checks that key's signatures ([`vector_verifier`]). Its owner signs a
+//! whole transaction off-chain. In that transaction:
+//!
+//! 1. the verifier's `Verify` checks the signature, over a 32-byte message;
+//! 2. [`Advance`] checks that the message is this transaction at the
+//!    account's nonce, and stores it as the next nonce;
+//! 3. [`Passthrough`] runs instructions with the account as their signer.
 #![no_std]
 
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
