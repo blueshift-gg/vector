@@ -1,12 +1,15 @@
-use pinocchio::{error::ProgramError, AccountView, ProgramResult};
+use pinocchio::{
+    error::ProgramError,
+    sysvars::{rent::Rent, Sysvar},
+    AccountView, ProgramResult,
+};
 
 use crate::state::VectorAccount;
 
 /// # Withdraw
 ///
-/// Send lamports from a vector account to the receiver, but never all of
-/// them. The runtime also refuses to leave the account with less than
-/// rent-exemption.
+/// Send lamports from a vector account to the receiver: any it holds above
+/// its rent.
 ///
 /// It runs inside a `Passthrough`, which is what makes the vector a signer.
 ///
@@ -35,10 +38,8 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Withdraw<'a> {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
 
-        // The receiver is not checked. The runtime refuses to debit an account
-        // the program does not own, and refuses an instruction that changes the
-        // lamports its accounts hold in total, as a receiver that is the vector
-        // would.
+        // The receiver is not checked: any account can be credited, and one
+        // that is the vector itself moves nothing.
         if !vector.is_signer() {
             return Err(ProgramError::MissingRequiredSignature);
         }
@@ -63,24 +64,18 @@ impl<'a> Withdraw<'a> {
     pub const DISCRIMINATOR: &'a u8 = &3;
 
     pub fn process(&mut self) -> ProgramResult {
-        let remaining = self
-            .vector
-            .lamports()
-            .checked_sub(self.lamports)
-            // The runtime refuses a balance below rent, but not one of zero:
-            // that is how an account closes. So taking every lamport would be
-            // a `Close` without its check of the slot the account was created
-            // in.
-            .filter(|remaining| *remaining != 0)
-            .ok_or(ProgramError::InsufficientFunds)?;
-        let received = self
-            .receiver
-            .lamports()
-            .checked_add(self.lamports)
-            .ok_or(ProgramError::ArithmeticOverflow)?;
-        self.vector.set_lamports(remaining);
-        self.receiver.set_lamports(received);
+        // Only what the account holds above its rent. So it is never emptied,
+        // which would be a `Close` without its check of the slot the account
+        // was created in.
+        let rent = Rent::get()?.try_minimum_balance(self.vector.data_len())?;
+        if self.lamports > self.vector.lamports().saturating_sub(rent) {
+            return Err(ProgramError::InsufficientFunds);
+        }
 
+        self.vector
+            .set_lamports(self.vector.lamports() - self.lamports);
+        self.receiver
+            .set_lamports(self.receiver.lamports() + self.lamports);
         Ok(())
     }
 }

@@ -58,6 +58,7 @@ impl<'a> CloseNonce<'a> {
     pub const DISCRIMINATOR: &'a u8 = &6;
 
     pub fn process(&mut self) -> ProgramResult {
-        drain(self.nonce, self.receiver)
+        drain(self.nonce, self.receiver);
+        Ok(())
     }
 }

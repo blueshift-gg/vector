@@ -225,14 +225,23 @@ fn a_vector_closes_after_the_slot_it_was_created_in() {
 }
 
 /// A `Withdraw` of every lamport would remove the account as `Close` does,
-/// in its creation slot too: `Withdraw` leaves it some, in any slot.
+/// in its creation slot too: `Withdraw` leaves it its rent, in any slot.
 #[test]
-fn withdraw_refuses_to_empty_the_account() {
+fn withdraw_takes_only_what_is_above_rent() {
     let world = World::new();
     let lamports = world.accounts[0].1.lamports;
+    let rent = at(0)
+        .sysvars
+        .rent
+        .minimum_balance(world.accounts[0].1.data.len());
     for (lamports, check) in [
         (lamports, Check::err(ProgramError::InsufficientFunds)),
-        (lamports - 10_000_000, Check::success()),
+        // One lamport into its rent.
+        (
+            lamports - rent + 1,
+            Check::err(ProgramError::InsufficientFunds),
+        ),
+        (lamports - rent, Check::success()),
     ] {
         let withdraw = create_passthrough_instruction(
             &[PassthroughSigner::vector(&ED25519, &world.identity)],

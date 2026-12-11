@@ -1,4 +1,4 @@
-use pinocchio::{error::ProgramError, AccountView, ProgramResult};
+use pinocchio::{error::ProgramError, AccountView};
 
 pub mod advance;
 pub use advance::{Advance, NEVER_EXPIRES, VALID_UNTIL_LEN};
@@ -40,14 +40,8 @@ fn top_level_only() -> Result<(), ProgramError> {
 }
 
 /// Send all of `account`'s lamports to `receiver`. The runtime removes an
-/// account that has none when the transaction ends. A receiver that is the
-/// account fails, for the reason given in `Withdraw`.
-fn drain(account: &mut AccountView, receiver: &mut AccountView) -> ProgramResult {
-    let lamports = receiver
-        .lamports()
-        .checked_add(account.lamports())
-        .ok_or(ProgramError::ArithmeticOverflow)?;
+/// account that has none when the transaction ends.
+fn drain(account: &mut AccountView, receiver: &mut AccountView) {
+    receiver.set_lamports(receiver.lamports() + account.lamports());
     account.set_lamports(0);
-    receiver.set_lamports(lamports);
-    Ok(())
 }

@@ -59,6 +59,7 @@ impl<'a> Close<'a> {
     pub const DISCRIMINATOR: &'a u8 = &4;
 
     pub fn process(&mut self) -> ProgramResult {
-        drain(self.vector, self.receiver)
+        drain(self.vector, self.receiver);
+        Ok(())
     }
 }
