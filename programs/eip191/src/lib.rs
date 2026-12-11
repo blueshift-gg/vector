@@ -14,12 +14,12 @@ use solana_nostd_keccak::{hash, hashv};
 use vector_verifier::{signed, Entry};
 
 #[cfg(not(feature = "no-entrypoint"))]
-pinocchio::program_entrypoint!(process_instruction);
-// Nothing allocates: every buffer is on the stack. An allocation panics.
-#[cfg(not(feature = "no-entrypoint"))]
-pinocchio::no_allocator!();
-#[cfg(not(feature = "no-entrypoint"))]
-pinocchio::nostd_panic_handler!();
+mod entrypoint {
+    pinocchio::program_entrypoint!(super::process_instruction);
+    // Nothing allocates: every buffer is on the stack. An allocation panics.
+    pinocchio::no_allocator!();
+    pinocchio::nostd_panic_handler!();
+}
 
 // A placeholder until the program has its deployment key.
 declare_id!("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3");

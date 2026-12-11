@@ -13,12 +13,12 @@ use solana_address::declare_id;
 use vector_verifier::{signed, Entry, SIGNED_LEN};
 
 #[cfg(not(feature = "no-entrypoint"))]
-pinocchio::program_entrypoint!(process_instruction);
-// Nothing allocates: every buffer is on the stack. An allocation panics.
-#[cfg(not(feature = "no-entrypoint"))]
-pinocchio::no_allocator!();
-#[cfg(not(feature = "no-entrypoint"))]
-pinocchio::nostd_panic_handler!();
+mod entrypoint {
+    pinocchio::program_entrypoint!(super::process_instruction);
+    // Nothing allocates: every buffer is on the stack. An allocation panics.
+    pinocchio::no_allocator!();
+    pinocchio::nostd_panic_handler!();
+}
 
 // A placeholder until the program has its deployment key.
 declare_id!("7x4nUXXKCHCfg6zCM2eHXcBYFVs7kJWkWqVX5EAR3sNf");

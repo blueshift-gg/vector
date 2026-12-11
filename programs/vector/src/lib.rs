@@ -18,12 +18,12 @@ pub mod state;
 
 // The clients use this crate as a library, for its types and constants.
 #[cfg(not(feature = "no-entrypoint"))]
-pinocchio::program_entrypoint!(process_instruction);
-// Nothing allocates: every buffer is on the stack. An allocation panics.
-#[cfg(not(feature = "no-entrypoint"))]
-pinocchio::no_allocator!();
-#[cfg(not(feature = "no-entrypoint"))]
-pinocchio::nostd_panic_handler!();
+mod entrypoint {
+    pinocchio::program_entrypoint!(super::process_instruction);
+    // Nothing allocates: every buffer is on the stack. An allocation panics.
+    pinocchio::no_allocator!();
+    pinocchio::nostd_panic_handler!();
+}
 
 declare_id!("vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV");
 

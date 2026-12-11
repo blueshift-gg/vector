@@ -14,12 +14,12 @@ use solana_xmss::{Signature, VerifyingKey, LEAVES, PUBLIC_KEY_LEN};
 use vector_verifier::{signed, Entry};
 
 #[cfg(not(feature = "no-entrypoint"))]
-pinocchio::program_entrypoint!(process_instruction);
-// Nothing allocates: every buffer is on the stack. An allocation panics.
-#[cfg(not(feature = "no-entrypoint"))]
-pinocchio::no_allocator!();
-#[cfg(not(feature = "no-entrypoint"))]
-pinocchio::nostd_panic_handler!();
+mod entrypoint {
+    pinocchio::program_entrypoint!(super::process_instruction);
+    // Nothing allocates: every buffer is on the stack. An allocation panics.
+    pinocchio::no_allocator!();
+    pinocchio::nostd_panic_handler!();
+}
 
 // A placeholder until the program has its deployment key.
 declare_id!("DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P");
