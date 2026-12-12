@@ -2,19 +2,17 @@ use core::slice::from_ref;
 
 use pinocchio::{
     account::MAX_PERMITTED_DATA_INCREASE,
-    cpi::{get_return_data, invoke, Seed, Signer},
+    cpi::{Seed, Signer},
     error::ProgramError,
-    instruction::{InstructionAccount, InstructionView},
-    sysvars::{clock::Clock, rent::Rent, Sysvar},
-    AccountView, Address, ProgramResult, Resize,
+    AccountView, Address, ProgramResult,
 };
-use pinocchio_system::{
-    create_program_account_with_minimum_balance_signed, instructions::Transfer,
-};
+use pinocchio_system::create_program_account_with_minimum_balance_signed;
 use solana_nostd_sha256::hashv;
-use solana_vector_verifier::EXPAND_LEN;
 
-use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
+use crate::{
+    instructions::{complete, store_key},
+    state::{VectorAccount, VECTOR_SEED},
+};
 
 /// # Initialize
 ///
@@ -29,6 +27,9 @@ use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
 /// longer identity takes this instruction again, until the verifier returns
 /// nothing. Until then the account's nonce is zero, so
 /// nothing acts for it (see [`VectorAccount::is_initialized`]).
+///
+/// It continues an account that `Migrate` gave another key in the same way,
+/// without the key.
 ///
 /// Idempotent: the calls that register a key land whoever sent some first, and
 /// one on a complete account changes nothing. Another verifier or another key
@@ -54,7 +55,7 @@ use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
 ///
 /// Account Checks:
 /// - Vector: at the address derived from the verifier and the key, or
-///   created with this verifier and, if one is given, this key. A complete
+///   holding this verifier and, if a key is given, created with it. A complete
 ///   one is left as it is
 /// - Verifier: not the zero address
 /// - Payer, SystemProgram: not checked, since the CPIs fail on wrong ones
@@ -102,8 +103,8 @@ impl<'a> Initialize<'a> {
 
         if self.vector.owned_by(&crate::ID) {
             // Validates the vector account. It exists, so it is continued only
-            // with the verifier it was created with, and with no key or the
-            // one it was created with.
+            // with the verifier it names, and with no key or the one it was
+            // created with.
 
             // SAFETY: Scoped immutable borrow of the vector account data. No
             // other borrow of account data is alive.
@@ -126,64 +127,7 @@ impl<'a> Initialize<'a> {
             self.create()?;
         }
 
-        // Appends what the verifier's `Expand` returns to the identity so far,
-        // as long as the account can still take a whole answer.
-
-        let vector = *self.vector.address();
-        let expand = InstructionView {
-            program_id: &self.verifier,
-            accounts: &[InstructionAccount::readonly(&vector)],
-            data: &[],
-        };
-        let complete = loop {
-            let len = self.vector.data_len();
-            if len + EXPAND_LEN > limit {
-                break false;
-            }
-            invoke(&expand, &[&*self.vector])?;
-            let Some(more) = get_return_data() else {
-                break true;
-            };
-            // Return data belongs to the last program that set it, which could
-            // be one the verifier called. Only the verifier's own is taken.
-            if more.program_id() != &self.verifier {
-                return Err(ProgramError::IncorrectProgramId);
-            }
-            self.vector.resize(len + more.as_slice().len())?;
-            // SAFETY: Scoped mutable borrow of the vector account data, after
-            // the resize. No other borrow of account data is alive: `more` is
-            // the return data, not account data.
-            unsafe { self.vector.borrow_unchecked_mut()[len..].copy_from_slice(more.as_slice()) };
-        };
-
-        // Tops up the rent. Each call leaves the account with the rent for its
-        // length now: the next call may be another payer's, in another
-        // transaction.
-
-        let rent = Rent::get()?.try_minimum_balance(self.vector.data_len())?;
-        if self.vector.lamports() < rent {
-            Transfer {
-                from: self.payer,
-                to: self.vector,
-                // Note: The subtraction cannot underflow, since the account
-                // holds less than the rent.
-                lamports: rent - self.vector.lamports(),
-            }
-            .invoke()?;
-        }
-
-        // Writes the first nonce and the slot, once the identity is complete.
-
-        if complete {
-            // SAFETY: Single mutable borrow of the vector account data, after
-            // every CPI. No other borrow of account data is alive.
-            let (account, _) =
-                unsafe { VectorAccount::load_mut_unchecked(self.vector.borrow_unchecked_mut())? };
-            account.nonce = hashv(&[&account.seed, &latest_slot_hash()?]);
-            account.set_created(Clock::get()?.slot);
-        }
-
-        Ok(())
+        complete(self.payer, self.vector, &self.verifier, limit)
     }
 
     /// Creates the account holding the key, at the address derived from
@@ -213,21 +157,19 @@ impl<'a> Initialize<'a> {
             &[Signer::from(&seeds)],
         )?;
 
-        // Writes the header and the key.
+        // Writes the key and the rest of the header.
+
+        store_key(self.vector, &self.verifier, self.key)?;
 
         let (_, system_bump) = Address::find_program_address(&[address.as_ref()], &crate::ID);
 
         // SAFETY: Single mutable borrow of the vector account data, after the
         // CPI that created it. No other borrow of account data is alive.
-        let (account, identity) =
+        let (account, _) =
             unsafe { VectorAccount::load_mut_unchecked(self.vector.borrow_unchecked_mut())? };
         account.seed = seed;
-        account.verifier = self.verifier;
         account.bump = bump;
         account.system_bump = system_bump;
-        // Note: The lengths are equal, since the account was created with the
-        // header's length and the key's.
-        identity.copy_from_slice(self.key);
 
         Ok(())
     }

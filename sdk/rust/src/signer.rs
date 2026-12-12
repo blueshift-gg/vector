@@ -69,6 +69,14 @@ impl<'a> VectorSigner<'a> {
         self
     }
 
+    /// For a key that an account migrated to: the address of that account,
+    /// which is still that of its first key.
+    pub fn with_address(mut self, vector: Address) -> Self {
+        self.address = vector;
+        self.system_address = find_system_pda(&vector).0;
+        self
+    }
+
     /// The vector account: what holds the key, and signs for most programs.
     pub fn address(&self) -> Address {
         self.address
@@ -118,6 +126,22 @@ impl<'a> VectorSigner<'a> {
             limit = len + MAX_PERMITTED_DATA_INCREASE;
             instructions.push(later.clone());
         }
+    }
+
+    /// Migrate the account at this signer's [address](Self::with_address) to
+    /// this key: [`initialize`](Self::initialize), but the first instruction is
+    /// a `Migrate`, which the account signs. Run that one through
+    /// [`execute`](crate::execute), as the current key. The later ones, if any,
+    /// go after it ([`Options::after`](crate::Options)) or in other
+    /// transactions.
+    ///
+    /// This key does not sign, so make sure that it can: an account whose key
+    /// is lost is lost.
+    pub fn migrate(&self, payer: &Address) -> Vec<Instruction> {
+        let mut instructions = self.initialize(payer);
+        instructions[0].data[0] = VectorInstruction::Migrate as u8;
+        instructions[0].accounts[1].is_signer = true;
+        instructions
     }
 
     /// Sign a transaction's message: the signature as the verifier reads it.

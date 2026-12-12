@@ -18,6 +18,9 @@ mod schemes;
 mod rotation;
 
 #[cfg(test)]
+mod migrate;
+
+#[cfg(test)]
 mod multi;
 
 #[cfg(test)]

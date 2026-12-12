@@ -189,12 +189,13 @@ pub fn expected_advanced_data(
 ) -> Vec<u8> {
     let (vector, bump) = find_vector_pda(verifier, identity);
     let (_, system_bump) = find_system_pda(&vector);
+    let [low, high] = (identity.len() as u16).to_le_bytes();
     [
         &next_nonce[..],
         &Sha256::digest([verifier.as_ref(), identity].concat()),
         verifier.as_ref(),
         &0u64.to_le_bytes(),
-        &[bump, system_bump, 0, 0, 0, 0, 0, 0],
+        &[bump, system_bump, low, high, 0, 0, 0, 0],
         stored_identity,
     ]
     .concat()

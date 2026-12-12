@@ -12,6 +12,7 @@ export enum VectorInstruction {
   Close = 4,
   InitializeNonce = 5,
   CloseNonce = 6,
+  Migrate = 7,
 }
 
 /** The Vector program: one program for every signing scheme. */
@@ -30,7 +31,7 @@ export enum VectorError {
   ForeignNonce = 2,
   /** `advance`, `closeNonce`: the nonce account was created in this slot. */
   FreshNonce = 3,
-  /** `close`: the vector account was created in this slot. */
+  /** `close`, `migrate`: the vector account was created or migrated in this slot. */
   FreshVector = 4,
   /** `advance`: the transaction's `validUntil` slot has passed. */
   Expired = 5,
@@ -40,9 +41,9 @@ export enum VectorError {
 
 /**
  * The account header: `nonce[32] || seed[32] || verifier[32] || created[8] ||
- * bump[1] || system_bump[1] || pad[6]`. The seed is the SHA-256 of
- * the verifier and the identity the account was created with; `created` is
- * the slot it was created in. The identity follows: the key, and whatever
+ * bump[1] || system_bump[1] || key_len[2] || pad[4]`. The seed is the SHA-256
+ * of the verifier and the identity the account was created with; `created` is
+ * the slot it was created or last migrated in. The identity follows: the key, and whatever
  * its verifier added to it. Until `initialize` has all of that, the nonce is
  * zero and the account is not yet a vector account.
  */
@@ -54,7 +55,7 @@ export interface VectorAccount {
   seed: Uint8Array; // 32 bytes
   /** The program that checks its signatures. */
   verifier: PublicKey;
-  /** The slot the account was created in. It cannot close in that slot. */
+  /** The slot the account was created or last migrated in. It cannot close or migrate in that slot. */
   created: bigint;
   bump: number; // 1 byte
   systemBump: number; // 1 byte

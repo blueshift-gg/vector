@@ -40,7 +40,9 @@ export {
   createWithdrawInstruction,
 } from "./instructions.js";
 export {
+  atAddress,
   initialize,
+  migrate,
   signed,
   signedHash,
   vectorSigner,

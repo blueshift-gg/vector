@@ -8,7 +8,6 @@ description = "The contract between the Vector program and a verifier program"
 
 [dependencies]
 pinocchio = { workspace = true, features = ["cpi"] }
-solana-nostd-sha256 = { workspace = true }
 
 [lints]
 workspace = true

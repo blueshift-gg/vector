@@ -31,13 +31,14 @@ pub struct VectorAccount {
     /// the identity.
     pub nonce: [u8; 32],
 
-    /// SHA-256 of the verifier and the first key.
+    /// SHA-256 of the verifier and the first key. The address is made of it,
+    /// so neither changes when the account migrates to another key.
     pub seed: [u8; 32],
 
     /// The program that checks the account's signatures.
     pub verifier: Address,
 
-    /// The slot the account was created in.
+    /// The slot the account was created in, or last migrated in.
     #[cfg_attr(feature = "idl", codama(type = number(u64)))]
     created: [u8; 8],
 
@@ -47,8 +48,13 @@ pub struct VectorAccount {
     /// Bump of the account's system PDA (see `Passthrough`).
     pub system_bump: u8,
 
+    /// Length of the key the account was given. What follows it in the identity
+    /// is the verifier's own.
+    #[cfg_attr(feature = "idl", codama(type = number(u16)))]
+    key_len: [u8; 2],
+
     /// Unused, and left as zero.
-    _padding: [u8; 6],
+    _padding: [u8; 4],
 }
 
 // The casts below need alignment 1.
@@ -58,9 +64,9 @@ const _: () = assert!(align_of::<VectorAccount>() == 1 && align_of::<NonceAccoun
 // longer than a nonce account, so the length tells the two apart: neither
 // loads as the other.
 const _: () = assert!(VectorAccount::HEADER_LEN == solana_vector_verifier::IDENTITY);
-// The seed is where the verifiers read it.
+// The key's length is where the verifiers read it.
 const _: () =
-    assert!(core::mem::offset_of!(VectorAccount, seed) == solana_vector_verifier::SEED.start);
+    assert!(core::mem::offset_of!(VectorAccount, key_len) == solana_vector_verifier::KEY_LEN);
 const _: () = assert!(VectorAccount::HEADER_LEN > NonceAccount::LEN);
 
 impl VectorAccount {
@@ -87,6 +93,12 @@ impl VectorAccount {
     #[inline(always)]
     pub fn set_created(&mut self, slot: u64) {
         self.created = slot.to_le_bytes();
+    }
+
+    /// Sets the length of the key the account was given.
+    #[inline(always)]
+    pub fn set_key_len(&mut self, len: u16) {
+        self.key_len = len.to_le_bytes();
     }
 
     /// Returns the header of an initialized vector account from its data.

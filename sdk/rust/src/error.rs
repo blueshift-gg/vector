@@ -32,11 +32,11 @@ pub enum VectorError {
         codama(error("The nonce account was created in this slot"))
     )]
     FreshNonce,
-    /// `Close`: the vector account was created in this slot. `Close` says why
-    /// it waits for the next.
+    /// `Close` or `Migrate`: the vector account was created or migrated in
+    /// this slot. It closes and migrates from the next.
     #[cfg_attr(
         feature = "idl",
-        codama(error("The vector account was created in this slot"))
+        codama(error("The vector account was created or migrated in this slot"))
     )]
     FreshVector,
     /// `Advance`: the transaction's `valid_until` slot has passed.
