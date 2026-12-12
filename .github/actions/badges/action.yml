@@ -1,0 +1,20 @@
+name: Badges
+description: >
+  Writes the status of a repository's program to its `badges` branch, as
+  shields.io endpoints: mainnet, devnet, audit and formal-verification. Needs
+  a checkout with all of its history, and `contents: write`.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOKEN: ${{ github.token }}
+      run: |
+        out=$(mktemp -d)
+        python3 "$GITHUB_ACTION_PATH/badges.py" "$out"
+        cd "$out"
+        git init -q -b badges
+        git add .
+        git -c user.name=github-actions -c user.email=github-actions@github.com commit -qm "badges of $GITHUB_SHA"
+        git push -qf "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY" badges

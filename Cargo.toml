@@ -31,6 +31,16 @@ solana-vector-verifier = { path = "crates/verifier", version = "2.0.0" }
 solana-vector-sdk = { path = "sdk/rust", version = "2.0.0", default-features = false }
 solana-vector-testing = { path = "crates/testing" }
 
+# The Agave version of every build: the verifiable one runs in its image.
+[workspace.metadata.cli]
+solana = "4.4.1"
+
+# What the badges say: "none", "in progress", or once done,
+# { commit = "<what was reviewed>", report = "<link>" }.
+[workspace.metadata.reviews]
+audit = "in progress"
+formal-verification = "none"
+
 [profile.release]
 overflow-checks = true
 lto = "fat"

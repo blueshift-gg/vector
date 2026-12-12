@@ -1,0 +1,62 @@
+# The build anyone can reproduce, and the IDL: what is deployed is this, and
+# nothing else. For a repository with one program, and the SDK that holds its
+# address.
+name: Verifiable build
+
+on:
+  workflow_call:
+    inputs:
+      sdk:
+        description: The crate that Codama reads the IDL from
+        type: string
+        default: sdk
+    outputs:
+      program:
+        description: The program's library name
+        value: ${{ jobs.build.outputs.program }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: verifiable build, IDL
+    runs-on: ubuntu-latest
+    outputs:
+      program: ${{ steps.program.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/codama-rs
+          key: codama-cli-1.0.0-${{ runner.os }}
+      - name: idl.json is what the source says
+        env:
+          SDK: ${{ inputs.sdk }}
+        run: |
+          command -v codama-rs || cargo install codama-cli@1.0.0 --locked
+          codama-rs generate-idl "$SDK" --pretty -o idl.json
+          git diff --exit-code idl.json
+      - id: program
+        run: |
+          name=$(cargo metadata --no-deps --format-version 1 |
+            jq -er '[.packages[].targets[] | select(.crate_types | index("cdylib")).name] | if length == 1 then .[0] else error("not one program") end')
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: solana-foundation/github-actions/setup-all@8d8f1324ee835d4188cf8642415b7015e60b3fc8 # v0.2.18
+        with:
+          verify_version: 0.6.1
+      # In the image of the Agave version in Cargo.toml's `metadata.cli`.
+      - uses: solana-foundation/github-actions/build-verified@8d8f1324ee835d4188cf8642415b7015e60b3fc8 # v0.2.18
+        with:
+          program: ${{ steps.program.outputs.name }}
+      - env:
+          PROGRAM: ${{ steps.program.outputs.name }}
+        run: |
+          hash=$(solana-verify get-executable-hash "target/deploy/$PROGRAM.so")
+          echo "\`$PROGRAM.so\`: \`$hash\`" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: program
+          path: target/deploy/${{ steps.program.outputs.name }}.so
+          if-no-files-found: error

@@ -7,11 +7,13 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # What `bun run validator` and the build need: SIMD-0385 (V1 transactions,
-  # for ML-DSA-44) needs Agave 4.2.2 or later.
-  AGAVE_VERSION: v4.4.1
 
 jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      sdk: sdk/rust
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -44,7 +46,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Agave
         run: |
-          sh -c "$(curl -sSfL https://release.anza.xyz/$AGAVE_VERSION/install)"
+          version=$(cargo metadata --no-deps --format-version 1 | jq -er .metadata.cli.solana)
+          sh -c "$(curl -sSfL https://release.anza.xyz/v$version/install)"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
       # A frame over 4 KiB is only a build warning, and Mollusk runs without
       # the stack gaps that turn it into an access violation on a validator,

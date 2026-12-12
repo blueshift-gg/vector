@@ -1,0 +1,130 @@
+# Deploys the verifiable build and its IDL, and has the build verified against
+# the commit it came from. Run by hand, for Vector and for each verifier.
+#
+# The environments `devnet` and `mainnet` of the repository hold the secrets:
+#   RPC_URL, DEPLOYER_KEYPAIR
+#   MULTISIG, MULTISIG_VAULT   to propose the upgrade to a Squads multisig
+#                              instead of making it
+#   PROGRAM_KEYPAIR            only for a program that does not exist yet
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      network:
+        type: choice
+        options: [devnet, mainnet]
+        required: true
+  workflow_call:
+    inputs:
+      network:
+        type: string
+        required: true
+      sdk:
+        type: string
+        default: sdk
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.network }}
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      sdk: ${{ inputs.sdk || 'sdk/rust' }}
+
+  deploy:
+    name: deploy to ${{ inputs.network }}
+    needs: build
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.network }}
+    env:
+      MULTISIG: ${{ secrets.MULTISIG }}
+      PROGRAM: ${{ needs.build.outputs.program }}
+    steps:
+      - name: Mainnet runs tagged releases
+        if: inputs.network == 'mainnet' && github.ref_type != 'tag'
+        run: echo "::error::Run this on a tag" && exit 1
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: program
+          path: target/deploy
+      - id: config
+        run: |
+          echo "address=$(jq -er .program.publicKey idl.json)" >> "$GITHUB_OUTPUT"
+          echo "solana=$(cargo metadata --no-deps --format-version 1 | jq -er .metadata.cli.solana)" >> "$GITHUB_OUTPUT"
+      - uses: solana-foundation/github-actions/setup-all@8d8f1324ee835d4188cf8642415b7015e60b3fc8 # v0.2.18
+        with:
+          solana_version: ${{ steps.config.outputs.solana }}
+          verify_version: 0.6.1
+          node_version: 22
+      - id: deployer
+        env:
+          KEYPAIR: ${{ secrets.DEPLOYER_KEYPAIR }}
+        run: echo "address=$(solana-keygen pubkey <(echo "$KEYPAIR"))" >> "$GITHUB_OUTPUT"
+
+      - id: buffer
+        uses: solana-foundation/github-actions/write-program-buffer@8d8f1324ee835d4188cf8642415b7015e60b3fc8 # v0.2.18
+        with:
+          program-id: ${{ steps.config.outputs.address }}
+          program: ${{ env.PROGRAM }}
+          rpc-url: ${{ secrets.RPC_URL }}
+          keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
+          buffer-authority-address: ${{ secrets.MULTISIG_VAULT || steps.deployer.outputs.address }}
+
+      # Without a multisig: upgrade, and upload the IDL.
+      - if: env.MULTISIG == ''
+        uses: solana-foundation/github-actions/program-upgrade@8d8f1324ee835d4188cf8642415b7015e60b3fc8 # v0.2.18
+        with:
+          program-id: ${{ steps.config.outputs.address }}
+          program: ${{ env.PROGRAM }}
+          buffer: ${{ steps.buffer.outputs.buffer }}
+          rpc-url: ${{ secrets.RPC_URL }}
+          keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
+          program-keypair: ${{ secrets.PROGRAM_KEYPAIR }}
+      - if: env.MULTISIG == ''
+        uses: solana-foundation/github-actions/metadata-upload@8d8f1324ee835d4188cf8642415b7015e60b3fc8 # v0.2.18
+        with:
+          program-id: ${{ steps.config.outputs.address }}
+          idl-path: idl.json
+          rpc-url: ${{ secrets.RPC_URL }}
+          keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
+
+      # Records the commit on chain, and asks OtterSec to build it.
+      - id: verify
+        uses: solana-foundation/github-actions/verify-build@8d8f1324ee835d4188cf8642415b7015e60b3fc8 # v0.2.18
+        with:
+          program-id: ${{ steps.config.outputs.address }}
+          program: ${{ env.PROGRAM }}
+          network: ${{ inputs.network }}
+          rpc-url: ${{ secrets.RPC_URL }}
+          keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
+          repo-url: ${{ github.server_url }}/${{ github.repository }}
+          commit-hash: ${{ github.sha }}
+          use-squads: ${{ env.MULTISIG != '' }}
+          vault-address: ${{ secrets.MULTISIG_VAULT }}
+
+      # With one: a single proposal of the upgrade, the IDL and the record.
+      - id: metadata
+        if: env.MULTISIG != ''
+        uses: solana-foundation/github-actions/write-metadata-buffer@8d8f1324ee835d4188cf8642415b7015e60b3fc8 # v0.2.18
+        with:
+          idl-path: idl.json
+          rpc-url: ${{ secrets.RPC_URL }}
+          keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
+          buffer-authority: ${{ secrets.MULTISIG_VAULT }}
+          program-id: ${{ steps.config.outputs.address }}
+      - if: env.MULTISIG != ''
+        uses: solana-foundation/squads-program-action@27ec48344d09096db3178318ea723d650fe51460 # v0.5.2
+        with:
+          rpc: ${{ secrets.RPC_URL }}
+          program: ${{ steps.config.outputs.address }}
+          buffer: ${{ steps.buffer.outputs.buffer }}
+          metadata-buffer: ${{ steps.metadata.outputs.buffer }}
+          multisig: ${{ secrets.MULTISIG }}
+          keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
+          pda-tx: ${{ steps.verify.outputs.pda_tx }}
