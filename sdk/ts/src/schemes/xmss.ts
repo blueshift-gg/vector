@@ -1,6 +1,6 @@
 import { PublicKey } from "@solana/web3.js";
 
-import { concatBytes, exactly, view } from "../bytes.js";
+import { concatBytes, exactly, fits, view } from "../bytes.js";
 import { signedHash, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
 
 /** Length of an XMSS public key. */
@@ -24,7 +24,7 @@ export const XMSS = new PublicKey("xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt")
  */
 export function xmssNextKey(publicKey: Uint8Array, nextLeaf: number): Uint8Array {
   const leaf = new Uint8Array(4);
-  view(leaf).setUint32(0, nextLeaf, true);
+  view(leaf).setUint32(0, Number(fits(32, nextLeaf, "nextLeaf")), true);
   return concatBytes(exactly(XMSS_PUBLIC_KEY_LEN, publicKey, "An XMSS public key"), leaf);
 }
 

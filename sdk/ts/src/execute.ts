@@ -15,7 +15,7 @@
 import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@solana/web3.js";
 
 import { PROGRAM_ID, VectorInstruction } from "./account.js";
-import { concatBytes, exactly, isZero, sha256, view } from "./bytes.js";
+import { concatBytes, exactly, fits, isZero, sha256, view } from "./bytes.js";
 import type { VectorSigner } from "./signer.js";
 
 /** Most accounts that sign the instructions: the runtime's limit on signers of one call. */
@@ -113,8 +113,7 @@ export function prepare(params: ExecuteParams): Prepared {
       }
     }
   }
-  const validUntil = BigInt(params.validUntil ?? 2n ** 64n - 1n);
-  if (validUntil !== BigInt.asUintN(64, validUntil)) throw new Error("validUntil must fit a u64");
+  const validUntil = fits(64, params.validUntil ?? 2n ** 64n - 1n, "validUntil");
 
   // The advance: each vector account and its nonce account, if it signs over
   // one, and then the sysvar. Its data is the expiry, `u64::MAX` for none.

@@ -8,6 +8,7 @@ import {
   VectorError,
   VectorInstruction,
   createInitializeNonceInstruction,
+  createWithdrawInstruction,
   execute,
   fetchVectorAccount,
   prepare,
@@ -26,7 +27,7 @@ import {
 import { MLDSA44_IDENTITY_LEN, MLDSA44 } from "../src/schemes/mldsa44.js";
 import { SECP256K1 } from "../src/schemes/secp256k1.js";
 import { WINTERNITZ, winternitzSigner } from "../src/schemes/winternitz.js";
-import { XMSS_PUBLIC_KEY_LEN, XMSS } from "../src/schemes/xmss.js";
+import { XMSS_PUBLIC_KEY_LEN, XMSS, xmssNextKey } from "../src/schemes/xmss.js";
 
 const read = (path: string) =>
   JSON.parse(readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"));
@@ -148,6 +149,14 @@ test("a key or an account that is not one is refused where it comes in", async (
   await expect(holding(address(4), data)).rejects.toThrow("not an account of the Vector program");
   await expect(holding(PROGRAM_ID, data.subarray(0, 72))).rejects.toThrow("too short");
   await expect(holding(PROGRAM_ID, new Uint8Array(VECTOR_HEADER_LEN + 32))).rejects.toThrow("not finished");
+});
+
+test("a number that does not fit is refused, not cut to one that does", () => {
+  for (const lamports of [-1n, 2n ** 64n + 5n]) {
+    expect(() => createWithdrawInstruction(address(1), address(2), lamports)).toThrow("u64");
+  }
+  expect(() => xmssNextKey(new Uint8Array(XMSS_PUBLIC_KEY_LEN), 2 ** 32)).toThrow("u32");
+  expect(() => xmssNextKey(new Uint8Array(XMSS_PUBLIC_KEY_LEN), undefined as any)).toThrow();
 });
 
 test("the nonce account signs its initialization", () => {
