@@ -66,10 +66,7 @@ fn mollusk() -> Mollusk {
 fn advance() {
     Key {
         name: "my scheme",
-        verifier: &my_verifier::ID,
-        identity: &public_key,
-        identity_len: public_key.len(),
-        sign: &|message| secret_key.sign(&signed(message)).to_vec(),
+        signer: my_verifier_sdk::signer(&public_key, |bytes| Ok(secret_key.sign(bytes))),
         mollusk,
     }
     .advance_empty();
