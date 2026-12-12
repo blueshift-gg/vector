@@ -1,11 +1,8 @@
 # Verifier builds
 
-The verifier programs that Vector's tests and its local validator run. Each is
-`target/deploy/vector_<name>.so` of its repository, copied here as `<name>.so`:
-
-```sh
-cargo build-sbf --arch v0 --manifest-path program/Cargo.toml
-```
+The verifier programs that Vector's tests and its local validator run: the
+verifiable build of each repository, which is the `program` artifact of its CI,
+copied here as `<name>.so`.
 
 | File | Repository |
 |------|------------|

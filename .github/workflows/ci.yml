@@ -14,6 +14,20 @@ jobs:
     with:
       sdk: sdk/rust
 
+  # Verifiers are tested against this copy, so it has to be what is deployed.
+  pinned:
+    name: the harness has the verifiable build
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: program
+      - run: |
+          cmp vector.so crates/testing/vector.so ||
+            { echo "::error::Copy this run's artifact to crates/testing/vector.so"; exit 1; }
+
   lint:
     runs-on: ubuntu-latest
     steps:
