@@ -18,8 +18,7 @@ use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_vector_sdk::{
     advance_message, create_advance_instructions, create_passthrough_instruction,
-    create_withdraw_subinstruction, find_vector_pda, signed, AdvanceSigner, PassthroughSigner,
-    Signed,
+    create_withdraw_instruction, find_vector_pda, signed, AdvanceSigner, PassthroughSigner, Signed,
 };
 
 use crate::common::{build_vector_account, mollusk, process_transaction, stored, NONCE};
@@ -103,8 +102,16 @@ fn with_ed25519(world: &World) -> (Accounts, Vec<Instruction>, [u8; 32]) {
             PassthroughSigner::vector(&ED25519, &ed25519),
         ],
         &[
-            create_withdraw_subinstruction(&MLDSA44, &world.identity, &receiver, 1_000_000_000),
-            create_withdraw_subinstruction(&ED25519, &ed25519, &receiver, 2_000_000_000),
+            create_withdraw_instruction(
+                &find_vector_pda(&MLDSA44, &world.identity).0,
+                &receiver,
+                1_000_000_000,
+            ),
+            create_withdraw_instruction(
+                &find_vector_pda(&ED25519, &ed25519).0,
+                &receiver,
+                2_000_000_000,
+            ),
         ],
     );
     let message = advance_message(

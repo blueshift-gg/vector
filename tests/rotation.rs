@@ -6,8 +6,8 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_vector_sdk::{
-    advance_message, create_advance_instructions, create_close_subinstruction,
-    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda, signed_nonce,
+    advance_message, create_advance_instructions, create_close_instruction,
+    create_passthrough_instruction, create_withdraw_instruction, find_vector_pda, signed_nonce,
     AdvanceSigner, PassthroughSigner, VectorAccount, VectorError, ID as PROGRAM_ID,
 };
 use solana_winternitz::hazmat::{self, OneTime, SigningKey};
@@ -73,7 +73,11 @@ fn round_trip<K: OneTime>(
         ),
         (receiver, Account::new(1_000_000, 0, &Address::default())),
     ];
-    let withdraw = create_withdraw_subinstruction(verifier, &identity, &receiver, 3_000_000);
+    let withdraw = create_withdraw_instruction(
+        &find_vector_pda(verifier, &identity).0,
+        &receiver,
+        3_000_000,
+    );
     let passthrough = create_passthrough_instruction(
         &[PassthroughSigner::vector(verifier, &identity)],
         &[withdraw],
@@ -94,7 +98,11 @@ fn round_trip<K: OneTime>(
         None,
         None,
     );
-    let signature = wire(first.sign(&crate::common::signed_hash(&message)).unwrap());
+    let signature = wire(
+        first
+            .sign(&solana_vector_sdk::signed_hash(&message))
+            .unwrap(),
+    );
     let advance = create_advance_instructions(
         &message,
         &[(
@@ -155,7 +163,11 @@ fn round_trip<K: OneTime>(
     // The next key signs exactly once. A failed action must roll back both
     // the new key and nonce, allowing these exact bytes to be retried.
     // More than the account holds.
-    let withdraw = create_withdraw_subinstruction(verifier, &identity, &receiver, rent + 3_000_000);
+    let withdraw = create_withdraw_instruction(
+        &find_vector_pda(verifier, &identity).0,
+        &receiver,
+        rent + 3_000_000,
+    );
     let passthrough = create_passthrough_instruction(
         &[PassthroughSigner::vector(verifier, &identity)],
         &[withdraw],
@@ -176,7 +188,7 @@ fn round_trip<K: OneTime>(
     );
     let next_signature = wire(
         second
-            .sign(&crate::common::signed_hash(&next_message))
+            .sign(&solana_vector_sdk::signed_hash(&next_message))
             .unwrap(),
     );
     let advance = create_advance_instructions(
@@ -288,7 +300,11 @@ fn advance_refuses_a_next_key_changed_after_signing() {
     };
     let message = advance_message(&[(signer, NONCE)], &[], &[], None, None);
     let signature = key
-        .sign_at(0, &crate::common::signed_hash(&message), fill(&mut state))
+        .sign_at(
+            0,
+            &solana_vector_sdk::signed_hash(&message),
+            fill(&mut state),
+        )
         .unwrap();
     let mut advance =
         create_advance_instructions(&message, &[(signer, signature.as_bytes())], None);
@@ -343,7 +359,11 @@ fn a_key_rotates_over_a_nonce_account_and_its_second_signature_is_refused() {
         let nonce_signed = signed_nonce(&first, &NONCE);
         let message = advance_message(&[(signer, nonce_signed)], &[], &[], None, None);
         let signature = key
-            .sign_at(0, &crate::common::signed_hash(&message), fill(&mut state))
+            .sign_at(
+                0,
+                &solana_vector_sdk::signed_hash(&message),
+                fill(&mut state),
+            )
             .unwrap();
         let advance =
             create_advance_instructions(&message, &[(signer, signature.as_bytes())], None);
@@ -421,7 +441,7 @@ fn closes<K: OneTime>(verifier: &Address, identity: Identity, wire: fn(K::Signat
             None,
             None,
         );
-        let signature = wire(key.sign(&crate::common::signed_hash(&message)).unwrap());
+        let signature = wire(key.sign(&solana_vector_sdk::signed_hash(&message)).unwrap());
         let advance = create_advance_instructions(
             &message,
             &[(
@@ -457,7 +477,7 @@ fn closes<K: OneTime>(verifier: &Address, identity: Identity, wire: fn(K::Signat
 
     let (identity, stored, emptied, received) =
         attempt("close.key", |verifier, identity, receiver, _| {
-            create_close_subinstruction(verifier, identity, receiver)
+            create_close_instruction(&find_vector_pda(verifier, identity).0, receiver)
         });
     assert_eq!((emptied, received), (0, 1_000_000 + lamports));
 

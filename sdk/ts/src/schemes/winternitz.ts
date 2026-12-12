@@ -6,6 +6,7 @@
 import { PublicKey } from "@solana/web3.js";
 
 import { signedHash } from "../message.js";
+import type { SignBytes, VectorSigner } from "../signer.js";
 
 /** The verifier program's own errors, as `ProgramError::Custom(code)`. */
 export enum WinternitzError {
@@ -21,21 +22,19 @@ export enum WinternitzError {
 export const WINTERNITZ = new PublicKey("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
 
 /**
- * A persistent hash-based signer: `@blueshift-gg/solana-winternitz/signer`'s
- * `SigningKey`, which records its one use before it returns a
- * signature. Never sign with a copy of its key file, or a restored one.
+ * The signer of the account whose first key was `identity`. `nextKey` is the
+ * public key that signs after this one.
+ *
+ * `sign` is the current key's, of the 32-byte digest it is given. Use one that
+ * records the key as used before it returns, such as the `SigningKey` of
+ * `@blueshift-gg/solana-winternitz/signer`, and never a copy of its key file.
+ * The signature spends the key even if the transaction never lands: send the
+ * same one again, and never sign another message with that key.
  */
-export interface WinternitzSigner {
-  sign(digest: Uint8Array): { toBytes(): Uint8Array };
-}
-
-/**
- * Sign an advance's message (`advanceMessage`): `signedHash(message)`.
- * The signature spends its key even if the transaction never lands:
- * rebroadcast it unchanged, never sign another message with the same key.
- * The advance carries the key the account stores next (`nextKey`), another
- * than the one that signs.
- */
-export function signMessageWinternitz(signer: WinternitzSigner, message: Uint8Array): Uint8Array {
-  return signer.sign(signedHash(message)).toBytes();
+export function winternitzSigner(
+  identity: Uint8Array,
+  nextKey: Uint8Array,
+  sign: SignBytes
+): VectorSigner {
+  return { verifier: WINTERNITZ, identity, nextKey, sign: (message) => sign(signedHash(message)) };
 }

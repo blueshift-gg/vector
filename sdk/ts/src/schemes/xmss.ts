@@ -7,6 +7,7 @@ import { PublicKey } from "@solana/web3.js";
 
 import { concatBytes, view } from "../bytes.js";
 import { signedHash } from "../message.js";
+import type { SignBytes, VectorSigner } from "../signer.js";
 
 /** Length of an XMSS public key. */
 export const XMSS_PUBLIC_KEY_LEN = 41;
@@ -50,23 +51,26 @@ export function xmssIdentity(publicKey: Uint8Array): Uint8Array {
 }
 
 /**
- * A persistent hash-based signer: `@blueshift-gg/solana-xmss/signer`'s
- * `SigningKey`, which records each leaf as used before it returns a
- * signature. Never sign with a copy of its key file, or a restored one.
+ * The signer of the account whose first public key was `firstKey`. `nextKey`
+ * is {@link xmssNextKey} of what signs after this: the same key with the leaf
+ * after the one `sign` uses, or another key with 0.
+ *
+ * `sign` signs the 32-byte digest it is given. Use a signer that records each
+ * leaf as used before it returns, such as the `SigningKey` of
+ * `@blueshift-gg/solana-xmss/signer`, and never a copy of its key file. Bring
+ * it up to the account's leaf first (`requireNextLeafAtLeast`). The signature
+ * spends its leaf even if the transaction never lands: send the same one
+ * again, and never sign another message with that leaf.
  */
-export interface XmssSigner {
-  sign(digest: Uint8Array): { toBytes(): Uint8Array };
-}
-
-/**
- * Sign an advance's message (`advanceMessage`): `signedHash(message)`.
- * The signature spends its leaf even if the transaction never lands:
- * rebroadcast it unchanged, never sign another message with the same leaf.
- * Sync the signer with the account's leaf counter first:
- * `signer.requireNextLeafAtLeast(nextLeaf)`. The advance carries what the
- * account stores next (`nextKey`, {@link xmssNextKey}): the same key with the
- * leaf after the one that signs, or another key with leaf 0.
- */
-export function signMessageXmss(signer: XmssSigner, message: Uint8Array): Uint8Array {
-  return signer.sign(signedHash(message)).toBytes();
+export function xmssSigner(
+  firstKey: Uint8Array,
+  nextKey: Uint8Array,
+  sign: SignBytes
+): VectorSigner {
+  return {
+    verifier: XMSS,
+    identity: xmssIdentity(firstKey),
+    nextKey,
+    sign: (message) => sign(signedHash(message)),
+  };
 }

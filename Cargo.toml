@@ -37,6 +37,7 @@ lto = "fat"
 codegen-units = 1
 
 [workspace.lints.rust]
-# Code for the on-chain build is behind `target_os = "solana"`.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
+# Code for the on-chain build is behind `target_os = "solana"`. No crate has
+# an `idl` feature: Codama reads what is behind it from the source, to write `idl.json`.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))', 'cfg(feature, values("idl"))'] }
 

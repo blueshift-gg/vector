@@ -3,23 +3,21 @@
  * 33-byte compressed public key.
  */
 import { PublicKey } from "@solana/web3.js";
-import { secp256k1 } from "@noble/curves/secp256k1";
 
-import { sha256 } from "../bytes.js";
-import { signed } from "../message.js";
+import { signedHash } from "../message.js";
+import type { SignBytes, VectorSigner } from "../signer.js";
 
 /** Plain secp256k1 ECDSA. The identity is the 33-byte compressed pubkey. */
 export const SECP256K1 = new PublicKey("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
 
-/** The 33-byte compressed public key (the identity) of a private key. */
-export function secp256k1CompressedPubkey(privateKey: Uint8Array): Uint8Array {
-  return secp256k1.getPublicKey(privateKey, true);
-}
-
 /**
- * Sign an advance's message (`advanceMessage`) with a plain secp256k1 key: the
- * 64-byte `(r, s)` over the SHA-256 of `"vector:" || message`.
+ * The signer of a 33-byte compressed public key. `sign` signs the 32-byte
+ * digest it is given, without hashing it again: `r || s`, 64 bytes.
  */
-export function signMessageSecp256k1(privateKey: Uint8Array, message: Uint8Array): Uint8Array {
-  return secp256k1.sign(sha256(signed(message)), privateKey).toBytes("compact");
+export function secp256k1Signer(publicKey: Uint8Array, sign: SignBytes): VectorSigner {
+  return {
+    verifier: SECP256K1,
+    identity: publicKey,
+    sign: (message) => sign(signedHash(message)),
+  };
 }

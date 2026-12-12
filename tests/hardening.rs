@@ -17,9 +17,9 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
 use solana_vector_sdk::{
-    advance_message, create_advance_instructions, create_close_subinstruction,
+    advance_message, create_advance_instructions, create_close_instruction,
     create_initialize_instruction, create_initialize_nonce_instruction,
-    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda, signed,
+    create_passthrough_instruction, create_withdraw_instruction, find_vector_pda, signed,
     AdvanceSigner, NonceAccount, PassthroughSigner, VectorAccount, VectorError, ID as PROGRAM_ID,
 };
 
@@ -70,9 +70,8 @@ impl World {
     fn close(&self) -> Instruction {
         create_passthrough_instruction(
             &[PassthroughSigner::vector(&ED25519, &self.identity)],
-            &[create_close_subinstruction(
-                &ED25519,
-                &self.identity,
+            &[create_close_instruction(
+                &find_vector_pda(&ED25519, &self.identity).0,
                 &self.receiver,
             )],
         )
@@ -244,9 +243,8 @@ fn withdraw_takes_only_what_is_above_rent() {
     ] {
         let withdraw = create_passthrough_instruction(
             &[PassthroughSigner::vector(&ED25519, &world.identity)],
-            &[create_withdraw_subinstruction(
-                &ED25519,
-                &world.identity,
+            &[create_withdraw_instruction(
+                &find_vector_pda(&ED25519, &world.identity).0,
                 &world.receiver,
                 lamports,
             )],

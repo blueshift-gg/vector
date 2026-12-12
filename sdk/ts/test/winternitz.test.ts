@@ -4,7 +4,7 @@ import {
   VECTOR_HEADER_LEN,
   createInitializeInstruction,
   createPassthroughInstruction,
-  createCloseSubinstruction,
+  createCloseInstruction,
   findVectorPda,
   createAdvanceInstructions,
   advanceMessage,
@@ -27,7 +27,7 @@ test("Winternitz account and rotation message match Rust", () => {
 
   const nextKey = new Uint8Array(41).fill(7);
   const passthrough = createPassthroughInstruction([{ verifier: WINTERNITZ, identity }], [
-    createCloseSubinstruction(WINTERNITZ, identity, receiver),
+    createCloseInstruction(findVectorPda(WINTERNITZ, identity)[0], receiver),
   ]);
   const nonce = new Uint8Array(32).fill(255);
   const message = advanceMessage([{ verifier: WINTERNITZ, identity, nextKey, nonce }], [], [passthrough]);

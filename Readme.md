@@ -42,60 +42,54 @@ A Solana transaction lands whole or not at all, so if `Advance` succeeded, the `
 
 ## Use it
 
-The [Rust](sdk/rust/) and [TypeScript](sdk/ts/) SDKs are the same few functions. This sends SOL from an account controlled by an Ethereum key:
+Three calls: name a key, create its account, act as it. This sends SOL from an account that an Ethereum wallet controls:
 
 ```ts
-import {
-  createPassthroughInstruction, createV1Transaction,
-  createWithdrawSubinstruction, signAdvanceInstructions,
-} from "@blueshift-gg/vector";
-import { EIP191, signMessageEip191 } from "@blueshift-gg/vector/eip191";
+import { createWithdrawInstruction, execute, fetchVectorAccount, initialize, vectorAddress } from "@blueshift-gg/vector";
+import { eip191Signer } from "@blueshift-gg/vector/eip191";
 
-// What the account does.
-const withdraw = createWithdrawSubinstruction(EIP191, ethAddress, receiver, 1_000_000n);
-const passthrough = createPassthroughInstruction(
-  [{ verifier: EIP191, identity: ethAddress }],
-  [withdraw]
-);
+// A public key, and whatever signs for it: a wallet, a device, a server.
+const signer = eip191Signer(ethAddress, (bytes) => wallet.personalSign(bytes));
+const vector = vectorAddress(signer);
 
-// The `Verify` and the `Advance`, signed over the whole transaction.
-const advance = signAdvanceInstructions(
-  { verifier: EIP191, identity: ethAddress, nonce },
-  (message) => signMessageEip191(ethKey, message),
-  [],
-  [passthrough],
-  feePayer.publicKey
-);
+// Once. Anyone can pay for it.
+await send(initialize(feePayer, signer));
 
-// Anyone can pay for it.
-const transaction = createV1Transaction({
-  feePayer: feePayer.publicKey,
-  instructions: [...advance, passthrough],
-  recentBlockhash,
+// Any instructions, with the account as their signer.
+const { nonce } = await fetchVectorAccount(connection, vector);
+const { instructions, nextNonce } = await execute({
+  signers: [{ signer, nonce }],
+  feePayer,
+  instructions: [createWithdrawInstruction(vector, receiver, 1_000_000n)],
+  validUntil: slot + 150,
 });
+await send(instructions);
 ```
 
-In Rust, for an Ed25519 key and any signer you like:
+The same in Rust, with an Ed25519 key:
 
 ```rust
-let withdraw = create_withdraw_subinstruction(&ED25519, &public_key, &receiver, 1_000_000);
-let passthrough = create_passthrough_instruction(
-    &[PassthroughSigner::vector(&ED25519, &public_key)],
-    &[withdraw],
-);
-let mut instructions = sign_advance_instructions(
-    AdvanceSigner::new(&ED25519, &public_key),
-    &nonce,
-    |message| key.sign(&signed(message)).to_bytes(),
-    &[],
-    std::slice::from_ref(&passthrough),
-    None,
-    None,
-);
-instructions.push(passthrough);
+use solana_vector_sdk::{create_withdraw_instruction, execute, Options};
+
+let mut signer = solana_vector_ed25519_sdk::signer(&public_key, |bytes| Ok(key.sign(bytes).to_bytes()));
+let vector = signer.address();
+
+let executed = execute(
+    &mut [signer.at(nonce)],
+    &fee_payer,
+    &[create_withdraw_instruction(&vector, &receiver, 1_000_000)],
+    &Options { valid_until: Some(slot + 150), ..Options::default() },
+)?;
 ```
 
-An account is named by its verifier and its key, and `createInitializeInstruction` / `create_initialize_instruction` creates it. The same calls work for every verifier, yours included.
+That is the whole API, and it doesn't change with the key:
+
+- **Swap the signer, keep the code.** A `VectorSigner` is a verifier's address, a public key and a function that signs. Every verifier's SDK makes one, and so can you, for a verifier of your own.
+- **Any program's instructions.** Build them with the account's address as the signer and pass them in. For a System transfer, use its system address (`systemAddress` / `system_address`).
+- **Several signers** are several entries in `signers`, of any schemes. They all sign the one transaction.
+- **It never sends, and never sees a private key.** You get instructions back, to send in any transaction in that order. `nextNonce` signs the transaction after it before this one lands.
+
+Both SDKs also export each instruction's builder and the message, for what `execute` doesn't cover. Other languages can generate a client from [`idl.json`](idl.json).
 
 ## Verifiers
 

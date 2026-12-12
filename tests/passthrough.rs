@@ -10,8 +10,8 @@ use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
 use solana_vector_sdk::{
-    create_passthrough_instruction, create_withdraw_subinstruction, find_system_pda,
-    find_vector_pda, PassthroughSigner, VectorError,
+    create_passthrough_instruction, create_withdraw_instruction, find_system_pda, find_vector_pda,
+    PassthroughSigner, VectorError,
 };
 
 use crate::common::{
@@ -145,7 +145,11 @@ fn passthrough_signs_as_the_account_and_its_system_pda_at_once() {
             PassthroughSigner::system(&ED25519, &world.identity),
         ],
         &[
-            create_withdraw_subinstruction(&ED25519, &world.identity, &world.receiver, 1_000_000),
+            create_withdraw_instruction(
+                &find_vector_pda(&ED25519, &world.identity).0,
+                &world.receiver,
+                1_000_000,
+            ),
             transfer(&world.system, &world.receiver, 4_000_000),
         ],
     );
@@ -162,8 +166,10 @@ fn passthrough_needs_an_earlier_advance_listing_the_account() {
     let withdraw = |identity: &[u8]| {
         create_passthrough_instruction(
             &[PassthroughSigner::vector(&ED25519, identity)],
-            &[create_withdraw_subinstruction(
-                &ED25519, identity, &receiver, 1_000_000,
+            &[create_withdraw_instruction(
+                &find_vector_pda(&ED25519, identity).0,
+                &receiver,
+                1_000_000,
             )],
         )
     };
@@ -204,8 +210,11 @@ fn passthrough_needs_an_earlier_advance_listing_the_account() {
 fn passthrough_limits() {
     let world = World::new();
     let signer = PassthroughSigner::vector(&ED25519, &world.identity);
-    let withdraw =
-        create_withdraw_subinstruction(&ED25519, &world.identity, &world.receiver, 1_000_000);
+    let withdraw = create_withdraw_instruction(
+        &find_vector_pda(&ED25519, &world.identity).0,
+        &world.receiver,
+        1_000_000,
+    );
 
     // One signer more than the builder takes.
     let mut too_many_signers = create_passthrough_instruction(&[signer; 16], &[withdraw]);

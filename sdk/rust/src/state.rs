@@ -16,6 +16,13 @@ pub const VECTOR_SEED: &[u8] = b"vector";
 /// The identity follows it: the key, and whatever its verifier added to it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "idl",
+    derive(codama::CodamaAccount),
+    codama(field("identity", bytes, after)),
+    codama(seed(type = string(utf8), value = "vector")),
+    codama(seed(name = "seed", type = fixed_size(bytes, 32))),
+)]
 pub struct VectorAccount {
     /// What the next signature must be made over.
     ///
@@ -31,6 +38,7 @@ pub struct VectorAccount {
     pub verifier: Address,
 
     /// The slot the account was created in.
+    #[cfg_attr(feature = "idl", codama(type = number(u64)))]
     created: [u8; 8],
 
     /// Bump of the account's address.
@@ -154,6 +162,11 @@ impl VectorAccount {
 /// program's nonce accounts.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "idl",
+    derive(codama::CodamaAccount),
+    codama(discriminator(size = 72))
+)]
 pub struct NonceAccount {
     /// The current nonce.
     pub nonce: [u8; 32],
@@ -163,6 +176,7 @@ pub struct NonceAccount {
     pub vector: Address,
 
     /// The slot the account was created in.
+    #[cfg_attr(feature = "idl", codama(type = number(u64)))]
     created: [u8; 8],
 }
 

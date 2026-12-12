@@ -105,3 +105,9 @@ pub fn advance_message(
                 .into()
         })
 }
+
+/// What a key that signs 32 bytes (Winternitz, XMSS, plain secp256k1) signs
+/// for `message`: the SHA-256 of [`signed`](crate::signed) of it.
+pub fn signed_hash(message: &[u8; 32]) -> [u8; 32] {
+    Sha256::digest(crate::signed(message)).into()
+}

@@ -13,7 +13,7 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_vector_sdk::{
     advance_message, create_advance_instructions, create_passthrough_instruction,
-    create_withdraw_subinstruction, find_vector_pda, signed, signed_nonce, AdvanceSigner,
+    create_withdraw_instruction, find_vector_pda, signed, signed_nonce, AdvanceSigner,
     PassthroughSigner, ID as PROGRAM_ID,
 };
 use solana_xmss::hazmat::SecretKey;
@@ -86,8 +86,10 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
 
     let passthrough = create_passthrough_instruction(
         &[PassthroughSigner::vector(&ED25519, &alice)],
-        &[create_withdraw_subinstruction(
-            &ED25519, &alice, &receiver, 1_000,
+        &[create_withdraw_instruction(
+            &find_vector_pda(&ED25519, &alice).0,
+            &receiver,
+            1_000,
         )],
     );
     let signers = [
@@ -112,7 +114,11 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     );
     let alice_signature = ed25519.sign(&signed(&message)).to_bytes();
     let bob_signature = xmss
-        .sign_at(0, &crate::common::signed_hash(&message), fill(&mut state))
+        .sign_at(
+            0,
+            &solana_vector_sdk::signed_hash(&message),
+            fill(&mut state),
+        )
         .unwrap();
     let mut transaction = create_advance_instructions(
         &message,

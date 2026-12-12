@@ -31,7 +31,7 @@ use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_vector_sdk::{
     advance_message, create_advance_instructions, create_passthrough_instruction,
-    create_withdraw_subinstruction, find_system_pda, find_vector_pda, signed, signed_nonce,
+    create_withdraw_instruction, find_system_pda, find_vector_pda, signed, signed_nonce,
     vector_seed, AdvanceSigner, PassthroughSigner, Signed, ID as PROGRAM_ID,
 };
 use solana_winternitz::hazmat;
@@ -105,9 +105,8 @@ impl Setup {
     fn passthrough(&self, ed25519: &[u8]) -> Instruction {
         create_passthrough_instruction(
             &[PassthroughSigner::vector(&ED25519, ed25519)],
-            &[create_withdraw_subinstruction(
-                &ED25519,
-                ed25519,
+            &[create_withdraw_instruction(
+                &find_vector_pda(&ED25519, ed25519).0,
                 &self.fee_payer,
                 1_000,
             )],
@@ -259,7 +258,7 @@ fn regenerate_vectors() {
             let signature: Secp256k1Signature =
                 k256::ecdsa::signature::hazmat::PrehashSigner::sign_prehash(
                     &secp256k1,
-                    &crate::common::signed_hash(&message),
+                    &solana_vector_sdk::signed_hash(&message),
                 )
                 .unwrap();
             signature.to_bytes().to_vec()
@@ -273,15 +272,23 @@ fn regenerate_vectors() {
         },
         mldsa_sk.try_sign(&signed(&message), &[]).unwrap().to_vec(),
         winternitz
-            .sign_at(0, &crate::common::signed_hash(&message), fill(&mut state))
+            .sign_at(
+                0,
+                &solana_vector_sdk::signed_hash(&message),
+                fill(&mut state),
+            )
             .unwrap()
             .as_bytes()
             .to_vec(),
         // A leaf past 0, so the leaf field is not all zeros.
-        xmss.sign_at(5, &crate::common::signed_hash(&message), fill(&mut state))
-            .unwrap()
-            .as_bytes()
-            .to_vec(),
+        xmss.sign_at(
+            5,
+            &solana_vector_sdk::signed_hash(&message),
+            fill(&mut state),
+        )
+        .unwrap()
+        .as_bytes()
+        .to_vec(),
     ];
     let json = setup.json(&signers, &signatures);
     std::fs::write(FILE, serde_json::to_string_pretty(&json).unwrap() + "\n").unwrap();

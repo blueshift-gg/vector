@@ -26,21 +26,44 @@ use solana_instruction::Instruction;
 use solana_program_option::COption;
 use solana_program_pack::Pack;
 use solana_vector_sdk::{
-    advance_message, create_close_subinstruction, create_initialize_instruction,
-    create_initialize_instructions, create_passthrough_instruction, create_withdraw_subinstruction,
-    find_system_pda, find_vector_pda, sign_advance_instructions, vector_seed, AdvanceSigner,
-    PassthroughSigner, VectorAccount, ID as PROGRAM_ID,
+    advance_message, create_advance_instructions, create_close_instruction,
+    create_initialize_instruction, create_initialize_instructions, create_passthrough_instruction,
+    create_withdraw_instruction, execute, find_system_pda, find_vector_pda, vector_seed,
+    AdvanceSigner, Options, PassthroughSigner, VectorAccount, VectorSigner, ID as PROGRAM_ID,
 };
 use spl_token_interface::{
     instruction::{mint_to, set_authority, AuthorityType},
     state::{Account as TokenAccount, AccountState, Mint},
 };
 
-/// What a key that signs 32 bytes (Winternitz, XMSS, plain secp256k1) signs
-/// for `message`: the SHA-256 of `"vector:" || message`.
-pub fn signed_hash(message: &[u8; 32]) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(solana_vector_sdk::signed(message)).into()
+/// Sign an advance with one key: its `Verify`, then the advance, to put
+/// together after `pre_instructions`. `sign` signs the advance's message, as
+/// the signer's verifier checks it: most are over
+/// [`signed`](solana_vector_sdk::signed) of it. Put any passthrough among `pre_instructions` or
+/// `post_instructions`, so the signature covers it. Pass `fee_payer` when it
+/// is also an account of one of those instructions. `valid_until` is the last
+/// slot it may land in; `None` for no expiry.
+///
+/// For several signers, sign their one [`advance_message`] and build the
+/// advance with [`create_advance_instructions`].
+pub fn sign_advance_instructions<S: AsRef<[u8]>>(
+    signer: AdvanceSigner,
+    nonce: &[u8; 32],
+    sign: impl FnOnce(&[u8; 32]) -> S,
+    pre_instructions: &[Instruction],
+    post_instructions: &[Instruction],
+    fee_payer: Option<&Address>,
+    valid_until: Option<u64>,
+) -> Vec<Instruction> {
+    let message = advance_message(
+        &[(signer, *nonce)],
+        pre_instructions,
+        post_instructions,
+        fee_payer,
+        valid_until,
+    );
+    let signature = sign(&message);
+    create_advance_instructions(&message, &[(signer, signature.as_ref())], valid_until)
 }
 
 /// Initial nonce used for advance/close messages across the suite.
@@ -296,29 +319,39 @@ impl Key<'_> {
         );
     }
 
-    /// A `Close` in a passthrough after the advance sends every lamport to
-    /// the receiver, and leaves the account empty and the System program's.
+    /// The key as a client's signer.
+    pub fn signer(&self) -> VectorSigner<'_> {
+        VectorSigner {
+            identity_len: self.identity_len,
+            ..VectorSigner::new(*self.verifier, self.identity, |message| {
+                Ok((self.sign)(message))
+            })
+        }
+    }
+
+    /// Run `instruction` as the account, in a transaction of its own.
+    fn execute(&self, instruction: Instruction) -> Vec<Instruction> {
+        execute(
+            &mut [self.signer().at(NONCE)],
+            &Address::new_unique(),
+            &[instruction],
+            &Options::default(),
+        )
+        .unwrap()
+        .instructions
+    }
+
+    /// A `Close` run as the account sends every lamport to the receiver, and
+    /// leaves the account empty and the System program's.
     pub fn close_via_advance(&self) {
         let (mollusk, vector, account) = self.vector(0);
         let lamports = account.lamports;
         let eoa = Address::new_unique();
         let eoa_lamports = 10_000_000_000;
 
-        // The advance's message covers the passthrough, a post instruction.
-        let passthrough = create_passthrough_instruction(
-            &[PassthroughSigner::vector(self.verifier, self.identity)],
-            &[create_close_subinstruction(
-                self.verifier,
-                self.identity,
-                &eoa,
-            )],
-        );
-        let mut transaction = self.sign_advance(std::slice::from_ref(&passthrough));
-        transaction.push(passthrough);
-
         process_transaction(
             &mollusk,
-            &refs(&transaction),
+            &refs(&self.execute(create_close_instruction(&vector, &eoa))),
             &[
                 (vector, account),
                 (eoa, Account::new(eoa_lamports, 0, &Address::default())),
@@ -337,8 +370,7 @@ impl Key<'_> {
         );
     }
 
-    /// A `Withdraw` in a passthrough after the advance moves its lamports to
-    /// the receiver.
+    /// A `Withdraw` run as the account moves its lamports to the receiver.
     pub fn withdraw_via_advance(&self) {
         let (mollusk, vector, account) = self.vector(5_000_000);
         let lamports = account.lamports;
@@ -346,21 +378,9 @@ impl Key<'_> {
         let eoa = Address::new_unique();
         let eoa_lamports = 10_000_000_000;
 
-        let passthrough = create_passthrough_instruction(
-            &[PassthroughSigner::vector(self.verifier, self.identity)],
-            &[create_withdraw_subinstruction(
-                self.verifier,
-                self.identity,
-                &eoa,
-                amount,
-            )],
-        );
-        let mut transaction = self.sign_advance(std::slice::from_ref(&passthrough));
-        transaction.push(passthrough);
-
         process_transaction(
             &mollusk,
-            &refs(&transaction),
+            &refs(&self.execute(create_withdraw_instruction(&vector, &eoa, amount))),
             &[
                 (vector, account),
                 (eoa, Account::new(eoa_lamports, 0, &Address::default())),

@@ -7,9 +7,9 @@
  * bytes: noble's `falcon512`, not `falcon512padded`, which is another format.
  */
 import { PublicKey } from "@solana/web3.js";
-import { falcon512 as nobleFalcon } from "@noble/post-quantum/falcon.js";
 
 import { signed } from "../message.js";
+import type { SignBytes, VectorSigner } from "../signer.js";
 import { view } from "../bytes.js";
 
 /** Length of the wire public key: a header byte, then 512 coefficients of 14 bits. */
@@ -74,37 +74,26 @@ export function falcon512Identity(wirePubkey: Uint8Array): Uint8Array {
   return prepared;
 }
 
-// ── Keys, accounts and signatures ────────────────────────────────────
-
-/** Falcon-512 keypair: 1281-byte secret + 897-byte wire pubkey. */
-export interface Falcon512Keypair {
-  secretKey: Uint8Array;
-  publicKey: Uint8Array;
-}
-
-/** Generate a Falcon-512 keypair (897-byte wire pubkey, 1281-byte secret). */
-export function falcon512Keygen(seed?: Uint8Array): Falcon512Keypair {
-  const kp = seed ? nobleFalcon.keygen(seed) : nobleFalcon.keygen();
-  return {
-    secretKey: Uint8Array.from(kp.secretKey),
-    publicKey: Uint8Array.from(kp.publicKey),
-  };
-}
-
-/**
- * Sign an advance's message (`advanceMessage`) with a Falcon-512 keypair:
- * `"vector:" || message`, zero-padded to the 666 bytes the verifier expects.
- */
-export function signMessageFalcon512(keypair: Falcon512Keypair, message: Uint8Array): Uint8Array {
-  const detached = Uint8Array.from(nobleFalcon.sign(signed(message), keypair.secretKey));
+/** Zero-pad a compressed detached signature to the length the verifier reads. */
+function pad(detached: Uint8Array): Uint8Array {
   if (detached.length > FALCON512_SIGNATURE_LEN) {
     throw new Error(
       `Falcon-512 signature ${detached.length} B exceeds wire size ${FALCON512_SIGNATURE_LEN}`
     );
   }
-  // Zero-pad the compressed detached signature to the fixed 666-byte wire
-  // format `solana-falcon512` reads (matches PQClean's `CRYPTO_BYTES`).
   const signature = new Uint8Array(FALCON512_SIGNATURE_LEN);
-  signature.set(detached, 0);
+  signature.set(detached);
   return signature;
+}
+
+/**
+ * The signer of an 897-byte wire public key. `sign` signs the bytes it is
+ * given: the compressed detached signature, padded or not.
+ */
+export function falcon512Signer(publicKey: Uint8Array, sign: SignBytes): VectorSigner {
+  return {
+    verifier: FALCON512,
+    identity: falcon512Identity(publicKey),
+    sign: async (message) => pad(await sign(signed(message))),
+  };
 }

@@ -21,8 +21,8 @@ use solana_program_error::ProgramError;
 use solana_program_runtime::solana_sbpf::program::BuiltinFunctionDefinition;
 use solana_vector_sdk::{
     create_initialize_instruction, create_initialize_nonce_instruction,
-    create_passthrough_instruction, create_withdraw_subinstruction, find_system_pda,
-    find_vector_pda, vector_seed, PassthroughSigner, VectorAccount, VectorError, ID as PROGRAM_ID,
+    create_passthrough_instruction, create_withdraw_instruction, find_system_pda, find_vector_pda,
+    vector_seed, PassthroughSigner, VectorAccount, VectorError, ID as PROGRAM_ID,
 };
 
 use crate::common::{
@@ -315,8 +315,10 @@ fn an_unfinished_account_acts_for_no_one() {
 
     let passthrough = create_passthrough_instruction(
         &[PassthroughSigner::vector(&ED25519, &identity)],
-        &[create_withdraw_subinstruction(
-            &ED25519, &identity, &receiver, 1,
+        &[create_withdraw_instruction(
+            &find_vector_pda(&ED25519, &identity).0,
+            &receiver,
+            1,
         )],
     );
     let advance = sign_ed25519_advance(

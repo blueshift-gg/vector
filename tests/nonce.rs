@@ -9,9 +9,9 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use solana_vector_sdk::{
-    advance_message, create_advance_instructions, create_close_nonce_subinstruction,
-    create_close_subinstruction, create_initialize_nonce_instruction,
-    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda, signed_nonce,
+    advance_message, create_advance_instructions, create_close_instruction,
+    create_close_nonce_instruction, create_initialize_nonce_instruction,
+    create_passthrough_instruction, create_withdraw_instruction, find_vector_pda, signed_nonce,
     AdvanceSigner, NonceAccount, PassthroughSigner, VectorError, ID as PROGRAM_ID,
 };
 
@@ -88,9 +88,8 @@ impl World {
 
     /// A `Passthrough` withdrawing `lamports` to the receiver.
     fn withdraw(&self, lamports: u64) -> Instruction {
-        self.passthrough(create_withdraw_subinstruction(
-            &ED25519,
-            &self.identity,
+        self.passthrough(create_withdraw_instruction(
+            &find_vector_pda(&ED25519, &self.identity).0,
             &self.receiver,
             lamports,
         ))
@@ -222,9 +221,8 @@ fn a_nonce_account_waits_out_its_creation_slot() {
     let world = World::new();
     let [zero, _] = world.nonces;
     let (advance, _) = world.sign(&[World::over(zero)], &[]);
-    let close = world.passthrough(create_close_nonce_subinstruction(
-        &ED25519,
-        &world.identity,
+    let close = world.passthrough(create_close_nonce_instruction(
+        &find_vector_pda(&ED25519, &world.identity).0,
         &zero,
         &world.receiver,
     ));
@@ -336,9 +334,8 @@ fn a_nonce_account_serves_its_own_vector_only() {
     // Closing another vector's nonce account.
     let mut accounts = world.accounts.clone();
     accounts[2].1 = nonce_account(&Address::new_unique(), FIRST);
-    let close = world.passthrough(create_close_nonce_subinstruction(
-        &ED25519,
-        &world.identity,
+    let close = world.passthrough(create_close_nonce_instruction(
+        &find_vector_pda(&ED25519, &world.identity).0,
         &zero,
         &world.receiver,
     ));
@@ -476,9 +473,8 @@ fn moving_the_vectors_nonce_cancels_every_nonce_account() {
 fn close_closes_a_nonce_account() {
     let world = World::new();
     let [zero, _] = world.nonces;
-    let close = world.passthrough(create_close_nonce_subinstruction(
-        &ED25519,
-        &world.identity,
+    let close = world.passthrough(create_close_nonce_instruction(
+        &find_vector_pda(&ED25519, &world.identity).0,
         &zero,
         &world.receiver,
     ));
@@ -499,7 +495,10 @@ fn close_and_close_nonce_act_for_a_vector_only() {
     let [zero, one] = world.nonces;
 
     // `Close` with a third account: it closes a vector, never that account.
-    let mut close = create_close_subinstruction(&ED25519, &world.identity, &world.receiver);
+    let mut close = create_close_instruction(
+        &find_vector_pda(&ED25519, &world.identity).0,
+        &world.receiver,
+    );
     close.accounts.push(AccountMeta::new(zero, false));
     let (transaction, _) = world.sign(&[(None, NONCE)], &[world.passthrough(close)]);
     world.refused(
@@ -511,9 +510,15 @@ fn close_and_close_nonce_act_for_a_vector_only() {
 
     // A nonce account signing as the vector: to close itself as one, or to
     // close another nonce account.
-    let mut close = create_close_subinstruction(&ED25519, &world.identity, &world.receiver);
-    let mut close_nonce =
-        create_close_nonce_subinstruction(&ED25519, &world.identity, &one, &world.receiver);
+    let mut close = create_close_instruction(
+        &find_vector_pda(&ED25519, &world.identity).0,
+        &world.receiver,
+    );
+    let mut close_nonce = create_close_nonce_instruction(
+        &find_vector_pda(&ED25519, &world.identity).0,
+        &one,
+        &world.receiver,
+    );
     for instruction in [&mut close, &mut close_nonce] {
         instruction.accounts[0] = AccountMeta::new(zero, true);
         let result = at(1).process_instruction(instruction, &world.accounts);
@@ -663,7 +668,11 @@ fn one_account_in_two_positions_is_refused_or_harmless() {
 
     // Passthrough with one vector as two signers: it signs once, as itself.
     let signers = [PassthroughSigner::vector(&ED25519, &world.identity); 2];
-    let withdraw = create_withdraw_subinstruction(&ED25519, &world.identity, &world.receiver, 1);
+    let withdraw = create_withdraw_instruction(
+        &find_vector_pda(&ED25519, &world.identity).0,
+        &world.receiver,
+        1,
+    );
     let passthrough = create_passthrough_instruction(&signers, &[withdraw]);
     let (transaction, _) = world.sign(&[(None, NONCE)], &[passthrough]);
     let (result, after) = world.run(&transaction, &world.accounts);

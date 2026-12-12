@@ -9,7 +9,6 @@ use solana_vector_verifier::EXPAND_LEN;
 
 use crate::{
     address::{find_system_pda, find_vector_pda, INSTRUCTIONS_SYSVAR_ID, SYSTEM_PROGRAM_ID},
-    message::advance_message,
     VectorAccount, VectorInstruction, ID, MAX_PASSTHROUGH_SIGNERS, NEVER_EXPIRES,
 };
 
@@ -142,36 +141,6 @@ pub fn create_advance_instructions(
         })
         .chain([advance_instruction(&signers, valid_until)])
         .collect()
-}
-
-/// Sign an advance with one key: its `Verify`, then the advance, to put
-/// together after `pre_instructions`. `sign` signs the advance's message, as
-/// the signer's verifier checks it: most are over
-/// [`signed`](crate::signed) of it. Put any passthrough among `pre_instructions` or
-/// `post_instructions`, so the signature covers it. Pass `fee_payer` when it
-/// is also an account of one of those instructions. `valid_until` is the last
-/// slot it may land in; `None` for no expiry.
-///
-/// For several signers, sign their one [`advance_message`] and build the
-/// advance with [`create_advance_instructions`].
-pub fn sign_advance_instructions<S: AsRef<[u8]>>(
-    signer: AdvanceSigner,
-    nonce: &[u8; 32],
-    sign: impl FnOnce(&[u8; 32]) -> S,
-    pre_instructions: &[Instruction],
-    post_instructions: &[Instruction],
-    fee_payer: Option<&Address>,
-    valid_until: Option<u64>,
-) -> Vec<Instruction> {
-    let message = advance_message(
-        &[(signer, *nonce)],
-        pre_instructions,
-        post_instructions,
-        fee_payer,
-        valid_until,
-    );
-    let signature = sign(&message);
-    create_advance_instructions(&message, &[(signer, signature.as_ref())], valid_until)
 }
 
 /// What a signer's `Verify` holds before its signature, which the message
@@ -338,16 +307,11 @@ pub fn create_initialize_nonce_instruction(
 /// Build a `close` instruction to run inside a
 /// [`create_passthrough_instruction`]. On its own it fails: only a
 /// passthrough makes the vector account a signer.
-pub fn create_close_subinstruction(
-    verifier: &Address,
-    identity: &[u8],
-    close_to: &Address,
-) -> Instruction {
-    let (vector_pda, _bump) = find_vector_pda(verifier, identity);
+pub fn create_close_instruction(vector: &Address, close_to: &Address) -> Instruction {
     Instruction {
         program_id: ID,
         accounts: vec![
-            AccountMeta::new(vector_pda, false),
+            AccountMeta::new(*vector, true),
             AccountMeta::new(*close_to, false),
         ],
         data: vec![VectorInstruction::Close as u8],
@@ -355,20 +319,18 @@ pub fn create_close_subinstruction(
 }
 
 /// Build a `close_nonce` instruction to run inside a
-/// [`create_passthrough_instruction`], like [`create_close_subinstruction`]:
+/// [`create_passthrough_instruction`], like [`create_close_instruction`]:
 /// the lamports of one of the vector's nonce accounts go to `close_to`, and
 /// it is removed.
-pub fn create_close_nonce_subinstruction(
-    verifier: &Address,
-    identity: &[u8],
+pub fn create_close_nonce_instruction(
+    vector: &Address,
     nonce_account: &Address,
     close_to: &Address,
 ) -> Instruction {
-    let (vector_pda, _bump) = find_vector_pda(verifier, identity);
     Instruction {
         program_id: ID,
         accounts: vec![
-            AccountMeta::new_readonly(vector_pda, false),
+            AccountMeta::new_readonly(*vector, true),
             AccountMeta::new(*nonce_account, false),
             AccountMeta::new(*close_to, false),
         ],
@@ -377,21 +339,19 @@ pub fn create_close_nonce_subinstruction(
 }
 
 /// Build a `withdraw` instruction to run inside a
-/// [`create_passthrough_instruction`], like [`create_close_subinstruction`].
-pub fn create_withdraw_subinstruction(
-    verifier: &Address,
-    identity: &[u8],
+/// [`create_passthrough_instruction`], like [`create_close_instruction`].
+pub fn create_withdraw_instruction(
+    vector: &Address,
     receiver: &Address,
     lamports: u64,
 ) -> Instruction {
-    let (vector_pda, _bump) = find_vector_pda(verifier, identity);
     let mut data = Vec::with_capacity(1 + 8);
     data.push(VectorInstruction::Withdraw as u8);
     data.extend_from_slice(&lamports.to_le_bytes());
     Instruction {
         program_id: ID,
         accounts: vec![
-            AccountMeta::new(vector_pda, false),
+            AccountMeta::new(*vector, true),
             AccountMeta::new(*receiver, false),
         ],
         data,

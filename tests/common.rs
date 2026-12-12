@@ -4,7 +4,7 @@
 use mollusk_svm::Mollusk;
 use solana_address::Address;
 use solana_instruction::Instruction;
-use solana_vector_sdk::{sign_advance_instructions, AdvanceSigner, ID as PROGRAM_ID};
+use solana_vector_sdk::{AdvanceSigner, ID as PROGRAM_ID};
 pub use solana_vector_testing::*;
 
 use crate::keys::{

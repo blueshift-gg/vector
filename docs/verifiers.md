@@ -78,6 +78,23 @@ fn advance() {
 
 Then test what only you can know: malformed keys, signatures of every wrong length, edge values of your scheme, and another key's signature.
 
+## Give it an SDK
+
+One small crate beside the program, which holds its address. The program takes its ID from there, and a client gets a signer that works with everything in Vector:
+
+```rust
+pub fn signer<'a>(
+    public_key: &[u8; PUBLIC_KEY_LEN],
+    mut sign: impl FnMut(&[u8]) -> Result<[u8; SIGNATURE_LEN], SignError> + 'a,
+) -> VectorSigner<'a> {
+    VectorSigner::new(ID, public_key, move |message| Ok(sign(&signed(message))?.to_vec()))
+}
+```
+
+Hand the caller the exact bytes their key signs, with the prefix and any hash already applied. Take a function and not a private key, so that a wallet or a device can sign. For a key that rotates, set `next_key`; for a verifier that adds to the key, `identity_len`.
+
+In TypeScript a `VectorSigner` is an object with the same fields.
+
 ## Keys that need preparing
 
 Some keys cost too much to expand on every signature: ML-DSA-44's takes a million compute units. A verifier can have the account store more than the key, once, as it is created.

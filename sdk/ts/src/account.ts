@@ -187,11 +187,9 @@ function findProgramAddressSync(
  */
 export async function fetchVectorAccount(
   connection: Connection,
-  verifier: PublicKey,
-  identity: Uint8Array
+  vector: PublicKey
 ): Promise<VectorAccount> {
-  const [pda] = findVectorPda(verifier, identity);
-  const info = await connection.getAccountInfo(pda);
+  const info = await connection.getAccountInfo(vector);
   if (!info) {
     throw new Error("Vector account not found");
   }

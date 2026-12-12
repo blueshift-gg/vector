@@ -30,6 +30,9 @@ mod passthrough;
 mod nonce;
 
 #[cfg(test)]
+mod execute;
+
+#[cfg(test)]
 mod hardening;
 
 #[cfg(test)]

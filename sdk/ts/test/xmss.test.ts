@@ -4,7 +4,7 @@ import {
   VECTOR_HEADER_LEN,
   createInitializeInstruction,
   createPassthroughInstruction,
-  createWithdrawSubinstruction,
+  createWithdrawInstruction,
   findVectorPda,
   createAdvanceInstructions,
   advanceMessage,
@@ -28,7 +28,7 @@ test("XMSS account and rotation message match Rust", () => {
 
   const nextKey = xmssNextKey(new Uint8Array(41).fill(7), 0);
   const passthrough = createPassthroughInstruction([{ verifier: XMSS, identity }], [
-    createWithdrawSubinstruction(XMSS, identity, receiver, 1234n),
+    createWithdrawInstruction(findVectorPda(XMSS, identity)[0], receiver, 1234n),
   ]);
   const nonce = new Uint8Array(32).fill(255);
   const message = advanceMessage([{ verifier: XMSS, identity, nextKey, nonce }], [], [passthrough]);

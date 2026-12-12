@@ -5,25 +5,48 @@
 use pinocchio::error::ProgramError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "idl", derive(codama::CodamaErrors))]
 #[repr(u32)]
 pub enum VectorError {
     /// `Advance` or `Passthrough` ran inside another instruction. They read
     /// the transaction's top-level instructions, so they run only there.
+    #[cfg_attr(
+        feature = "idl",
+        codama(error("Advance or Passthrough ran inside another instruction"))
+    )]
     NotTopLevel,
     /// `Passthrough`: no `Advance` comes earlier, or the first one does not
     /// list a signer.
+    #[cfg_attr(feature = "idl", codama(error("No earlier Advance lists this signer")))]
     NotAdvanced,
     /// `Advance` or `CloseNonce`: the nonce account belongs to another vector.
+    #[cfg_attr(
+        feature = "idl",
+        codama(error("The nonce account belongs to another vector account"))
+    )]
     ForeignNonce,
     /// `Advance` or `CloseNonce`: the nonce account was created in this slot.
     /// It signs and closes from the next.
+    #[cfg_attr(
+        feature = "idl",
+        codama(error("The nonce account was created in this slot"))
+    )]
     FreshNonce,
     /// `Close`: the vector account was created in this slot. `Close` says why
     /// it waits for the next.
+    #[cfg_attr(
+        feature = "idl",
+        codama(error("The vector account was created in this slot"))
+    )]
     FreshVector,
     /// `Advance`: the transaction's `valid_until` slot has passed.
+    #[cfg_attr(
+        feature = "idl",
+        codama(error("The slot the transaction was valid until has passed"))
+    )]
     Expired,
     /// `Advance`: an account is listed twice.
+    #[cfg_attr(feature = "idl", codama(error("An account is listed twice")))]
     ListedTwice,
 }
 

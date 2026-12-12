@@ -12,7 +12,7 @@ import {
   advanceMessage,
   createAdvanceInstructions,
   createPassthroughInstruction,
-  createWithdrawSubinstruction,
+  createWithdrawInstruction,
   findSystemPda,
   findVectorPda,
   signedNonce,
@@ -65,7 +65,7 @@ const signers = listed.map((s: any) => ({
     : { nonce: s.nonce }),
 }));
 const passthrough = createPassthroughInstruction([{ verifier: ED25519, identity: listed[0].identity }], [
-  createWithdrawSubinstruction(ED25519, listed[0].identity, feePayer, 1_000n),
+  createWithdrawInstruction(findVectorPda(ED25519, listed[0].identity)[0], feePayer, 1_000n),
 ]);
 
 const message = advanceMessage(signers, [], [passthrough], feePayer, validUntil);

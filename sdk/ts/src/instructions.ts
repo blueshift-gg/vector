@@ -297,16 +297,14 @@ export function createInitializeNonceInstruction(
  * Build a `close` of the vector account to run inside a `passthrough`. On
  * its own it fails: only a passthrough makes the vector account a signer.
  */
-export function createCloseSubinstruction(
-  verifier: PublicKey,
-  identity: Uint8Array,
+export function createCloseInstruction(
+  vector: PublicKey,
   closeTo: PublicKey
 ): TransactionInstruction {
-  const [vectorPda] = findVectorPda(verifier, identity);
   return new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [
-      { pubkey: vectorPda, isSigner: false, isWritable: true },
+      { pubkey: vector, isSigner: true, isWritable: true },
       { pubkey: closeTo, isSigner: false, isWritable: true },
     ],
     data: Uint8Array.of(CLOSE_DISCRIMINATOR),
@@ -315,20 +313,18 @@ export function createCloseSubinstruction(
 
 /**
  * Build a `closeNonce` to run inside a `passthrough`, like {@link
- * createCloseSubinstruction}: the lamports of one of the vector's nonce
+ * createCloseInstruction}: the lamports of one of the vector's nonce
  * accounts go to `closeTo`, and it is removed.
  */
-export function createCloseNonceSubinstruction(
-  verifier: PublicKey,
-  identity: Uint8Array,
+export function createCloseNonceInstruction(
+  vector: PublicKey,
   nonceAccount: PublicKey,
   closeTo: PublicKey
 ): TransactionInstruction {
-  const [vectorPda] = findVectorPda(verifier, identity);
   return new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [
-      { pubkey: vectorPda, isSigner: false, isWritable: false },
+      { pubkey: vector, isSigner: true, isWritable: false },
       { pubkey: nonceAccount, isSigner: false, isWritable: true },
       { pubkey: closeTo, isSigner: false, isWritable: true },
     ],
@@ -338,22 +334,20 @@ export function createCloseNonceSubinstruction(
 
 /**
  * Build a `withdraw` to run inside a `passthrough`, like {@link
- * createCloseSubinstruction}.
+ * createCloseInstruction}.
  */
-export function createWithdrawSubinstruction(
-  verifier: PublicKey,
-  identity: Uint8Array,
+export function createWithdrawInstruction(
+  vector: PublicKey,
   receiver: PublicKey,
   lamports: bigint
 ): TransactionInstruction {
-  const [vectorPda] = findVectorPda(verifier, identity);
   const data = new Uint8Array(1 + 8);
   data[0] = WITHDRAW_DISCRIMINATOR;
   view(data).setBigUint64(1, lamports, true);
   return new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [
-      { pubkey: vectorPda, isSigner: false, isWritable: true },
+      { pubkey: vector, isSigner: true, isWritable: true },
       { pubkey: receiver, isSigner: false, isWritable: true },
     ],
     data,
