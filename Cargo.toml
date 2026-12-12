@@ -16,7 +16,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "2.0.0"
+version = "0.2.0-rc.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/blueshift-gg/vector"
@@ -25,10 +25,10 @@ repository = "https://github.com/blueshift-gg/vector"
 pinocchio = { version = "0.11.0", default-features = false }
 solana-address = "2.6.0"
 solana-instruction = "3.4.0"
-solana-nostd-sha256 = "0.2.0"
+solana-nostd-sha256 = { version = "0.2.0", features = ["static-syscalls"] }
 pinocchio-system = "0.6.1"
-solana-vector-verifier = { path = "crates/verifier", version = "2.0.0" }
-solana-vector-sdk = { path = "sdk/rust", version = "2.0.0", default-features = false }
+solana-vector-verifier = { path = "crates/verifier", version = "0.2.0-rc.1" }
+solana-vector-sdk = { path = "sdk/rust", version = "0.2.0-rc.1", default-features = false }
 solana-vector-testing = { path = "crates/testing" }
 
 # What `solana-verify` builds with.

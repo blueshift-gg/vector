@@ -149,7 +149,7 @@ tests/              the program's tests, against real verifiers
 ```
 
 ```sh
-cargo build-sbf --arch v0 --manifest-path programs/vector/Cargo.toml
+cargo build-sbf --arch v3 --manifest-path programs/vector/Cargo.toml
 cargo test --workspace
 
 bun install && bun run test

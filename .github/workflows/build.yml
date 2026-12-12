@@ -46,7 +46,7 @@ jobs:
           PROGRAM: ${{ steps.program.outputs.name }}
         run: |
           set -o pipefail
-          solana-verify build --library-name "$PROGRAM" 2>&1 | tee build.log
+          solana-verify build --arch v3 --library-name "$PROGRAM" 2>&1 | tee build.log
           ! grep -q 'overflows the maximum allowed frame space' build.log
       - uses: actions/upload-artifact@v4
         with:
