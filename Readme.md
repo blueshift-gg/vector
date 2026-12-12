@@ -113,7 +113,7 @@ Each one lives in a repository of its own, with its program, its SDK and its tes
 | [**Falcon-512**](https://github.com/blueshift-gg/vector-falcon512), post-quantum | 897 B | 666 B | ~180K |
 | [**Winternitz**](https://github.com/blueshift-gg/vector-winternitz), post-quantum, one signature per key | 41 B | 849 B | 38.6K, with a withdraw |
 | [**XMSS**](https://github.com/blueshift-gg/vector-xmss), post-quantum, 256 signatures per key | 41 B | 1,037 B | 38.0K |
-| [**MAYO-2**](https://github.com/blueshift-gg/vector-mayo2), post-quantum, a proof of concept | 2,928 B | 239 B | 425K |
+| [**MAYO-2**](https://github.com/blueshift-gg/vector-mayo2), post-quantum, the smallest post-quantum signature here | 2,928 B | 239 B | 431K |
 
 The compute units are one signer's `Verify` and `Advance`, measured in Mollusk. They vary a little with the key and the transaction.
 

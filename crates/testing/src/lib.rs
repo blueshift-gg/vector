@@ -75,18 +75,20 @@ pub fn stored(
     let (system_program, system_program_account) = keyed_account_for_system_program();
     let payer = Address::new_unique();
     let (vector, _) = find_vector_pda(verifier, key);
-    let result = mollusk.process_and_validate_transaction_instructions(
-        &create_initialize_instructions(&payer, verifier, key, identity_len),
-        &[
-            (payer, Account::new(10_000_000_000, 0, &system_program)),
-            (vector, Account::default()),
-            (system_program, system_program_account),
-            (*verifier, create_program_account_loader_v3(verifier)),
-        ],
-        &[Check::success()],
-        None,
-    );
-    result.resulting_accounts[1].1.data[VectorAccount::HEADER_LEN..].to_vec()
+    let mut accounts = vec![
+        (payer, Account::new(10_000_000_000, 0, &system_program)),
+        (vector, Account::default()),
+        (system_program, system_program_account),
+        (*verifier, create_program_account_loader_v3(verifier)),
+    ];
+    // Each in a transaction of its own: all of them may cost more than one
+    // transaction gets.
+    for initialize in create_initialize_instructions(&payer, verifier, key, identity_len) {
+        accounts = mollusk
+            .process_and_validate_instruction(&initialize, &accounts, &[Check::success()])
+            .resulting_accounts;
+    }
+    accounts[1].1.data[VectorAccount::HEADER_LEN..].to_vec()
 }
 
 /// Length of the account that stores `identity` after its header.
