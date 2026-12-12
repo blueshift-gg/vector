@@ -1,5 +1,10 @@
 # Vector
 
+[![mainnet](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/blueshift-gg/vector/badges/mainnet.json)](https://github.com/blueshift-gg/vector/actions/workflows/badges.yml)
+[![devnet](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/blueshift-gg/vector/badges/devnet.json)](https://github.com/blueshift-gg/vector/actions/workflows/badges.yml)
+[![audit](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/blueshift-gg/vector/badges/audit.json)](https://github.com/blueshift-gg/vector/actions/workflows/badges.yml)
+[![formal verification](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/blueshift-gg/vector/badges/formal-verification.json)](https://github.com/blueshift-gg/vector/actions/workflows/badges.yml)
+
 **Solana accounts controlled by any kind of key.** An Ethereum wallet, a post-quantum key, or a scheme of your own signs a whole transaction offchain. Anyone can submit it, nobody can change it, and it lands once.
 
 - **Any signing scheme.** A scheme is a small program, its *verifier*. Adding one is deploying one: Vector doesn't change, and no one has to approve it.
@@ -143,7 +148,21 @@ bun run validator      # in another terminal; Agave 4.2.2 or later
 bun run test:e2e
 ```
 
+To build the exact bytes that are deployed, in Docker, with [`solana-verify`](https://github.com/Ellipsis-Labs/solana-verifiable-build):
+
+```sh
+solana-verify build --library-name vector
+solana-verify get-executable-hash target/deploy/vector.so
+solana-verify get-program-hash -u mainnet-beta vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV
+```
+
 `--arch v0` matters: some dependencies call syscalls in a way an SBPF v3 build doesn't link.
+
+### Deployments
+
+Vector and each verifier are deployed the same way, by [one workflow](.github/workflows/deploy.yml): it ships the verifiable build, uploads the IDL, and records onchain the commit both came from. Mainnet takes only tagged releases.
+
+The badges are [checked against the chain](.github/actions/badges/badges.py) every day. A network is *verified* only if the bytes running there are the ones OtterSec built from this repository. An audit counts for the commit it was made of, and turns *outdated* once the code differs.
 
 ## License
 
