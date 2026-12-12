@@ -13,7 +13,7 @@ use solana_vector_sdk::{
     create_withdraw_instruction, execute, signed, Approval, Options, VectorSigner,
 };
 
-use crate::common::{build_vector_account, mollusk, process_transaction, refs, NONCE};
+use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
 use crate::keys::{ed25519_pubkey, ED25519};
 
 const FUNDS: u64 = 10_000_000_000;
@@ -43,7 +43,7 @@ fn send(
     accounts: &[(Address, Account)],
     checks: &[Check],
 ) -> Vec<(Address, Account)> {
-    process_transaction(mollusk, &refs(instructions), accounts, checks).resulting_accounts
+    process_transaction(mollusk, instructions, accounts, checks).resulting_accounts
 }
 
 /// Two accounts act in one transaction, one of them also as its system

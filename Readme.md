@@ -1,10 +1,5 @@
 # Vector
 
-[![mainnet](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/blueshift-gg/vector/badges/mainnet.json)](https://github.com/blueshift-gg/vector/actions/workflows/badges.yml)
-[![devnet](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/blueshift-gg/vector/badges/devnet.json)](https://github.com/blueshift-gg/vector/actions/workflows/badges.yml)
-[![audit](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/blueshift-gg/vector/badges/audit.json)](https://github.com/blueshift-gg/vector/actions/workflows/badges.yml)
-[![formal verification](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/blueshift-gg/vector/badges/formal-verification.json)](https://github.com/blueshift-gg/vector/actions/workflows/badges.yml)
-
 **Solana accounts controlled by any kind of key.** An Ethereum wallet, a post-quantum key, or a scheme of your own signs a whole transaction offchain. Anyone can submit it, nobody can change it, and it lands once.
 
 - **Any signing scheme.** A scheme is a small program, its *verifier*. Adding one is deploying one: Vector doesn't change, and no one has to approve it.
@@ -87,11 +82,13 @@ let executed = execute(
 )?;
 ```
 
-That is the whole API, and it doesn't change with the key:
+The code doesn't change with the key:
 
 - **Swap the signer, keep the code.** A `VectorSigner` is a verifier's address, a public key and a function that signs. Every verifier's SDK makes one, and so can you, for a verifier of your own.
 - **Any program's instructions.** Build them with the account's address as the signer and pass them in. For a System transfer, use its system address (`systemAddress` / `system_address`).
 - **Several signers** are several entries in `signers`, of any schemes. They all sign the one transaction.
+- **Always set `validUntil`.** Without one, a transaction that failed can be sent again by anyone who saw it. One-time keys (Winternitz, XMSS) are the exception: read their Readmes first.
+- **Cancel a signature** by moving the nonce: an `execute` with no instructions, sent alone.
 - **It never sends, and never sees a private key.** You get instructions back, to send in any transaction in that order. `nextNonce` signs the transaction after it before this one lands.
 
 Both SDKs also export each instruction's builder and the message, for what `execute` doesn't cover. Other languages can generate a client from [`idl.json`](idl.json).
@@ -116,17 +113,9 @@ Each one lives in a repository of its own, with its program, its SDK and its tes
 
 The compute units are one signer's `Verify` and `Advance`, measured in Mollusk on the verifiable builds. They vary a little with the key and the transaction.
 
-**Write your own:** one function, on the [`solana-vector-verifier`](crates/verifier/) crate, and a test harness that runs it against Vector. See [Writing a verifier](docs/verifiers.md).
+**Write your own:** one function, on the [`solana-vector-verifier`](crates/verifier/) crate, and a test harness that runs it against Vector. Copy [vector-ed25519](https://github.com/blueshift-gg/vector-ed25519).
 
 **Know whom you trust:** an account trusts its verifier and whoever can upgrade it. A verifier that accepts a bad signature gives its accounts away. It can't touch anyone else's: an account's address commits to its verifier, and Vector listens to no other.
-
-## Documentation
-
-| | |
-|---|---|
-| [Protocol](docs/protocol.md) | The message, the accounts, every instruction and error. What is signed, and what is not. |
-| [Signing safely](docs/signing.md) | Expiry, revocation, several signers, parallel transactions, pre-signed chains, relayers. |
-| [Writing a verifier](docs/verifiers.md) | What a verifier must do, what it can't do, and how to test it. |
 
 ## This repository
 
@@ -144,25 +133,9 @@ cargo build-sbf --arch v0 --manifest-path programs/vector/Cargo.toml
 cargo test --workspace
 
 bun install && bun run test
-bun run validator      # in another terminal; Agave 4.2.2 or later
+bun run validator      # in another terminal
 bun run test:e2e
 ```
-
-To build the exact bytes that are deployed, in Docker, with [`solana-verify`](https://github.com/Ellipsis-Labs/solana-verifiable-build):
-
-```sh
-solana-verify build --library-name vector
-solana-verify get-executable-hash target/deploy/vector.so
-solana-verify get-program-hash -u mainnet-beta vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV
-```
-
-`--arch v0` matters: some dependencies call syscalls in a way an SBPF v3 build doesn't link.
-
-### Deployments
-
-Vector and each verifier are deployed the same way, by [one workflow](.github/workflows/deploy.yml): it ships the verifiable build, uploads the IDL, and records onchain the commit both came from. Mainnet takes only tagged releases.
-
-The badges are [checked against the chain](.github/actions/badges/badges.py) every day. A network is *verified* only if the bytes running there are the ones OtterSec built from this repository. An audit counts for the commit it was made of, and turns *outdated* once the code differs.
 
 ## License
 

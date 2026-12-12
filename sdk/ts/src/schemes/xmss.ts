@@ -1,8 +1,3 @@
-/** DKKW25 generalized XMSS, through its verifier program. Signing state belongs to the caller's persistent signer.
- *
- * A one-time key signs 32 bytes: `signedHash(message)`, the SHA-256 of
- * `"vector:" || message`, where `message` is `advanceMessage`'s.
- */
 import { PublicKey } from "@solana/web3.js";
 
 import { concatBytes, view } from "../bytes.js";
@@ -20,12 +15,7 @@ export enum XmssError {
   TreeExhausted = 1,
 }
 
-/**
- * XMSS. The identity is {@link xmssIdentity} of the first key, for good. The
- * account stores the key and the lowest leaf that may sign next (u32 LE),
- * and every advance carries what they become ({@link xmssNextKey}) as its
- * next key.
- */
+/** The XMSS verifier. */
 export const XMSS = new PublicKey("xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt");
 
 /**

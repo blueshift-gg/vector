@@ -16,7 +16,11 @@
 //! is the message: 32 bytes that every signer of a transaction signs. It
 //! fails unless `signature` is the identity's over [`signed`] of the message.
 //! It writes nothing. Accounts after the second are the verifier's own
-//! business, and Vector ignores them.
+//! business: Vector ignores them, and no signature covers them.
+//!
+//! Check the length of everything. `Initialize` stores any key as given, so
+//! the verifier is what refuses a malformed one. Refuse a next key, unless
+//! the scheme's keys rotate.
 //!
 //! A `Verify` means something only to Vector's `Advance` right after it,
 //! which checks that the message is this transaction at the signers' nonces,

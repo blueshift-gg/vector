@@ -14,8 +14,7 @@ use solana_winternitz::hazmat::{self, OneTime, SigningKey};
 use solana_xmss as xmss;
 
 use crate::common::{
-    account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction, refs,
-    NONCE,
+    account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction, NONCE,
 };
 use crate::keys::{xmss_identity, WINTERNITZ, XMSS};
 
@@ -116,19 +115,14 @@ fn round_trip<K: OneTime>(
     );
 
     // Without an `Advance`, nothing rotates and nothing moves.
-    let result = process_transaction(&mollusk, &[&passthrough], &accounts, &[]);
+    let result = process_transaction(&mollusk, [&passthrough], &accounts, &[]);
     assert_eq!(
         result.program_result,
         TransactionProgramResult::Failure(0, VectorError::NotAdvanced.into())
     );
     assert_eq!(result.resulting_accounts, accounts);
     let transaction = [advance, vec![passthrough]].concat();
-    let result = process_transaction(
-        &mollusk,
-        &transaction.iter().collect::<Vec<_>>(),
-        &accounts,
-        &[],
-    );
+    let result = process_transaction(&mollusk, &transaction, &accounts, &[]);
     assert_eq!(result.program_result, TransactionProgramResult::Success);
     let rotated = result.resulting_accounts;
     let stored_second = store(second.verifying_key().as_ref());
@@ -148,12 +142,7 @@ fn round_trip<K: OneTime>(
         4_000_000
     );
 
-    let replay = process_transaction(
-        &mollusk,
-        &transaction.iter().collect::<Vec<_>>(),
-        &rotated,
-        &[],
-    );
+    let replay = process_transaction(&mollusk, &transaction, &rotated, &[]);
     assert_eq!(
         replay.program_result,
         TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
@@ -203,12 +192,7 @@ fn round_trip<K: OneTime>(
         None,
     );
     let next_transaction = [advance, vec![passthrough]].concat();
-    let failed = process_transaction(
-        &mollusk,
-        &next_transaction.iter().collect::<Vec<_>>(),
-        &rotated,
-        &[],
-    );
+    let failed = process_transaction(&mollusk, &next_transaction, &rotated, &[]);
     assert_eq!(
         failed.program_result,
         TransactionProgramResult::Failure(2, ProgramError::InsufficientFunds)
@@ -223,12 +207,7 @@ fn round_trip<K: OneTime>(
         .unwrap()
         .1
         .lamports += rent + 2_000_000;
-    let retry = process_transaction(
-        &mollusk,
-        &next_transaction.iter().collect::<Vec<_>>(),
-        &funded,
-        &[],
-    );
+    let retry = process_transaction(&mollusk, &next_transaction, &funded, &[]);
     assert_eq!(retry.program_result, TransactionProgramResult::Success);
     let account = &retry
         .resulting_accounts
@@ -253,12 +232,7 @@ fn round_trip<K: OneTime>(
         .1
         .data[KEY..]
         .copy_from_slice(&identity);
-    let rejected = process_transaction(
-        &mollusk,
-        &next_transaction.iter().collect::<Vec<_>>(),
-        &wrong_key,
-        &[],
-    );
+    let rejected = process_transaction(&mollusk, &next_transaction, &wrong_key, &[]);
     assert_eq!(
         rejected.program_result,
         TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
@@ -309,7 +283,7 @@ fn advance_refuses_a_next_key_changed_after_signing() {
     let mut advance =
         create_advance_instructions(&message, &[(signer, signature.as_bytes())], None);
     advance[0].data[1..42].copy_from_slice(&[8; 41]);
-    let result = process_transaction(&mollusk(), &refs(&advance), &accounts, &[]);
+    let result = process_transaction(&mollusk(), &advance, &accounts, &[]);
     assert_eq!(
         result.program_result,
         TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature)
@@ -370,7 +344,7 @@ fn a_key_rotates_over_a_nonce_account_and_its_second_signature_is_refused() {
         (advance, message)
     });
 
-    let result = process_transaction(&mollusk, &refs(&landed.0), &accounts, &[]);
+    let result = process_transaction(&mollusk, &landed.0, &accounts, &[]);
     assert_eq!(result.program_result, TransactionProgramResult::Success);
     let after = result.resulting_accounts;
     assert_eq!(
@@ -380,7 +354,7 @@ fn a_key_rotates_over_a_nonce_account_and_its_second_signature_is_refused() {
     assert_eq!(after[1].1.data[..32], landed.1);
     assert_eq!(after[2], accounts[2]);
 
-    let result = process_transaction(&mollusk, &refs(&second.0), &after, &[]);
+    let result = process_transaction(&mollusk, &second.0, &after, &[]);
     assert_eq!(
         result.program_result,
         TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
@@ -455,7 +429,7 @@ fn closes<K: OneTime>(verifier: &Address, identity: Identity, wire: fn(K::Signat
         );
         let result = process_transaction(
             &mollusk,
-            &[&advance[0], &advance[1], &passthrough],
+            [&advance[0], &advance[1], &passthrough],
             &[
                 (vector, account),
                 (receiver, Account::new(1_000_000, 0, &Address::default())),

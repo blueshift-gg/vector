@@ -12,22 +12,6 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./account": {
-      "types": "./dist/account.d.ts",
-      "import": "./dist/account.js"
-    },
-    "./instructions": {
-      "types": "./dist/instructions.d.ts",
-      "import": "./dist/instructions.js"
-    },
-    "./message": {
-      "types": "./dist/message.d.ts",
-      "import": "./dist/message.js"
-    },
-    "./transaction": {
-      "types": "./dist/transaction.d.ts",
-      "import": "./dist/transaction.js"
-    },
     "./ed25519": {
       "types": "./dist/schemes/ed25519.d.ts",
       "import": "./dist/schemes/ed25519.js"

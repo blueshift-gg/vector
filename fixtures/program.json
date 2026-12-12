@@ -1,13 +1,8 @@
 {
-  "programId": "vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV",
   "headerLen": 112,
   "nonceAccountLen": 72,
   "maxDataIncrease": 10240,
   "maxPassthroughSigners": 16,
-  "initializeDiscriminator": 2,
-  "closeDiscriminator": 4,
-  "closeNonceDiscriminator": 6,
-  "initializeNonceDiscriminator": 5,
   "mldsa44IdentityLen": 21856,
   "falcon512PublicKeyLen": 897,
   "falcon512IdentityLen": 1024,
@@ -21,14 +16,5 @@
     "eip191": "2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3",
     "winternitz": "9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv",
     "xmss": "xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt"
-  },
-  "errors": {
-    "NotTopLevel": 0,
-    "NotAdvanced": 1,
-    "ForeignNonce": 2,
-    "FreshNonce": 3,
-    "FreshVector": 4,
-    "Expired": 5,
-    "ListedTwice": 6
   }
 }

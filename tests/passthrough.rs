@@ -70,12 +70,7 @@ impl World {
         let (pre, post) = transaction.split_at(advance_index);
         let advance = sign_ed25519_advance(&self.key, &NONCE, pre, post, None, None);
         transaction.splice(advance_index..advance_index, advance);
-        let result = process_transaction(
-            &mollusk(),
-            &transaction.iter().collect::<Vec<_>>(),
-            &self.accounts,
-            &[],
-        );
+        let result = process_transaction(&mollusk(), &transaction, &self.accounts, &[]);
         if result.program_result == TransactionProgramResult::Success {
             println!(
                 "ed25519 advance + passthrough at {advance_index}: {} CUs",

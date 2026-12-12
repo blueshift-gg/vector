@@ -7,21 +7,23 @@ import { sha256, view } from "./bytes.js";
 
 // ── Constants ────────────────────────────────────────────────────────
 
-export const ADVANCE_DISCRIMINATOR = 0;
-export const PASSTHROUGH_DISCRIMINATOR = 1;
-export const INITIALIZE_DISCRIMINATOR = 2;
-export const WITHDRAW_DISCRIMINATOR = 3;
-export const CLOSE_DISCRIMINATOR = 4;
-export const INITIALIZE_NONCE_DISCRIMINATOR = 5;
-export const CLOSE_NONCE_DISCRIMINATOR = 6;
+/** The program's instructions: the first byte of an instruction's data. */
+export enum VectorInstruction {
+  Advance = 0,
+  Passthrough = 1,
+  Initialize = 2,
+  Withdraw = 3,
+  Close = 4,
+  InitializeNonce = 5,
+  CloseNonce = 6,
+}
 
 /** The Vector program: one program for every signing scheme. */
 export const PROGRAM_ID = new PublicKey("vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV");
 
 /**
  * The program's own errors, as `ProgramError::Custom(code)`; every other
- * failure is a standard `ProgramError`. Checked against the program by
- * `fixtures/program.json`.
+ * failure is a standard `ProgramError`.
  */
 export enum VectorError {
   /** `advance` or `passthrough` ran inside another instruction. */
@@ -50,7 +52,7 @@ export enum VectorError {
  */
 export const VECTOR_HEADER_LEN = 112;
 
-export const VECTOR_PDA_SEED = new TextEncoder().encode("vector");
+const VECTOR_PDA_SEED = new TextEncoder().encode("vector");
 
 // ── VectorAccount ────────────────────────────────────────────────────
 
@@ -88,7 +90,7 @@ export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
  * The PDA seed of the account of `verifier` and `identity`: the SHA-256 of
  * the verifier and the identity.
  */
-export function vectorSeed(verifier: PublicKey, identity: Uint8Array): Uint8Array {
+function vectorSeed(verifier: PublicKey, identity: Uint8Array): Uint8Array {
   return sha256(verifier.toBytes(), identity);
 }
 

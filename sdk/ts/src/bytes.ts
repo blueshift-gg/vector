@@ -1,4 +1,4 @@
-/** Byte helpers shared by the SDK. Internal: not exported from the package. */
+/** Helpers and numbers shared by the SDK. Internal: not exported from the package. */
 import { sha256 as nobleSha256 } from "@noble/hashes/sha256";
 import { concatBytes } from "@noble/hashes/utils";
 
@@ -18,3 +18,6 @@ export const VALID_UNTIL_LEN = 8;
 
 /** A `validUntil` that never expires: `u64::MAX`. */
 export const NEVER_EXPIRES = 0xffff_ffff_ffff_ffffn;
+
+/** The most an account grows in one instruction. */
+export const MAX_PERMITTED_DATA_INCREASE = 10240;

@@ -7,7 +7,6 @@ import { describe, test, expect, beforeAll, afterAll } from "vitest";
 import { Connection, Keypair, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import {
   Approval,
-  MAX_COMPUTE_UNIT_LIMIT,
   VECTOR_HEADER_LEN,
   VectorSigner,
   createCloseInstruction,
@@ -64,9 +63,7 @@ describe("vector-mldsa44", () => {
     const create = initialize(feePayer.publicKey, KEY);
     expect(create.length).toBe(3);
 
-    const sig = await sendTx(connection, create, [feePayer], {
-      computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT,
-    });
+    const sig = await sendTx(connection, create, [feePayer]);
     const tx = await connection.getTransaction(sig, {
       commitment: "confirmed",
       maxSupportedTransactionVersion: 1,
@@ -88,7 +85,7 @@ describe("vector-mldsa44", () => {
 
     // The account is whole: the same registration again lands and changes
     // nothing, so a client need not know whether someone else sent it.
-    await sendTx(connection, create, [feePayer], { computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT });
+    await sendTx(connection, create, [feePayer]);
     const again = await connection.getAccountInfo(vectorPda);
     expect(again!.data).toEqual(info!.data);
     expect(again!.lamports).toBe(info!.lamports);
@@ -99,15 +96,14 @@ describe("vector-mldsa44", () => {
   test("initialize over two transactions, then advance", async () => {
     const pda = vectorAddress(OTHER);
     const [first, ...later] = initialize(feePayer.publicKey, OTHER);
-    const limits = { computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT };
 
-    await sendTx(connection, [first], [feePayer], limits);
+    await sendTx(connection, [first], [feePayer]);
     const unfinished = await connection.getAccountInfo(pda);
     expect(new Uint8Array(unfinished!.data.subarray(0, 32))).toEqual(new Uint8Array(32));
     const early = await signed([{ signer: OTHER, nonce: new Uint8Array(32) }]);
     await expect(sendTx(connection, early.instructions, [feePayer])).rejects.toThrow();
 
-    await sendTx(connection, later, [feePayer], limits);
+    await sendTx(connection, later, [feePayer]);
     const [whole, single] = await Promise.all(
       [pda, vectorPda].map((address) => connection.getAccountInfo(address))
     );

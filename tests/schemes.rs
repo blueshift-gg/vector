@@ -12,7 +12,7 @@ use solana_system_interface::instruction::transfer;
 use solana_vector_sdk::{
     create_advance_instructions, create_initialize_instruction, create_passthrough_instruction,
     find_system_pda, find_vector_pda, vector_seed, AdvanceSigner, NonceAccount, PassthroughSigner,
-    VectorAccount, VectorError, VectorInstruction, ID as PROGRAM_ID, MAX_PASSTHROUGH_SIGNERS,
+    VectorAccount, VectorError, ID as PROGRAM_ID, MAX_PASSTHROUGH_SIGNERS,
     MAX_PERMITTED_DATA_INCREASE,
 };
 
@@ -36,17 +36,11 @@ const SCHEMES: [(&str, Address); 7] = [
     ("xmss", XMSS),
 ];
 
-/// `Initialize` of `KEY` under `verifier`, on the account at `address`.
-fn initialize(
-    verifier: &Address,
-    address: Option<Address>,
-) -> mollusk_svm::result::InstructionResult {
+/// `Initialize` of `KEY` under `verifier`.
+fn initialize(verifier: &Address) -> mollusk_svm::result::InstructionResult {
     let (system_program, system_program_account) = keyed_account_for_system_program();
     let payer = Address::new_unique();
-    let mut initialize = create_initialize_instruction(&payer, verifier, &KEY);
-    if let Some(address) = address {
-        initialize.accounts[1].pubkey = address;
-    }
+    let initialize = create_initialize_instruction(&payer, verifier, &KEY);
     mollusk().process_instruction(
         &initialize,
         &[
@@ -68,7 +62,7 @@ fn initialize(
 fn initialize_stores_the_verifier_and_the_identity() {
     for (_, verifier) in &SCHEMES {
         let (vector, bump) = find_vector_pda(verifier, &KEY);
-        let result = initialize(verifier, None);
+        let result = initialize(verifier);
         if *verifier == MLDSA44 {
             assert_eq!(
                 result.program_result,
@@ -103,28 +97,6 @@ fn the_address_commits_to_the_verifier() {
     addresses.sort();
     addresses.dedup();
     assert_eq!(addresses.len(), SCHEMES.len());
-}
-
-/// The zero address verifies nothing, and marks an account that is not a
-/// vector account.
-#[test]
-fn initialize_refuses_the_zero_verifier() {
-    let verifier = Address::default();
-    assert_eq!(
-        initialize(&verifier, None).program_result,
-        ProgramResult::Failure(ProgramError::IncorrectProgramId)
-    );
-}
-
-/// The account of one verifier cannot be created at the address of another.
-#[test]
-fn initialize_refuses_another_address() {
-    for address in [find_vector_pda(&FALCON512, &KEY).0, Address::new_unique()] {
-        assert_eq!(
-            initialize(&ED25519, Some(address)).program_result,
-            ProgramResult::Failure(ProgramError::InvalidSeeds)
-        );
-    }
 }
 
 /// Anyone can assign a zeroed account to the program, or pass an account
@@ -162,7 +134,7 @@ fn advance_refuses_an_account_that_is_not_a_vector_account() {
             (from, Account::new(1_000_000_000, 0, &system_program)),
             (to, Account::new(1_000_000_000, 0, &system_program)),
         ];
-        let result = process_transaction(&mollusk, &[&before, &advance], &accounts, &[]);
+        let result = process_transaction(&mollusk, [&before, &advance], &accounts, &[]);
         assert_eq!(
             result.program_result,
             TransactionProgramResult::Failure(1, error)
@@ -178,44 +150,18 @@ fn advance_refuses_an_account_that_is_not_a_vector_account() {
     );
 }
 
-/// The TypeScript SDK types the program's numbers by hand: the header
-/// length, each verifier's address, and the error codes. The fixture is
-/// what these tests run with, and the TypeScript tests check the SDK
-/// against it.
+/// The TypeScript SDK types these numbers and addresses by hand, and its
+/// tests check them against this fixture. `idl.json` has the rest.
 #[test]
 fn the_program_fixture_is_the_programs() {
     let verifiers = SCHEMES
         .map(|(name, verifier)| format!(r#"    "{name}": "{}""#, verifier))
         .join(",\n");
-    let errors = [
-        VectorError::NotTopLevel,
-        VectorError::NotAdvanced,
-        VectorError::ForeignNonce,
-        VectorError::FreshNonce,
-        VectorError::FreshVector,
-        VectorError::Expired,
-        VectorError::ListedTwice,
-    ]
-    .map(|error| format!(r#"    "{error:?}": {}"#, error as u32))
-    .join(",\n");
     let numbers = [
         ("headerLen", VectorAccount::HEADER_LEN),
         ("nonceAccountLen", NonceAccount::LEN),
         ("maxDataIncrease", MAX_PERMITTED_DATA_INCREASE),
         ("maxPassthroughSigners", MAX_PASSTHROUGH_SIGNERS),
-        (
-            "initializeDiscriminator",
-            VectorInstruction::Initialize as usize,
-        ),
-        ("closeDiscriminator", VectorInstruction::Close as usize),
-        (
-            "closeNonceDiscriminator",
-            VectorInstruction::CloseNonce as usize,
-        ),
-        (
-            "initializeNonceDiscriminator",
-            VectorInstruction::InitializeNonce as usize,
-        ),
         ("mldsa44IdentityLen", MLDSA44_IDENTITY_LEN),
         ("falcon512PublicKeyLen", FALCON512_PUBLIC_KEY_LEN),
         ("falcon512IdentityLen", FALCON512_IDENTITY_LEN),
@@ -224,9 +170,7 @@ fn the_program_fixture_is_the_programs() {
     ]
     .map(|(name, number)| format!(r#"  "{name}": {number}"#))
     .join(",\n");
-    let expected = format!(
-        "{{\n  \"programId\": \"{PROGRAM_ID}\",\n{numbers},\n  \"verifiers\": {{\n{verifiers}\n  }},\n  \"errors\": {{\n{errors}\n  }}\n}}\n",
-    );
+    let expected = format!("{{\n{numbers},\n  \"verifiers\": {{\n{verifiers}\n  }}\n}}\n");
     let fixture = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../fixtures/program.json"

@@ -118,12 +118,7 @@ impl World {
         transaction: &[Instruction],
         accounts: &[(Address, Account)],
     ) -> (TransactionProgramResult, Vec<(Address, Account)>) {
-        let result = process_transaction(
-            &self.mollusk,
-            &transaction.iter().collect::<Vec<_>>(),
-            accounts,
-            &[],
-        );
+        let result = process_transaction(&self.mollusk, transaction, accounts, &[]);
         (result.program_result, result.resulting_accounts)
     }
 

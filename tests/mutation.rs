@@ -131,14 +131,8 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     transaction.push(passthrough);
 
     let mollusk = at(1);
-    let run = |transaction: &[Instruction]| {
-        process_transaction(
-            &mollusk,
-            &transaction.iter().collect::<Vec<_>>(),
-            &accounts,
-            &[],
-        )
-    };
+    let run =
+        |transaction: &[Instruction]| process_transaction(&mollusk, transaction, &accounts, &[]);
 
     // As signed, it lands.
     let result = run(&transaction);

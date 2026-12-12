@@ -31,16 +31,9 @@ solana-vector-verifier = { path = "crates/verifier", version = "2.0.0" }
 solana-vector-sdk = { path = "sdk/rust", version = "2.0.0", default-features = false }
 solana-vector-testing = { path = "crates/testing" }
 
-# The Agave version of every build: the newest that the released solana-verify
-# has an image of, so that anyone can repeat the verifiable one.
+# What `solana-verify` builds with.
 [workspace.metadata.cli]
 solana = "4.3.0"
-
-# What the badges say: "none", "in progress", or once done,
-# { commit = "<what was reviewed>", report = "<link>" }.
-[workspace.metadata.reviews]
-audit = "in progress"
-formal-verification = "none"
 
 [profile.release]
 overflow-checks = true

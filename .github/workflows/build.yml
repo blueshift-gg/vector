@@ -1,6 +1,5 @@
-# The build anyone can reproduce, and the IDL: what is deployed is this, and
-# nothing else. For a repository with one program, and the SDK that holds its
-# address.
+# The build anyone can reproduce, which every test runs on, and the IDL. For a
+# repository with one program, and the SDK that holds its address.
 name: Verifiable build
 
 on:
@@ -10,10 +9,6 @@ on:
         description: The crate that Codama reads the IDL from
         type: string
         default: sdk
-    outputs:
-      program:
-        description: The program's library name
-        value: ${{ jobs.build.outputs.program }}
 
 permissions:
   contents: read
@@ -22,8 +17,6 @@ jobs:
   build:
     name: verifiable build, IDL
     runs-on: ubuntu-latest
-    outputs:
-      program: ${{ steps.program.outputs.name }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -46,15 +39,15 @@ jobs:
       - uses: solana-foundation/github-actions/setup-all@8d8f1324ee835d4188cf8642415b7015e60b3fc8 # v0.2.18
         with:
           verify_version: 0.6.1
-      # In the image of the Agave version in Cargo.toml's `metadata.cli`.
-      - uses: solana-foundation/github-actions/build-verified@8d8f1324ee835d4188cf8642415b7015e60b3fc8 # v0.2.18
-        with:
-          program: ${{ steps.program.outputs.name }}
-      - env:
+      # A stack frame over 4 KiB is only a warning to the compiler, and fails
+      # on a validator but not in the tests.
+      - name: solana-verify build, no frame overflow
+        env:
           PROGRAM: ${{ steps.program.outputs.name }}
         run: |
-          hash=$(solana-verify get-executable-hash "target/deploy/$PROGRAM.so")
-          echo "\`$PROGRAM.so\`: \`$hash\`" | tee -a "$GITHUB_STEP_SUMMARY"
+          set -o pipefail
+          solana-verify build --library-name "$PROGRAM" 2>&1 | tee build.log
+          ! grep -q 'overflows the maximum allowed frame space' build.log
       - uses: actions/upload-artifact@v4
         with:
           name: program

@@ -126,13 +126,13 @@ pub fn account_len(identity: &[u8]) -> usize {
 /// is left out of the resulting accounts. So is the message a `Verify`
 /// names, its second account: an address where no account is, which Mollusk
 /// still wants one for.
-pub fn process_transaction(
+pub fn process_transaction<'a>(
     mollusk: &Mollusk,
-    instructions: &[&Instruction],
+    instructions: impl IntoIterator<Item = &'a Instruction>,
     accounts: &[(Address, Account)],
     checks: &[Check],
 ) -> TransactionResult {
-    let instructions: Vec<Instruction> = instructions.iter().map(|&ix| ix.clone()).collect();
+    let instructions: Vec<Instruction> = instructions.into_iter().cloned().collect();
     let payer = Address::new_unique();
     let mut accounts = accounts.to_vec();
     let given = accounts.len();
@@ -299,7 +299,7 @@ impl Key<'_> {
         let expected = expected_advanced_data(executed.next_nonce, verifier, identity, &stored);
         let result = process_transaction(
             &mollusk,
-            &refs(&executed.instructions),
+            &executed.instructions,
             &[(vector, account)],
             &[
                 Check::success(),
@@ -322,11 +322,9 @@ impl Key<'_> {
 
         process_transaction(
             &mollusk,
-            &refs(
-                &self
-                    .execute(&[create_close_instruction(&vector, &eoa)], &[])
-                    .instructions,
-            ),
+            &self
+                .execute(&[create_close_instruction(&vector, &eoa)], &[])
+                .instructions,
             &[
                 (vector, account),
                 (eoa, Account::new(eoa_lamports, 0, &Address::default())),
@@ -355,11 +353,9 @@ impl Key<'_> {
 
         process_transaction(
             &mollusk,
-            &refs(
-                &self
-                    .execute(&[create_withdraw_instruction(&vector, &eoa, amount)], &[])
-                    .instructions,
-            ),
+            &self
+                .execute(&[create_withdraw_instruction(&vector, &eoa, amount)], &[])
+                .instructions,
             &[
                 (vector, account),
                 (eoa, Account::new(eoa_lamports, 0, &Address::default())),
@@ -462,7 +458,7 @@ impl Key<'_> {
 
         let result = process_transaction(
             &mollusk,
-            &refs(&executed.instructions),
+            &executed.instructions,
             &accounts,
             &[
                 Check::success(),
@@ -475,9 +471,4 @@ impl Key<'_> {
             self.name, result.compute_units_consumed
         );
     }
-}
-
-/// `instructions` as the references [`process_transaction`] takes.
-pub fn refs(instructions: &[Instruction]) -> Vec<&Instruction> {
-    instructions.iter().collect()
 }

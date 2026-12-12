@@ -15,23 +15,17 @@ import {
   VersionedTransaction,
 } from "@solana/web3.js";
 
-/** The most compute a transaction may request. */
-export const MAX_COMPUTE_UNIT_LIMIT = 1_400_000;
-
-/** The most account data a transaction may load: 64 MiB. */
-export const MAX_LOADED_ACCOUNTS_DATA_SIZE = 64 * 1024 * 1024;
-
 /**
  * A V1 transaction's limits. Unlike legacy and v0 transactions, a V1
  * transaction gets nothing for a limit it leaves out: no compute, and no
  * account data, so not even the program loads.
  */
 export type V1Limits = {
-  /** Compute units for the whole transaction. Default {@link MAX_COMPUTE_UNIT_LIMIT}. */
+  /** Compute units for the whole transaction. Default: the most allowed. */
   computeUnitLimit?: number;
   /**
    * Bytes of account data the transaction may load, programs included.
-   * Default {@link MAX_LOADED_ACCOUNTS_DATA_SIZE}.
+   * Default: the most allowed.
    */
   loadedAccountsDataSizeLimit?: number;
   /** Heap frame size in bytes. Default: the runtime's. */
@@ -40,19 +34,15 @@ export type V1Limits = {
   priorityFeeLamports?: bigint;
 };
 
-/**
- * The default limits: the most a transaction may request. They never fail
- * an `advance` for want of compute or account data; tighter limits help a
- * leader schedule the transaction.
- */
-export const DEFAULT_V1_LIMITS = {
-  computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT,
-  loadedAccountsDataSizeLimit: MAX_LOADED_ACCOUNTS_DATA_SIZE,
-} as const;
+// The most a transaction may request: 64 MiB of account data.
+const DEFAULT_LIMITS = {
+  computeUnitLimit: 1_400_000,
+  loadedAccountsDataSizeLimit: 64 * 1024 * 1024,
+};
 
 /**
  * Build an unsigned V1 transaction of `instructions`, paid by `feePayer`,
- * with {@link DEFAULT_V1_LIMITS} unless `limits` says otherwise. Sign it
+ * with the highest limits unless `limits` says otherwise. Sign it
  * with the fee payer (and any other signers): `await tx.sign([feePayer])`.
  *
  * The `advance`'s message covers the instructions in this order and the fee
@@ -70,6 +60,6 @@ export function createV1Transaction(params: {
     payerKey: feePayer,
     instructions,
     recentBlockhash: recentBlockhash as TransactionMessage["recentBlockhash"],
-  }).compileToV1Message({ ...DEFAULT_V1_LIMITS, ...limits });
+  }).compileToV1Message({ ...DEFAULT_LIMITS, ...limits });
   return new VersionedTransaction(message);
 }

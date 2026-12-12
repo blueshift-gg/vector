@@ -14,20 +14,6 @@ jobs:
     with:
       sdk: sdk/rust
 
-  # Verifiers are tested against this copy, so it has to be what is deployed.
-  pinned:
-    name: the harness has the verifiable build
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: program
-      - run: |
-          cmp vector.so crates/testing/vector.so ||
-            { echo "::error::Copy this run's artifact to crates/testing/vector.so"; exit 1; }
-
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -52,27 +38,25 @@ jobs:
       - run: bun run test
 
   program:
-    name: program, Rust tests, e2e
+    name: Rust tests, e2e
+    needs: build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install Agave
+      - uses: actions/download-artifact@v4
+        with:
+          name: program
+          path: target/deploy
+      - name: the copy that verifiers are tested with is this build
+        run: cmp target/deploy/vector.so crates/testing/vector.so
+      - run: cargo test --locked --workspace
+      - name: Install the validator
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -er .metadata.cli.solana)
           sh -c "$(curl -sSfL https://release.anza.xyz/v$version/install)"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
-      # A frame over 4 KiB is only a build warning, and Mollusk runs without
-      # the stack gaps that turn it into an access violation on a validator,
-      # so fail on the warning. v0: some dependencies call syscalls the
-      # dynamic way, which a v3 build does not link.
-      - name: build-sbf (v0, no frame overflow)
-        run: |
-          set -o pipefail
-          cargo build-sbf --arch v0 --manifest-path programs/vector/Cargo.toml 2>&1 | tee build.log
-          ! grep -q 'overflows the maximum allowed frame space' build.log
-      - run: cargo test --locked --workspace
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.2.23

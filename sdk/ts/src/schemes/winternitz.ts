@@ -1,8 +1,3 @@
-/** DKKW25 one-time Winternitz, through its verifier program. Signing state belongs to the caller's persistent signer.
- *
- * A one-time key signs 32 bytes: `signedHash(message)`, the SHA-256 of
- * `"vector:" || message`, where `message` is `advanceMessage`'s.
- */
 import { PublicKey } from "@solana/web3.js";
 
 import { signedHash } from "../message.js";
@@ -14,11 +9,7 @@ export enum WinternitzError {
   KeyReused = 0,
 }
 
-/**
- * Winternitz. The identity is the first key, for good. The account stores
- * the key that signs next, and every advance carries the one after it as its
- * next key.
- */
+/** The Winternitz verifier. */
 export const WINTERNITZ = new PublicKey("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
 
 /**

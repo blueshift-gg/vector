@@ -1,14 +1,9 @@
-/**
- * secp256k1 + EIP-191, through its verifier program. The identity is the
- * 20-byte Ethereum address, and what is signed is the message in a
- * personal-sign envelope.
- */
 import { PublicKey } from "@solana/web3.js";
 
 import { signed } from "../message.js";
 import type { SignBytes, VectorSigner } from "../signer.js";
 
-/** secp256k1 ECDSA in an EIP-191 envelope. The identity is the 20-byte ETH address. */
+/** The EIP-191 verifier: Ethereum wallets. */
 export const EIP191 = new PublicKey("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3");
 
 /**

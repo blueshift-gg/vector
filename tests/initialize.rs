@@ -333,7 +333,7 @@ fn an_unfinished_account_acts_for_no_one() {
     // `Advance`: its `Verify` passes, and it is the one that refuses.
     let result = process_transaction(
         &mollusk,
-        &[&advance[0], &advance[1], &passthrough],
+        [&advance[0], &advance[1], &passthrough],
         &accounts,
         &[],
     );
@@ -345,7 +345,7 @@ fn an_unfinished_account_acts_for_no_one() {
 
     // `Passthrough` acts only for an account an `Advance` listed, and none
     // can list this one.
-    let result = process_transaction(&mollusk, &[&passthrough], &accounts, &[]);
+    let result = process_transaction(&mollusk, [&passthrough], &accounts, &[]);
     assert_eq!(
         result.program_result,
         TransactionProgramResult::Failure(0, VectorError::NotAdvanced.into())

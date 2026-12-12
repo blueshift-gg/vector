@@ -1,24 +1,12 @@
-/**
- * ML-DSA-44 with an empty FIPS 204 context, through its verifier program.
- *
- * The account is the public key's. It also stores the key expanded, which
- * the verifier adds as the account is created
- * (`createInitializeInstructions`): {@link MLDSA44_IDENTITY_LEN} bytes in
- * all.
- */
 import { PublicKey } from "@solana/web3.js";
 
 import { signed } from "../message.js";
 import type { SignBytes, VectorSigner } from "../signer.js";
 
-/** ML-DSA-44 public key length. */
-export const MLDSA44_PUBLIC_KEY_LEN = 1312;
-/** Length of what the account stores: the public key and its expansion. */
+/** Length of what the account stores: the public key, and the expansion its verifier adds. */
 export const MLDSA44_IDENTITY_LEN = 21856;
-/** Length of a signature. */
-export const MLDSA44_SIGNATURE_LEN = 2420;
 
-/** ML-DSA-44. The identity is the public key. */
+/** The ML-DSA-44 (FIPS 204) verifier. */
 export const MLDSA44 = new PublicKey("MLDSA44TaUaTDm3hyxNPM5JTq4ZnjVLeRKicWeXuWzA");
 
 /**

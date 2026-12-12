@@ -1,10 +1,9 @@
-/** Ed25519, through its verifier program. The identity is the 32-byte public key. */
 import { PublicKey } from "@solana/web3.js";
 
 import { signed } from "../message.js";
 import type { SignBytes, VectorSigner } from "../signer.js";
 
-/** Ed25519. The identity is the 32-byte public key. */
+/** The Ed25519 verifier. */
 export const ED25519 = new PublicKey("ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG");
 
 /**

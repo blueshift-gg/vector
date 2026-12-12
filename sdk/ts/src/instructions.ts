@@ -8,25 +8,16 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 
-import { concatBytes, NEVER_EXPIRES, VALID_UNTIL_LEN, view } from "./bytes.js";
+import { concatBytes, MAX_PERMITTED_DATA_INCREASE, NEVER_EXPIRES, VALID_UNTIL_LEN, view } from "./bytes.js";
 import {
   findSystemPda,
   findVectorPda,
   PROGRAM_ID,
   VECTOR_HEADER_LEN,
-  INITIALIZE_DISCRIMINATOR,
-  ADVANCE_DISCRIMINATOR,
-  CLOSE_DISCRIMINATOR,
-  CLOSE_NONCE_DISCRIMINATOR,
-  PASSTHROUGH_DISCRIMINATOR,
-  WITHDRAW_DISCRIMINATOR,
-  INITIALIZE_NONCE_DISCRIMINATOR,
+  VectorInstruction,
 } from "./account.js";
 
 // ── Initialize ───────────────────────────────────────────────────────
-
-/** The most an account grows in one instruction. */
-export const MAX_PERMITTED_DATA_INCREASE = 10240;
 
 /**
  * Build an `initialize` instruction for `identity`: the key the account is
@@ -35,7 +26,7 @@ export const MAX_PERMITTED_DATA_INCREASE = 10240;
  * {@link createInitializeInstructions}.
  *
  * Accounts: `[payer, vector_pda, system_program, verifier]`.
- * Data: `[INITIALIZE_DISCRIMINATOR, ...identity]`.
+ * Data: `[VectorInstruction.Initialize, ...identity]`.
  */
 export function createInitializeInstruction(
   payer: PublicKey,
@@ -51,7 +42,7 @@ export function createInitializeInstruction(
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
       { pubkey: verifier, isSigner: false, isWritable: false },
     ],
-    data: concatBytes(Uint8Array.of(INITIALIZE_DISCRIMINATOR), identity),
+    data: concatBytes(Uint8Array.of(VectorInstruction.Initialize), identity),
   });
 }
 
@@ -125,7 +116,7 @@ export type Signed = AdvanceSigner & { signature: Uint8Array };
  * The message is an address only: no account is there. Its data: `[0]`, or
  * `[1, ...nextKey]`, then the signature. The advance's accounts:
  * `[{vector_pda(writable), nonceAccount(writable)?}..., instructions_sysvar]`,
- * and its data: `[ADVANCE_DISCRIMINATOR, validUntil(u64 LE)]`.
+ * and its data: `[VectorInstruction.Advance, validUntil(u64 LE)]`.
  */
 export function createAdvanceInstructions(
   message: Uint8Array,
@@ -136,7 +127,7 @@ export function createAdvanceInstructions(
   const until = BigInt(validUntil ?? NEVER_EXPIRES);
   if (until < 0n || until > NEVER_EXPIRES) throw new Error("validUntil must fit a u64");
   const data = new Uint8Array(1 + VALID_UNTIL_LEN);
-  data[0] = ADVANCE_DISCRIMINATOR;
+  data[0] = VectorInstruction.Advance;
   view(data).setBigUint64(1, until, true);
 
   const accounts = signed.map(({ verifier, identity, nonceAccount }) => [
@@ -227,7 +218,7 @@ export function createPassthroughInstruction(
   }
 
   const header = Uint8Array.of(
-    PASSTHROUGH_DISCRIMINATOR,
+    VectorInstruction.Passthrough,
     signers.length,
     ...signers.map(({ system = false }) => Number(system)),
     subInstructions.length
@@ -275,7 +266,7 @@ export function createPassthroughInstruction(
  * bytes; the nonce account signs both.
  *
  * Accounts: `[nonceAccount(signer, writable), vector]`.
- * Data: `[INITIALIZE_NONCE_DISCRIMINATOR]`.
+ * Data: `[VectorInstruction.InitializeNonce]`.
  */
 export function createInitializeNonceInstruction(
   nonceAccount: PublicKey,
@@ -287,7 +278,7 @@ export function createInitializeNonceInstruction(
       { pubkey: nonceAccount, isSigner: true, isWritable: true },
       { pubkey: vector, isSigner: false, isWritable: false },
     ],
-    data: Uint8Array.of(INITIALIZE_NONCE_DISCRIMINATOR),
+    data: Uint8Array.of(VectorInstruction.InitializeNonce),
   });
 }
 
@@ -307,7 +298,7 @@ export function createCloseInstruction(
       { pubkey: vector, isSigner: true, isWritable: true },
       { pubkey: closeTo, isSigner: false, isWritable: true },
     ],
-    data: Uint8Array.of(CLOSE_DISCRIMINATOR),
+    data: Uint8Array.of(VectorInstruction.Close),
   });
 }
 
@@ -328,7 +319,7 @@ export function createCloseNonceInstruction(
       { pubkey: nonceAccount, isSigner: false, isWritable: true },
       { pubkey: closeTo, isSigner: false, isWritable: true },
     ],
-    data: Uint8Array.of(CLOSE_NONCE_DISCRIMINATOR),
+    data: Uint8Array.of(VectorInstruction.CloseNonce),
   });
 }
 
@@ -342,7 +333,7 @@ export function createWithdrawInstruction(
   lamports: bigint
 ): TransactionInstruction {
   const data = new Uint8Array(1 + 8);
-  data[0] = WITHDRAW_DISCRIMINATOR;
+  data[0] = VectorInstruction.Withdraw;
   view(data).setBigUint64(1, lamports, true);
   return new TransactionInstruction({
     programId: PROGRAM_ID,

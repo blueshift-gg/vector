@@ -13,7 +13,8 @@ jobs:
     uses: ./.github/workflows/build.yml
 
   verifier:
-    name: lint, build, test
+    name: lint, test
+    needs: build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,16 +24,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Install Agave
-        run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -er .metadata.cli.solana)
-          sh -c "$(curl -sSfL https://release.anza.xyz/v$version/install)"
-          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
-      # A frame over 4 KiB is only a build warning, and Mollusk runs without
-      # the stack gaps that turn it into an access violation on a validator.
-      - name: build-sbf (v0, no frame overflow)
-        run: |
-          set -o pipefail
-          cargo build-sbf --arch v0 --manifest-path program/Cargo.toml 2>&1 | tee build.log
-          ! grep -q 'overflows the maximum allowed frame space' build.log
+      - uses: actions/download-artifact@v4
+        with:
+          name: program
+          path: target/deploy
       - run: cargo test --locked --workspace

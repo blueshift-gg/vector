@@ -143,7 +143,6 @@ fn mldsa44_and_ed25519_sign_one_advance() {
     let (accounts, transaction, message) = with_ed25519(&world);
     assert_eq!(transaction[0].accounts[1], transaction[1].accounts[1]);
 
-    let transaction: Vec<_> = transaction.iter().collect();
     let landed = process_transaction(&world.mollusk, &transaction, &accounts, &[]);
     assert_eq!(landed.program_result, TransactionProgramResult::Success);
     println!(
@@ -185,8 +184,7 @@ fn advance_with_mldsa44_and_ed25519_needs_both_signatures() {
     let world = World::new();
     let (accounts, transaction, _) = with_ed25519(&world);
     let refused = |transaction: &[Instruction], at: usize| {
-        let transaction: Vec<_> = transaction.iter().collect();
-        let result = process_transaction(&world.mollusk, &transaction, &accounts, &[]);
+        let result = process_transaction(&world.mollusk, transaction, &accounts, &[]);
         assert_eq!(
             result.program_result,
             TransactionProgramResult::Failure(at, ProgramError::MissingRequiredSignature)
@@ -271,14 +269,14 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
     );
     process_transaction(
         &mollusk,
-        &[alices, bobs, carols, advance],
+        [alices, bobs, carols, advance],
         &accounts,
         &checks,
     );
 
     // Bob's and Carol's the other way around: both still verify, and
     // neither is in its place.
-    let result = process_transaction(&mollusk, &[alices, carols, bobs, advance], &accounts, &[]);
+    let result = process_transaction(&mollusk, [alices, carols, bobs, advance], &accounts, &[]);
     assert_eq!(
         result.program_result,
         TransactionProgramResult::Failure(3, ProgramError::MissingRequiredSignature)

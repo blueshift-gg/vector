@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 description = "A Mollusk test harness for verifiers of Vector accounts"
 publish = false
-# The Agave 4.3 crates the test runtime is built from.
+# What the test runtime needs.
 rust-version = "1.97.1"
 
 [dependencies]

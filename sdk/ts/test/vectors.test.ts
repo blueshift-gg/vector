@@ -16,7 +16,6 @@ import {
   findSystemPda,
   findVectorPda,
   signedNonce,
-  vectorSeed,
 } from "../src/index.js";
 import { ED25519 } from "../src/schemes/ed25519.js";
 import { EIP191 } from "../src/schemes/eip191.js";
@@ -89,7 +88,6 @@ test("every scheme's account, message and instruction bytes match Rust", () => {
     const [vector, bump] = findVectorPda(s.verifier, s.identity);
     expect(vector.toBase58()).toBe(s.json.vector);
     expect(bump).toBe(s.json.bump);
-    expect(hex(vectorSeed(s.verifier, s.identity))).toBe(s.json.seed);
     expect(findSystemPda(vector)[0].toBase58()).toBe(s.json.systemPda);
     expect(hex(signers[i].nonce)).toBe(s.json.signedOver);
     const { verifier, identity, nextKey, nonce } = s;

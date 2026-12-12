@@ -1,10 +1,6 @@
-//! What the 2.0 review closed: a signature is only ever over `"vector:" ||
-//! message`; a nonce account is not a vector account; a vector does not close
-//! in its creation slot; and a transaction expires at its `valid_until`.
-//!
-//! And what holds an `Advance` to its `Verify`s: the program checks no
-//! signature, so each test here is a way to have it take a `Verify` that
-//! was not about this account, this verifier or this transaction.
+//! `Advance` takes only the `Verify`s that are about this account, this
+//! verifier and this transaction. It checks no signature itself, so each test
+//! here is a way to have it take another.
 
 use ed25519_dalek::{Signer, SigningKey};
 use mollusk_svm::{
@@ -13,30 +9,17 @@ use mollusk_svm::{
 };
 use solana_account::Account;
 use solana_address::Address;
-use solana_instruction::{AccountMeta, Instruction};
+use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
 use solana_vector_sdk::{
     advance_message, create_advance_instructions, create_close_instruction,
-    create_initialize_instruction, create_initialize_nonce_instruction,
     create_passthrough_instruction, create_withdraw_instruction, find_vector_pda, signed,
-    AdvanceSigner, NonceAccount, PassthroughSigner, VectorAccount, VectorError, ID as PROGRAM_ID,
+    AdvanceSigner, PassthroughSigner, VectorError,
 };
 
-use crate::common::{
-    at, build_vector_account, mollusk, process_transaction, sign_ed25519_advance, NONCE, RENT,
-};
+use crate::common::{at, build_vector_account, process_transaction, sign_ed25519_advance, NONCE};
 use crate::keys::{ed25519_pubkey, ED25519, SECP256K1};
-
-fn nonce_account(vector: &Address, created: u64) -> Account {
-    Account {
-        lamports: RENT,
-        data: [&[0x11; 32][..], vector.as_ref(), &created.to_le_bytes()].concat(),
-        owner: PROGRAM_ID,
-        executable: false,
-        rent_epoch: 0,
-    }
-}
 
 /// A funded Ed25519 vector, created in slot 0.
 struct World {
@@ -116,12 +99,7 @@ impl World {
         transaction: &[Instruction],
         accounts: &[(Address, Account)],
     ) -> TransactionProgramResult {
-        let result = process_transaction(
-            &at(1),
-            &transaction.iter().collect::<Vec<_>>(),
-            accounts,
-            &[],
-        );
+        let result = process_transaction(&at(1), transaction, accounts, &[]);
         if result.program_result != TransactionProgramResult::Success {
             assert_eq!(result.resulting_accounts, accounts);
         }
@@ -140,68 +118,15 @@ fn a_key_signs_the_prefix_and_never_the_bare_message() {
     let mollusk = at(1);
 
     let good = world.advance(u64::MAX, std::slice::from_ref(&close), |d| world.signs(d));
-    process_transaction(
-        &mollusk,
-        &good.iter().collect::<Vec<_>>(),
-        &world.accounts,
-        &[Check::success()],
-    );
+    process_transaction(&mollusk, &good, &world.accounts, &[Check::success()]);
 
     // What a login challenge would have the key sign: 32 bytes, no prefix.
     let bare = world.advance(u64::MAX, &[close], |d| world.key.sign(d).to_bytes());
     process_transaction(
         &mollusk,
-        &bare.iter().collect::<Vec<_>>(),
+        &bare,
         &world.accounts,
         &[Check::err(ProgramError::MissingRequiredSignature)],
-    );
-}
-
-#[test]
-fn a_nonce_accounts_keypair_cannot_spend_it_as_a_vector() {
-    let nonce = Address::new_unique();
-    let thief = Address::new_unique();
-    let accounts = vec![
-        (nonce, nonce_account(&Address::new_unique(), 0)),
-        (thief, Account::new(0, 0, &Address::default())),
-    ];
-    // The nonce account's own keypair signs a top-level Withdraw or Close.
-    for data in [[&[3u8][..], &RENT.to_le_bytes()].concat(), vec![4u8]] {
-        let ix = Instruction {
-            program_id: PROGRAM_ID,
-            accounts: vec![
-                AccountMeta::new(nonce, true),
-                AccountMeta::new(thief, false),
-            ],
-            data,
-        };
-        let result = at(5).process_instruction(&ix, &accounts);
-        assert!(
-            result.program_result.is_err(),
-            "{:?}",
-            result.program_result
-        );
-    }
-}
-
-#[test]
-fn a_nonce_account_is_not_a_vector_of_a_nonce_account() {
-    let fake = Address::new_unique();
-    let new_nonce = Address::new_unique();
-    // Shorter than a vector account's header.
-    let accounts = vec![
-        (
-            new_nonce,
-            Account::new(RENT, NonceAccount::LEN, &PROGRAM_ID),
-        ),
-        (fake, nonce_account(&Address::new_unique(), 1)),
-    ];
-    let init = create_initialize_nonce_instruction(&new_nonce, &fake);
-    let result = at(5).process_instruction(&init, &accounts);
-    assert!(
-        result.program_result.is_err(),
-        "{:?}",
-        result.program_result
     );
 }
 
@@ -210,7 +135,6 @@ fn a_vector_closes_after_the_slot_it_was_created_in() {
     let world = World::new();
     let close = world.close();
     let transaction = world.advance(u64::MAX, &[close], |d| world.signs(d));
-    let transaction: Vec<_> = transaction.iter().collect();
 
     // Created in slot 0.
     process_transaction(
@@ -250,7 +174,6 @@ fn withdraw_takes_only_what_is_above_rent() {
             )],
         );
         let transaction = world.advance(u64::MAX, &[withdraw], |d| world.signs(d));
-        let transaction: Vec<_> = transaction.iter().collect();
         // Slot 0 is the slot the account was created in.
         process_transaction(&at(0), &transaction, &world.accounts, &[check]);
     }
@@ -270,7 +193,6 @@ fn a_signature_is_good_through_its_valid_until_slot() {
         .concat(),
         transaction
     );
-    let transaction: Vec<_> = transaction.iter().collect();
 
     process_transaction(&at(5), &transaction, &world.accounts, &[Check::success()]);
     process_transaction(
@@ -281,74 +203,13 @@ fn a_signature_is_good_through_its_valid_until_slot() {
     );
 
     // No one else can extend it: the message covers `valid_until`.
-    let mut extended = transaction
-        .iter()
-        .map(|ix| (*ix).clone())
-        .collect::<Vec<_>>();
+    let mut extended = transaction.clone();
     extended[1].data[1..9].copy_from_slice(&100u64.to_le_bytes());
     process_transaction(
         &at(6),
-        &extended.iter().collect::<Vec<_>>(),
+        &extended,
         &world.accounts,
         &[Check::err(ProgramError::MissingRequiredSignature)],
-    );
-}
-
-/// The zero address verifies nothing, and marks what is not a vector
-/// account: no account is created with it.
-#[test]
-fn initialize_refuses_the_zero_verifier() {
-    let (system, system_account) = keyed_account_for_system_program();
-    let payer = Address::new_unique();
-    let nobody = Address::default();
-    let key = ed25519_pubkey(&SigningKey::from_bytes(&[5; 32]));
-    for (verifier, expected) in [
-        (
-            &nobody,
-            mollusk_svm::result::ProgramResult::Failure(ProgramError::IncorrectProgramId),
-        ),
-        (&ED25519, mollusk_svm::result::ProgramResult::Success),
-    ] {
-        let init = create_initialize_instruction(&payer, verifier, &key);
-        let (vector, _) = find_vector_pda(verifier, &key);
-        let accounts = [
-            (payer, Account::new(1_000_000_000, 0, &system)),
-            (vector, Account::default()),
-            (system, system_account.clone()),
-            (
-                *verifier,
-                mollusk_svm::program::create_program_account_loader_v3(verifier),
-            ),
-        ];
-        let result = mollusk().process_instruction(&init, &accounts);
-        assert_eq!(result.program_result, expected);
-    }
-}
-
-/// Anyone can assign an account of zeros to the program, as long as a
-/// vector account. It is not one: listed as a signer, it is refused before
-/// any `Verify` is looked for.
-#[test]
-fn advance_refuses_a_zeroed_account_of_the_program() {
-    let world = World::new();
-    let (system, system_account) = keyed_account_for_system_program();
-    let zeroed = Address::new_unique();
-    let mut accounts = world.accounts.clone();
-    accounts.push((
-        zeroed,
-        Account::new(10_000_000, VectorAccount::HEADER_LEN + 32, &PROGRAM_ID),
-    ));
-    accounts.push((system, system_account));
-
-    // Something before it, where its `Verify` would be: of the zero
-    // address, the System program, as the zeroed header says.
-    let before = transfer(&world.receiver, &world.receiver, 0);
-    let signer = AdvanceSigner::new(&ED25519, &world.identity);
-    let mut advance = create_advance_instructions(&[0; 32], &[(signer, &[])], None).remove(1);
-    advance.accounts[0].pubkey = zeroed;
-    assert_eq!(
-        world.run(&[before, advance], &accounts),
-        TransactionProgramResult::Failure(1, ProgramError::InvalidAccountData)
     );
 }
 
@@ -529,12 +390,7 @@ fn advance_refuses_another_order_of_the_instructions_than_was_signed() {
 fn advance_refuses_a_transaction_replayed_after_the_nonce_moved() {
     let world = World::new();
     let transaction = world.signed_advance();
-    let landed = process_transaction(
-        &at(1),
-        &transaction.iter().collect::<Vec<_>>(),
-        &world.accounts,
-        &[Check::success()],
-    );
+    let landed = process_transaction(&at(1), &transaction, &world.accounts, &[Check::success()]);
     assert_eq!(
         world.run(&transaction, &landed.resulting_accounts),
         TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature)

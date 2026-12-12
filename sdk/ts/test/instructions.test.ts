@@ -2,12 +2,7 @@ import { expect, test } from "vitest";
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { readFileSync } from "fs";
 import {
-  CLOSE_DISCRIMINATOR,
-  CLOSE_NONCE_DISCRIMINATOR,
-  INITIALIZE_DISCRIMINATOR,
-  INITIALIZE_NONCE_DISCRIMINATOR,
   MAX_PASSTHROUGH_SIGNERS,
-  MAX_PERMITTED_DATA_INCREASE,
   createInitializeNonceInstruction,
   createPassthroughInstruction,
   NONCE_ACCOUNT_LEN,
@@ -16,7 +11,9 @@ import {
   findVectorPda,
   VECTOR_HEADER_LEN,
   VectorError,
+  VectorInstruction,
 } from "../src/index.js";
+import { MAX_PERMITTED_DATA_INCREASE } from "../src/bytes.js";
 import { ED25519 } from "../src/schemes/ed25519.js";
 import { EIP191 } from "../src/schemes/eip191.js";
 import {
@@ -30,22 +27,29 @@ import { SECP256K1 } from "../src/schemes/secp256k1.js";
 import { WINTERNITZ } from "../src/schemes/winternitz.js";
 import { XMSS_PUBLIC_KEY_LEN, XMSS } from "../src/schemes/xmss.js";
 
-// The program's numbers, pinned by the Rust test
-// `the_program_fixture_is_the_programs`.
-test("the SDK's numbers are the program's", () => {
-  const fixture = JSON.parse(
-    readFileSync(new URL("../../../fixtures/program.json", import.meta.url), "utf8")
+const read = (path: string) =>
+  JSON.parse(readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"));
+
+test("the SDK's address, instructions and errors are the IDL's", () => {
+  const { program } = read("idl.json");
+  const named = (entries: [string, number][]) =>
+    Object.fromEntries(entries.map(([name, code]) => [name[0].toUpperCase() + name.slice(1), code]));
+  const numbers = (values: object) =>
+    Object.fromEntries(Object.entries(values).filter(([, code]) => typeof code === "number"));
+  expect(PROGRAM_ID.toBase58()).toBe(program.publicKey);
+  expect(numbers(VectorInstruction)).toEqual(
+    named(program.instructions.map((ix: any) => [ix.name, ix.arguments[0].defaultValue.number]))
   );
+  expect(numbers(VectorError)).toEqual(named(program.errors.map((e: any) => [e.name, e.code])));
+});
+
+// Pinned by the Rust test `the_program_fixture_is_the_programs`.
+test("the SDK's lengths and verifiers are the program's", () => {
   expect({
-    programId: PROGRAM_ID.toBase58(),
     headerLen: VECTOR_HEADER_LEN,
     nonceAccountLen: NONCE_ACCOUNT_LEN,
     maxDataIncrease: MAX_PERMITTED_DATA_INCREASE,
     maxPassthroughSigners: MAX_PASSTHROUGH_SIGNERS,
-    initializeDiscriminator: INITIALIZE_DISCRIMINATOR,
-    closeDiscriminator: CLOSE_DISCRIMINATOR,
-    closeNonceDiscriminator: CLOSE_NONCE_DISCRIMINATOR,
-    initializeNonceDiscriminator: INITIALIZE_NONCE_DISCRIMINATOR,
     mldsa44IdentityLen: MLDSA44_IDENTITY_LEN,
     falcon512PublicKeyLen: FALCON512_PUBLIC_KEY_LEN,
     falcon512IdentityLen: FALCON512_IDENTITY_LEN,
@@ -62,10 +66,7 @@ test("the SDK's numbers are the program's", () => {
         xmss: XMSS,
       }).map(([name, verifier]) => [name, verifier.toBase58()])
     ),
-    errors: Object.fromEntries(
-      Object.entries(VectorError).filter(([, code]) => typeof code === "number")
-    ),
-  }).toEqual(fixture);
+  }).toEqual(read("fixtures/program.json"));
 });
 
 test("passthrough preserves external signers", () => {

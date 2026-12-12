@@ -141,12 +141,7 @@ impl World {
         transaction: &[Instruction],
         accounts: &[(Address, Account)],
     ) -> (TransactionProgramResult, Vec<(Address, Account)>) {
-        let result = process_transaction(
-            &at(1),
-            &transaction.iter().collect::<Vec<_>>(),
-            accounts,
-            &[],
-        );
+        let result = process_transaction(&at(1), transaction, accounts, &[]);
         (result.program_result, result.resulting_accounts)
     }
 
@@ -229,12 +224,7 @@ fn a_nonce_account_waits_out_its_creation_slot() {
     let (close, _) = world.sign(&[(None, NONCE)], &[close]);
 
     for (transaction, index) in [(&advance, 1), (&close, 2)] {
-        let result = process_transaction(
-            &at(0),
-            &transaction.iter().collect::<Vec<_>>(),
-            &world.accounts,
-            &[],
-        );
+        let result = process_transaction(&at(0), transaction, &world.accounts, &[]);
         assert_eq!(
             result.program_result,
             TransactionProgramResult::Failure(index, VectorError::FreshNonce.into())
@@ -258,12 +248,7 @@ fn transactions_over_different_nonce_accounts_land_in_any_order() {
         (&over_zero, zero, zero_message),
     ] {
         let before = accounts.clone();
-        let outcome = process_transaction(
-            &at(1),
-            &transaction.iter().collect::<Vec<_>>(),
-            &accounts,
-            &[],
-        );
+        let outcome = process_transaction(&at(1), transaction, &accounts, &[]);
         println!(
             "ed25519 advance + withdraw over a nonce account: {} CUs",
             outcome.compute_units_consumed
@@ -678,4 +663,52 @@ fn one_account_in_two_positions_is_refused_or_harmless() {
     let (result, after) = world.run(&transaction, &world.accounts);
     assert_eq!(result, TransactionProgramResult::Success);
     assert_eq!(account(&after, &world.receiver).lamports, 1_000_001);
+}
+
+#[test]
+fn a_nonce_accounts_keypair_cannot_spend_it_as_a_vector() {
+    let nonce = Address::new_unique();
+    let thief = Address::new_unique();
+    let accounts = vec![
+        (nonce, nonce_account(&Address::new_unique(), NONCE)),
+        (thief, Account::new(0, 0, &Address::default())),
+    ];
+    // The nonce account's own keypair signs a top-level Withdraw or Close.
+    for data in [[&[3u8][..], &RENT.to_le_bytes()].concat(), vec![4u8]] {
+        let ix = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: vec![
+                AccountMeta::new(nonce, true),
+                AccountMeta::new(thief, false),
+            ],
+            data,
+        };
+        let result = at(5).process_instruction(&ix, &accounts);
+        assert!(
+            result.program_result.is_err(),
+            "{:?}",
+            result.program_result
+        );
+    }
+}
+
+#[test]
+fn a_nonce_account_is_not_a_vector_of_a_nonce_account() {
+    let fake = Address::new_unique();
+    let new_nonce = Address::new_unique();
+    // Shorter than a vector account's header.
+    let accounts = vec![
+        (
+            new_nonce,
+            Account::new(RENT, NonceAccount::LEN, &PROGRAM_ID),
+        ),
+        (fake, nonce_account(&Address::new_unique(), NONCE)),
+    ];
+    let init = create_initialize_nonce_instruction(&new_nonce, &fake);
+    let result = at(5).process_instruction(&init, &accounts);
+    assert!(
+        result.program_result.is_err(),
+        "{:?}",
+        result.program_result
+    );
 }
