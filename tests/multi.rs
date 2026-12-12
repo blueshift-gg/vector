@@ -1,35 +1,30 @@
 //! Several signers in one `Advance`. Each signs the same message: the
-//! transaction with the `Advance`'s data cut out.
+//! transaction without the `Verify`s, which hold the signatures.
 
 use ed25519_dalek::{Signer, SigningKey};
-use k256::ecdsa::{
-    signature::hazmat::PrehashSigner, Signature as Secp256k1Signature,
-    SigningKey as Secp256k1SigningKey,
-};
 use mollusk_svm::{result::types::TransactionProgramResult, Mollusk};
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use vector_core::{
-    advance_message, create_multi_advance_instruction, create_passthrough_instruction,
-    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, secp256k1_compressed_pubkey,
-    sign_advance_instruction_ed25519, signer_digest, AdvanceSigner, Scheme, VectorError, ED25519,
-    NEVER_EXPIRES, SECP256K1,
+    advance_message, create_advance_instructions, create_passthrough_instruction,
+    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, AdvanceSigner,
+    PassthroughSigner, VectorError, ED25519,
 };
 
 use crate::common::{
-    build_vector_account, expected_advanced_data, mollusk, process_transaction, NONCE,
-    SECP256K1_PRIVKEY,
+    build_vector_account, expected_advanced_data, mollusk, process_transaction,
+    sign_ed25519_advance, NONCE,
 };
 
 const FUNDS: u64 = 5_000_000_000;
 
-/// An Ed25519 and a secp256k1 account, and somewhere to send to.
+/// Two accounts, and somewhere to send to.
 struct World {
     mollusk: Mollusk,
     alice: SigningKey,
-    bob: Secp256k1SigningKey,
+    bob: SigningKey,
     receiver: Address,
     accounts: Vec<(Address, Account)>,
 }
@@ -38,12 +33,12 @@ impl World {
     fn new() -> Self {
         let mollusk = mollusk();
         let alice = SigningKey::from_bytes(&[1; 32]);
-        let bob = Secp256k1SigningKey::from_bytes(&SECP256K1_PRIVKEY.into()).unwrap();
+        let bob = SigningKey::from_bytes(&[2; 32]);
         let receiver = Address::new_unique();
         let mut accounts = vec![(receiver, Account::new(1_000_000, 0, &Address::default()))];
         for (scheme, identity) in [
             (&ED25519, ed25519_pubkey(&alice).to_vec()),
-            (&SECP256K1, secp256k1_compressed_pubkey(&bob).to_vec()),
+            (&ED25519, ed25519_pubkey(&bob).to_vec()),
         ] {
             let (vector, _) = find_vector_pda(scheme, &identity);
             accounts.push((
@@ -61,58 +56,48 @@ impl World {
     }
 
     /// A `Passthrough` withdrawing `lamports` from the account to the receiver.
-    fn withdraw(&self, scheme: &Scheme, identity: &[u8], lamports: u64) -> Instruction {
+    fn withdraw(&self, scheme: &Address, identity: &[u8], lamports: u64) -> Instruction {
         let withdraw = create_withdraw_subinstruction(scheme, identity, &self.receiver, lamports);
-        create_passthrough_instruction(scheme, identity, &[withdraw])
+        create_passthrough_instruction(&[PassthroughSigner::vector(scheme, identity)], &[withdraw])
     }
 
     /// Alice and Bob sign one `Advance`; each then withdraws from their own
-    /// account. Returns the transaction and their two digests.
-    fn alice_and_bob(&self) -> (Vec<Instruction>, [u8; 32], [u8; 32]) {
-        self.alice_and_bob_until(NEVER_EXPIRES)
+    /// account. Returns the transaction, `[Alice's Verify, Bob's Verify,
+    /// Advance, withdraw, withdraw]`, and its message.
+    fn alice_and_bob(&self) -> (Vec<Instruction>, [u8; 32]) {
+        self.alice_and_bob_until(u64::MAX)
     }
 
     /// [`Self::alice_and_bob`], good through slot `valid_until`.
-    fn alice_and_bob_until(&self, valid_until: u64) -> (Vec<Instruction>, [u8; 32], [u8; 32]) {
+    fn alice_and_bob_until(&self, valid_until: u64) -> (Vec<Instruction>, [u8; 32]) {
         let alice = ed25519_pubkey(&self.alice);
-        let bob = secp256k1_compressed_pubkey(&self.bob);
+        let bob = ed25519_pubkey(&self.bob);
         let post = [
             self.withdraw(&ED25519, &alice, 1_000_000_000),
-            self.withdraw(&SECP256K1, &bob, 2_000_000_000),
+            self.withdraw(&ED25519, &bob, 2_000_000_000),
         ];
         let message = advance_message(
-            valid_until,
             &[
-                AdvanceSigner::new(&ED25519, &alice),
-                AdvanceSigner::new(&SECP256K1, &bob),
+                (AdvanceSigner::new(&ED25519, &alice), NONCE),
+                (AdvanceSigner::new(&ED25519, &bob), NONCE),
             ],
             &[],
             &post,
             None,
+            Some(valid_until),
         );
-        let alice_digest =
-            signer_digest(&message, &NONCE, &find_vector_pda(&ED25519, &alice).0, &[]);
-        let bob_digest = signer_digest(&message, &NONCE, &find_vector_pda(&SECP256K1, &bob).0, &[]);
-        let alice_signature = self
-            .alice
-            .sign(&vector_core::signed(&alice_digest))
-            .to_bytes();
-        let bob_signature: Secp256k1Signature = self
-            .bob
-            .sign_prehash(&crate::common::signed_hash_ecdsa(&bob_digest))
-            .unwrap();
-        let advance = create_multi_advance_instruction(
-            valid_until,
+        let alice_signature = self.alice.sign(&vector_core::signed(&message)).to_bytes();
+        let bob_signature = self.bob.sign(&vector_core::signed(&message)).to_bytes();
+        let mut transaction = create_advance_instructions(
+            &message,
             &[
                 (AdvanceSigner::new(&ED25519, &alice), &alice_signature[..]),
-                (
-                    AdvanceSigner::new(&SECP256K1, &bob),
-                    &bob_signature.to_bytes()[..],
-                ),
+                (AdvanceSigner::new(&ED25519, &bob), &bob_signature[..]),
             ],
+            Some(valid_until),
         );
-        let [first, second] = post;
-        (vec![advance, first, second], alice_digest, bob_digest)
+        transaction.extend(post);
+        (transaction, message)
     }
 
     fn run(
@@ -149,39 +134,61 @@ impl World {
 #[test]
 fn two_schemes_sign_one_advance() {
     let world = World::new();
-    let (transaction, alice_digest, bob_digest) = world.alice_and_bob();
+    let (transaction, message) = world.alice_and_bob();
     let (result, after) = world.run(&transaction, &world.accounts);
     assert_eq!(result, TransactionProgramResult::Success);
 
     let account = |key: &Address| &after.iter().find(|(k, _)| k == key).unwrap().1;
     let alice = ed25519_pubkey(&world.alice);
-    let bob = secp256k1_compressed_pubkey(&world.bob);
+    let bob = ed25519_pubkey(&world.bob);
     let (alice_vector, _) = find_vector_pda(&ED25519, &alice);
-    let (bob_vector, _) = find_vector_pda(&SECP256K1, &bob);
-    // Each account's next nonce is its own digest of the shared message.
-    assert_ne!(alice_digest, bob_digest);
+    let (bob_vector, _) = find_vector_pda(&ED25519, &bob);
+    // Both accounts' next nonce is the one message both signed.
     assert_eq!(
         account(&alice_vector).data,
-        expected_advanced_data(alice_digest, &ED25519, &alice, &alice)
+        expected_advanced_data(message, &ED25519, &alice, &alice)
     );
     assert_eq!(
         account(&bob_vector).data,
-        expected_advanced_data(bob_digest, &SECP256K1, &bob, &bob)
+        expected_advanced_data(message, &ED25519, &bob, &bob)
     );
     assert_eq!(account(&alice_vector).lamports, FUNDS - 1_000_000_000);
     assert_eq!(account(&bob_vector).lamports, FUNDS - 2_000_000_000);
     assert_eq!(account(&world.receiver).lamports, 1_000_000 + 3_000_000_000);
 
-    // Both nonces moved, so the same transaction cannot land twice.
+    // Both nonces moved, so the same transaction cannot land twice: the
+    // signatures are over a message of the nonces the accounts held.
     let (replay, _) = world.run(&transaction, &after);
     assert_eq!(
         replay,
-        TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
+        TransactionProgramResult::Failure(2, ProgramError::MissingRequiredSignature)
     );
 }
 
-/// The message covers every byte that is not a signature, and a signature
-/// only verifies as it is. So no single change to the transaction survives.
+/// The message takes in every signer's nonce. Once Alice's moves, in a
+/// transaction of her own, the one she and Bob signed is void for both:
+/// Bob's nonce has not moved, and his signature is over a message that is
+/// no longer this transaction's.
+#[test]
+fn one_signers_nonce_moving_voids_the_transaction_for_every_signer() {
+    let world = World::new();
+    let (transaction, _) = world.alice_and_bob();
+    let alone = sign_ed25519_advance(&world.alice, &NONCE, &[], &[], None, None);
+    let (result, moved) = world.run(&alone, &world.accounts);
+    assert_eq!(result, TransactionProgramResult::Success);
+
+    let (result, after) = world.run(&transaction, &moved);
+    assert_eq!(
+        result,
+        TransactionProgramResult::Failure(2, ProgramError::MissingRequiredSignature)
+    );
+    assert_eq!(after, moved);
+}
+
+/// The message covers every instruction but the `Verify`s, and of each
+/// `Verify` all but its signature; a `Verify` is on that message and its
+/// signer's account, and its signature only verifies as it is. So no
+/// single change to the transaction survives.
 #[test]
 fn every_change_to_the_transaction_is_rejected() {
     let world = World::new();
@@ -238,108 +245,121 @@ fn every_change_to_the_transaction_is_rejected() {
 fn advance_errors() {
     let world = World::new();
     let (transaction, ..) = world.alice_and_bob();
-    let run = |advance: Instruction, accounts: &[(Address, Account)]| {
-        let transaction = [advance, transaction[1].clone(), transaction[2].clone()];
-        world.run(&transaction, accounts).0
-    };
-    let failure = |error| TransactionProgramResult::Failure(0, error);
+    const ADVANCE: usize = 2;
+    let failure = |index, error| TransactionProgramResult::Failure(index, error);
 
-    // A signature that is not the account's.
-    let mut wrong_signature = transaction[0].clone();
-    *wrong_signature.data.last_mut().unwrap() ^= 1;
+    // A signature that is not the account's: Bob's verifier refuses it.
+    let mut wrong_signature = transaction.clone();
+    *wrong_signature[1].data.last_mut().unwrap() ^= 1;
     assert_eq!(
-        run(wrong_signature, &world.accounts),
-        failure(ProgramError::MissingRequiredSignature)
+        world.run(&wrong_signature, &world.accounts).0,
+        failure(1, ProgramError::MissingRequiredSignature)
     );
 
     // No account to verify.
-    let mut no_signers = transaction[0].clone();
-    no_signers.accounts.drain(..2);
+    let mut no_signers = transaction.clone();
+    no_signers[ADVANCE].accounts.drain(..2);
     assert_eq!(
-        run(no_signers, &world.accounts),
-        failure(ProgramError::NotEnoughAccountKeys)
+        world.run(&no_signers, &world.accounts).0,
+        failure(ADVANCE, ProgramError::NotEnoughAccountKeys)
     );
 
     // The last account is not the instructions sysvar.
-    let mut no_sysvar = transaction[0].clone();
-    no_sysvar.accounts.pop();
+    let mut no_sysvar = transaction.clone();
+    no_sysvar[ADVANCE].accounts.pop();
     assert_eq!(
-        run(no_sysvar, &world.accounts),
-        failure(ProgramError::UnsupportedSysvar)
+        world.run(&no_sysvar, &world.accounts).0,
+        failure(ADVANCE, ProgramError::UnsupportedSysvar)
     );
 
-    // An account the program does not own.
+    // An account the program does not own. Its verifier does not care whose
+    // it is: `Advance` does.
     let mut foreign = world.accounts.clone();
     foreign[1].1.owner = Address::new_unique();
     assert_eq!(
-        run(transaction[0].clone(), &foreign),
-        failure(ProgramError::InvalidAccountOwner)
+        world.run(&transaction, &foreign).0,
+        failure(ADVANCE, ProgramError::InvalidAccountOwner)
     );
 
     // Called from inside another instruction, where the instruction list is
     // not the caller's.
     let alice = ed25519_pubkey(&world.alice);
-    let outer = create_passthrough_instruction(&ED25519, &alice, &[transaction[0].clone()]);
-    let advance = sign_advance_instruction_ed25519(
+    let outer = create_passthrough_instruction(
+        &[PassthroughSigner::vector(&ED25519, &alice)],
+        &[transaction[ADVANCE].clone()],
+    );
+    let mut by_cpi = sign_ed25519_advance(
         &world.alice,
         &NONCE,
         &[],
         std::slice::from_ref(&outer),
         None,
+        None,
     );
+    by_cpi.push(outer);
     assert_eq!(
-        world.run(&[advance, outer], &world.accounts).0,
-        TransactionProgramResult::Failure(1, VectorError::NotTopLevel.into())
+        world.run(&by_cpi, &world.accounts).0,
+        failure(2, VectorError::NotTopLevel.into())
     );
+}
+
+/// The `Verify`s are in the signers' order: the `Advance` looks for each
+/// signer's where it is listed. Swapped, each is about the other's account.
+#[test]
+fn advance_refuses_verifies_in_another_order_than_its_signers() {
+    let world = World::new();
+    let (mut transaction, ..) = world.alice_and_bob();
+    transaction.swap(0, 1);
+    let (result, after) = world.run(&transaction, &world.accounts);
+    assert_eq!(
+        result,
+        TransactionProgramResult::Failure(2, ProgramError::MissingRequiredSignature)
+    );
+    assert_eq!(after, world.accounts);
 }
 
 /// A `Passthrough` needs an earlier `Advance` that lists its account.
 #[test]
 fn passthrough_without_its_account_in_an_advance_is_rejected() {
     let world = World::new();
-    let bob = secp256k1_compressed_pubkey(&world.bob);
-    let take_from_bob = world.withdraw(&SECP256K1, &bob, 2_000_000_000);
-    let advance = sign_advance_instruction_ed25519(
+    let bob = ed25519_pubkey(&world.bob);
+    let take_from_bob = world.withdraw(&ED25519, &bob, 2_000_000_000);
+    let mut transaction = sign_ed25519_advance(
         &world.alice,
         &NONCE,
         &[],
         std::slice::from_ref(&take_from_bob),
         None,
+        None,
     );
+    transaction.push(take_from_bob);
     assert_eq!(
-        world.run(&[advance, take_from_bob], &world.accounts).0,
-        TransactionProgramResult::Failure(1, VectorError::NotAdvanced.into())
+        world.run(&transaction, &world.accounts).0,
+        TransactionProgramResult::Failure(2, VectorError::NotAdvanced.into())
     );
 }
 
 /// One expiry covers the transaction: re-signing one signer for a later slot
-/// and keeping the other's old signature fails, whichever signer is stale.
+/// and keeping the other's old `Verify` fails, whichever signer is stale.
 /// Neither can stretch the other's window.
 #[test]
 fn no_signer_can_extend_the_expiry_alone() {
     let world = World::new();
     let (short, ..) = world.alice_and_bob_until(5);
     let (long, ..) = world.alice_and_bob_until(100);
-    let ed25519_signature = 9..9 + 64;
-    let secp256k1_signature = 9 + 64..9 + 64 + 64;
 
-    // Alice's signature is for slot 5, Bob's for slot 100, under either.
-    for (header, stale) in [(&short, &long), (&long, &short)] {
-        let mut mixed = header.clone();
-        mixed[0].data[secp256k1_signature.clone()]
-            .copy_from_slice(&stale[0].data[secp256k1_signature.clone()]);
-        let (result, after) = world.run(&mixed, &world.accounts);
-        assert_eq!(
-            result,
-            TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
-        );
-        assert_eq!(after, world.accounts);
+    // One signer's `Verify` is for slot 5, the other's for slot 100, under
+    // either `Advance`.
+    for (transaction, stale) in [(&short, &long), (&long, &short)] {
+        for verify in 0..2 {
+            let mut mixed = transaction.clone();
+            mixed[verify] = stale[verify].clone();
+            let (result, after) = world.run(&mixed, &world.accounts);
+            assert_eq!(
+                result,
+                TransactionProgramResult::Failure(2, ProgramError::MissingRequiredSignature)
+            );
+            assert_eq!(after, world.accounts);
+        }
     }
-    let mut mixed = short.clone();
-    mixed[0].data[ed25519_signature.clone()].copy_from_slice(&long[0].data[ed25519_signature]);
-    let (result, _) = world.run(&mixed, &world.accounts);
-    assert_eq!(
-        result,
-        TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
-    );
 }

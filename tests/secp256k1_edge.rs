@@ -5,26 +5,23 @@
 //! The Wycheproof ECDSA secp256k1 SHA-256 vectors are on this machine (in the
 //! `libsecp256k1` crate), but they are not used here: they sign arbitrary
 //! messages, while an `Advance` only verifies the SHA-256 of `"vector:" ||
-//! digest` for a digest the transaction determines. So the cases below are
+//! message` for a message the transaction determines. So the cases below are
 //! generated with `k256`; none of them is a Wycheproof vector.
 
 use k256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey as Secp256k1SigningKey};
-use mollusk_svm::{
-    program::keyed_account_for_system_program,
-    result::{Check, ProgramResult},
-};
+use mollusk_svm::{program::keyed_account_for_system_program, result::Check};
 use sha2::{Digest, Sha256};
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use vector_core::{
-    advance_vector_digest, create_advance_instruction, create_initialize_instruction,
-    eip191_envelope_hash, find_vector_pda, secp256k1_compressed_pubkey,
-    secp256k1_eip191_eth_address, signed, EIP191, SECP256K1,
+    advance_message, create_advance_instructions, create_initialize_instruction,
+    eip191_envelope_hash, eip191_eth_address, find_vector_pda, secp256k1_compressed_pubkey, signed,
+    AdvanceSigner, EIP191, SECP256K1,
 };
 
-use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
+use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
 
 /// The order of the group, big-endian.
 const N: [u8; 32] = [
@@ -67,37 +64,49 @@ fn rs(r: &[u8; 32], s: &[u8; 32]) -> [u8; 64] {
     [&r[..], &s[..]].concat().try_into().unwrap()
 }
 
-/// A secp256k1 account for `key` and the digest an empty `Advance` signs.
+/// A secp256k1 account for `key`, and the message of an empty
+/// `Advance` on it.
 struct Account1 {
     identity: [u8; 33],
     vector: Address,
     accounts: Vec<(Address, Account)>,
-    digest: [u8; 32],
+    message: [u8; 32],
 }
 
 fn world(key: &Secp256k1SigningKey) -> Account1 {
-    let identity = secp256k1_compressed_pubkey(key);
+    world_of(&secp256k1_compressed_pubkey(key))
+}
+
+/// As [`world`], for 33 bytes that may not be a key.
+fn world_of(key: &[u8; 33]) -> Account1 {
+    let identity = *key;
     let (vector, _) = find_vector_pda(&SECP256K1, &identity);
     let lamports = mollusk()
         .sysvars
         .rent
-        .minimum_balance(SECP256K1.account_len);
+        .minimum_balance(account_len(&identity));
     let accounts = vec![(
         vector,
         build_vector_account(NONCE, &SECP256K1, &identity, lamports, &identity),
     )];
-    let digest = advance_vector_digest(&SECP256K1, &NONCE, &identity, &[], &[], None);
+    let message = advance_message(
+        &[(AdvanceSigner::new(&SECP256K1, &identity), NONCE)],
+        &[],
+        &[],
+        None,
+        None,
+    );
     Account1 {
         identity,
         vector,
         accounts,
-        digest,
+        message,
     }
 }
 
-/// What the program verifies against: the SHA-256 of `"vector:" || digest`.
-fn prehash(digest: &[u8; 32]) -> [u8; 32] {
-    Sha256::digest(signed(digest)).into()
+/// What the program verifies against: the SHA-256 of `"vector:" || message`.
+fn prehash(message: &[u8; 32]) -> [u8; 32] {
+    Sha256::digest(signed(message)).into()
 }
 
 /// The `r || s` of `key` over `prehash`, `s` low.
@@ -106,14 +115,24 @@ fn sign(key: &Secp256k1SigningKey, prehash: &[u8; 32]) -> [u8; 64] {
     signature.to_bytes().into()
 }
 
-/// Run an `Advance` with `signature` on `world`'s account; `None` is success.
+/// Run an advance with `signature` in its `Verify`, on `world`'s account;
+/// `None` is success.
 fn advance(world: &Account1, signature: &[u8], expected: Option<ProgramError>) {
-    let ix = create_advance_instruction(&SECP256K1, &world.identity, signature);
+    let ixs = create_advance_instructions(
+        &world.message,
+        &[(AdvanceSigner::new(&SECP256K1, &world.identity), signature)],
+        None,
+    );
     let check = match expected {
         None => Check::success(),
         Some(error) => Check::err(error),
     };
-    process_transaction(&mollusk(), &[&ix], &world.accounts, &[check]);
+    process_transaction(
+        &mollusk(),
+        &ixs.iter().collect::<Vec<_>>(),
+        &world.accounts,
+        &[check],
+    );
 }
 
 const REJECTED: Option<ProgramError> = Some(ProgramError::MissingRequiredSignature);
@@ -121,17 +140,17 @@ const REJECTED: Option<ProgramError> = Some(ProgramError::MissingRequiredSignatu
 #[test]
 fn a_valid_signature_is_the_control() {
     let world = world(&small(3));
-    advance(&world, &sign(&small(3), &prehash(&world.digest)), None);
+    advance(&world, &sign(&small(3), &prehash(&world.message)), None);
 }
 
 /// `(r, n - s)` verifies too. It is harmless here: a signature is no nonce,
 /// nothing is keyed on its bytes, and the nonce that stops replay is the
-/// digest, which the signature does not change.
+/// message, which the signature does not change.
 #[test]
 fn the_high_s_twin_of_a_valid_signature_is_accepted() {
     let key = small(3);
     let world = world(&key);
-    let (signature, _): (Signature, _) = key.sign_prehash(&prehash(&world.digest)).unwrap();
+    let (signature, _): (Signature, _) = key.sign_prehash(&prehash(&world.message)).unwrap();
     let high_s: [u8; 32] = (-*signature.s().as_ref()).to_bytes().into();
     assert!(high_s > signature.s().to_bytes().into());
     let r: [u8; 32] = signature.r().to_bytes().into();
@@ -142,7 +161,7 @@ fn the_high_s_twin_of_a_valid_signature_is_accepted() {
 fn scalars_at_and_beyond_the_group_order_fail() {
     let key = small(3);
     let world = world(&key);
-    let good = sign(&key, &prehash(&world.digest));
+    let good = sign(&key, &prehash(&world.message));
     let (good_r, good_s): ([u8; 32], [u8; 32]) = (
         good[..32].try_into().unwrap(),
         good[32..].try_into().unwrap(),
@@ -180,14 +199,14 @@ fn scalars_at_and_beyond_the_group_order_fail() {
 fn a_signature_for_a_different_message_fails() {
     let key = small(3);
     let world = world(&key);
-    let other_digest = [0x42u8; 32];
-    assert_ne!(other_digest, world.digest);
-    advance(&world, &sign(&key, &prehash(&other_digest)), REJECTED);
-    // The bare digest, and the digest's own hash, without the prefix.
-    advance(&world, &sign(&key, &world.digest), REJECTED);
+    let other_message = [0x42u8; 32];
+    assert_ne!(other_message, world.message);
+    advance(&world, &sign(&key, &prehash(&other_message)), REJECTED);
+    // The bare message, and the message's own hash, without the prefix.
+    advance(&world, &sign(&key, &world.message), REJECTED);
     advance(
         &world,
-        &sign(&key, &Sha256::digest(world.digest).into()),
+        &sign(&key, &Sha256::digest(world.message).into()),
         REJECTED,
     );
 }
@@ -195,10 +214,10 @@ fn a_signature_for_a_different_message_fails() {
 #[test]
 fn a_signature_under_a_different_key_fails() {
     let world = world(&small(3));
-    advance(&world, &sign(&small(4), &prehash(&world.digest)), REJECTED);
+    advance(&world, &sign(&small(4), &prehash(&world.message)), REJECTED);
     advance(
         &world,
-        &sign(&n_minus_one(), &prehash(&world.digest)),
+        &sign(&n_minus_one(), &prehash(&world.message)),
         REJECTED,
     );
 }
@@ -218,33 +237,20 @@ fn keys_at_the_generator_initialize_and_sign() {
                 (payer, Account::new(1_000_000_000, 0, &system)),
                 (vector, Account::default()),
                 (system, system_account),
+                (
+                    SECP256K1,
+                    mollusk_svm::program::create_program_account_loader_v3(&SECP256K1),
+                ),
             ],
         );
         assert!(result.program_result.is_ok(), "{identity:02x?}");
 
         let world = world(&key);
         assert_eq!(world.vector, vector);
-        advance(&world, &sign(&key, &prehash(&world.digest)), None);
+        advance(&world, &sign(&key, &prehash(&world.message)), None);
         // And no other key's signature passes for it.
-        advance(&world, &sign(&small(5), &prehash(&world.digest)), REJECTED);
+        advance(&world, &sign(&small(5), &prehash(&world.message)), REJECTED);
     }
-}
-
-fn initialize_result(key: &[u8]) -> ProgramResult {
-    let (system, system_account) = keyed_account_for_system_program();
-    let payer = Address::new_unique();
-    let (vector, _) = find_vector_pda(&SECP256K1, key);
-    let init = create_initialize_instruction(&payer, &SECP256K1, key);
-    mollusk()
-        .process_instruction(
-            &init,
-            &[
-                (payer, Account::new(1_000_000_000, 0, &system)),
-                (vector, Account::default()),
-                (system, system_account),
-            ],
-        )
-        .program_result
 }
 
 fn compressed(prefix: u8, x: &[u8; 32]) -> [u8; 33] {
@@ -254,50 +260,25 @@ fn compressed(prefix: u8, x: &[u8; 32]) -> [u8; 33] {
     key
 }
 
+/// `Initialize` stores a key as given, so the verifier is what refuses one
+/// that is not a key: no signature passes for it.
 #[test]
-fn edge_case_public_keys_are_refused() {
-    let invalid = ProgramResult::Failure(ProgramError::InvalidInstructionData);
-    let mut zero = [0u8; 32];
+fn edge_case_public_keys_never_verify() {
     let mut generator_x = [0u8; 32];
     generator_x.copy_from_slice(&secp256k1_compressed_pubkey(&small(1))[1..]);
-    assert_ne!(zero, generator_x);
 
-    // x = 0, n, p and 2^256-1 under both parities. x = p and 2^256-1 are not
-    // field elements. x = 0 and x = n are, so the curve decides, and the program must
-    // agree with it (but for the x = n case below).
-    for x in [zero, N, P, [0xff; 32]] {
-        for prefix in [2u8, 3] {
-            let key = compressed(prefix, &x);
-            let on_curve = k256::PublicKey::from_sec1_bytes(&key).is_ok();
-            // Real behavior: x = n has a point, and the program still refuses
-            // it (its `lift_x` takes x below the group order). A false
-            // refusal, not a false accept: nobody knows that point's private
-            // key, so no account is lost by it.
-            let expected = if on_curve && x != N {
-                ProgramResult::Success
-            } else {
-                invalid.clone()
-            };
-            assert_eq!(initialize_result(&key), expected, "{key:02x?}");
-        }
+    // x = 0, n, p and 2^256-1 under both parities, and a valid x under a
+    // prefix that does not mean compressed. Where x has a point (x = n),
+    // nobody knows its private key.
+    let keys = [[0; 32], N, P, [0xff; 32]]
+        .into_iter()
+        .flat_map(|x| [compressed(2, &x), compressed(3, &x)])
+        .chain([0x00, 0x01, 0x04, 0x05, 0xff].map(|prefix| compressed(prefix, &generator_x)));
+    for key in keys {
+        let world = world_of(&key);
+        let signature = sign(&small(1), &prehash(&world.message));
+        advance(&world, &signature, REJECTED);
     }
-    assert!(k256::PublicKey::from_sec1_bytes(&compressed(2, &P)).is_err());
-
-    // A valid x under a prefix that does not mean compressed.
-    for prefix in [0x00, 0x01, 0x04, 0x05, 0xff] {
-        assert_eq!(
-            initialize_result(&compressed(prefix, &generator_x)),
-            invalid,
-            "prefix {prefix:#x}"
-        );
-    }
-    zero[31] = 1;
-    // x = 1 as a control: whichever way the curve goes, the program agrees.
-    let key = compressed(2, &zero);
-    assert_eq!(
-        initialize_result(&key).is_ok(),
-        k256::PublicKey::from_sec1_bytes(&key).is_ok()
-    );
 }
 
 /// Keccak-256 (the `sha3` crate is not a dependency of these tests).
@@ -379,78 +360,97 @@ fn keccak256(input: &[u8]) -> [u8; 32] {
     out
 }
 
-/// An EIP-191 account and an `Advance` signed for it by `key`, whose `v` is
-/// the last byte of the data.
-fn eip191_advance(key: &Secp256k1SigningKey) -> (Instruction, Vec<(Address, Account)>, [u8; 32]) {
-    let identity = secp256k1_eip191_eth_address(key);
+/// `[verify, advance]`, the accounts, and the message.
+type Eip191Advance = (Vec<Instruction>, Vec<(Address, Account)>, [u8; 32]);
+
+/// An EIP-191 account and an advance signed for it by `key`. Its `v` is the
+/// last byte of the `Verify`'s data.
+fn eip191_advance(key: &Secp256k1SigningKey) -> Eip191Advance {
+    let identity = eip191_eth_address(key);
     let (vector, _) = find_vector_pda(&EIP191, &identity);
-    let lamports = mollusk().sysvars.rent.minimum_balance(EIP191.account_len);
+    let lamports = mollusk()
+        .sysvars
+        .rent
+        .minimum_balance(account_len(&identity));
     let accounts = vec![(
         vector,
         build_vector_account(NONCE, &EIP191, &identity, lamports, &identity),
     )];
-    let digest = advance_vector_digest(&EIP191, &NONCE, &identity, &[], &[], None);
+    let message = advance_message(
+        &[(AdvanceSigner::new(&EIP191, &identity), NONCE)],
+        &[],
+        &[],
+        None,
+        None,
+    );
     let (signature, recovery): (Signature, _) =
-        key.sign_prehash(&eip191_envelope_hash(&digest)).unwrap();
+        key.sign_prehash(&eip191_envelope_hash(&message)).unwrap();
     let mut bytes = [0u8; 65];
     bytes[..64].copy_from_slice(&signature.to_bytes());
     bytes[64] = recovery.to_byte();
     (
-        create_advance_instruction(&EIP191, &identity, &bytes),
+        create_advance_instructions(
+            &message,
+            &[(AdvanceSigner::new(&EIP191, &identity), &bytes)],
+            None,
+        ),
         accounts,
-        digest,
+        message,
     )
 }
 
 fn run_with_v(
-    ix: &Instruction,
+    ixs: &[Instruction],
     accounts: &[(Address, Account)],
     v: u8,
     expected: Option<ProgramError>,
 ) {
-    let mut ix = ix.clone();
-    *ix.data.last_mut().unwrap() = v;
+    let mut ixs = ixs.to_vec();
+    *ixs[0].data.last_mut().unwrap() = v;
     let check = match expected {
         None => Check::success(),
         Some(error) => Check::err(error),
     };
-    process_transaction(&mollusk(), &[&ix], accounts, &[check]);
+    process_transaction(
+        &mollusk(),
+        &ixs.iter().collect::<Vec<_>>(),
+        accounts,
+        &[check],
+    );
 }
 
 #[test]
 fn eip191_takes_only_the_recovery_ids_v() {
     for k in [3u8, 4, 5, 6] {
         let (ix, accounts, _) = eip191_advance(&small(k));
-        let recovery = *ix.data.last().unwrap();
+        let recovery = *ix[0].data.last().unwrap();
         assert!(recovery <= 1);
         let wrong = 1 - recovery;
 
-        // The right id as 0 or 1, as 27 or 28, and (see below) as 54 or 55.
+        // The right id as 0 or 1, and as 27 or 28.
         for v in [recovery, recovery + 27] {
             run_with_v(&ix, &accounts, v, None);
         }
-        // The other id recovers another key.
-        for v in [wrong, wrong + 27] {
+        // The other id recovers another key, and 2 and 3 no key or another.
+        for v in [wrong, wrong + 27, 2, 3, 29, 30] {
             run_with_v(&ix, &accounts, v, REJECTED);
         }
-        // Not recovery ids.
-        for v in [2, 3, 29, 30, 255] {
-            run_with_v(&ix, &accounts, v, REJECTED);
+        // Not recovery ids: no other byte is taken for one.
+        for v in [4, 26, 31, recovery + 54, 255] {
+            run_with_v(
+                &ix,
+                &accounts,
+                v,
+                Some(ProgramError::InvalidInstructionData),
+            );
         }
-        // Known malleability only: the program reads `v % 27`, so 54 and 55
-        // are accepted as 0 and 1. The signed digest does not cover `v`, and
-        // the same signature is already good as 0/1 and 27/28, so this
-        // gives a replay nothing: the nonce is what stops one.
-        run_with_v(&ix, &accounts, recovery + 54, None);
-        run_with_v(&ix, &accounts, wrong + 54, REJECTED);
     }
 }
 
 #[test]
 fn eip191_refuses_a_personal_sign_of_another_length() {
     let key = small(3);
-    let (ix, accounts, digest) = eip191_advance(&key);
-    let recovery = *ix.data.last().unwrap();
+    let (ix, accounts, message) = eip191_advance(&key);
     let keccak = |length: &str, message: &[u8]| -> [u8; 32] {
         keccak256(
             &[
@@ -460,27 +460,107 @@ fn eip191_refuses_a_personal_sign_of_another_length() {
             .concat(),
         )
     };
-    // The 32 bytes of the digest alone, and the 39 bytes under another
+    // The 32 bytes of the message alone, and the 39 bytes under another
     // length, are the messages a careless wallet flow would sign.
     let other = [
-        keccak("32", &digest),
-        keccak("32", &signed(&digest)),
-        keccak("39", &digest),
+        keccak("32", &message),
+        keccak("32", &signed(&message)),
+        keccak("39", &message),
         keccak("7", b"vector:"),
     ];
     // The control: the envelope the program means (this also checks `keccak256`).
     assert_eq!(
-        keccak("39", &signed(&digest)),
-        eip191_envelope_hash(&digest)
+        keccak("39", &signed(&message)),
+        eip191_envelope_hash(&message)
     );
     for hash in other {
         for v in [0u8, 1] {
             let (signature, _): (Signature, _) = key.sign_prehash(&hash).unwrap();
             let mut ix = ix.clone();
-            let end = ix.data.len();
-            ix.data[end - 65..end - 1].copy_from_slice(&signature.to_bytes());
+            let end = ix[0].data.len();
+            ix[0].data[end - 65..end - 1].copy_from_slice(&signature.to_bytes());
             run_with_v(&ix, &accounts, v, REJECTED);
         }
     }
-    let _ = recovery;
+}
+
+/// The key of these schemes never changes. A `Verify` that carries a next
+/// key, validly signed, is refused by the verifier: the account keeps the
+/// key its address was derived from.
+#[test]
+fn a_next_key_for_a_key_that_never_changes_is_refused() {
+    let refused = [Check::err(ProgramError::InvalidInstructionData)];
+
+    let key = small(3);
+    let world = world(&key);
+    let next_key = secp256k1_compressed_pubkey(&small(4));
+    let message = advance_message(
+        &[(
+            AdvanceSigner {
+                next_key: &next_key,
+                ..AdvanceSigner::new(&SECP256K1, &world.identity)
+            },
+            NONCE,
+        )],
+        &[],
+        &[],
+        None,
+        None,
+    );
+    let ixs = create_advance_instructions(
+        &message,
+        &[(
+            AdvanceSigner {
+                next_key: &next_key,
+                ..AdvanceSigner::new(&SECP256K1, &world.identity)
+            },
+            &sign(&key, &prehash(&message)),
+        )],
+        None,
+    );
+    process_transaction(
+        &mollusk(),
+        &ixs.iter().collect::<Vec<_>>(),
+        &world.accounts,
+        &refused,
+    );
+
+    let identity = eip191_eth_address(&key);
+    let next_key = eip191_eth_address(&small(4));
+    let (_, accounts, _) = eip191_advance(&key);
+    let message = advance_message(
+        &[(
+            AdvanceSigner {
+                next_key: &next_key,
+                ..AdvanceSigner::new(&EIP191, &identity)
+            },
+            NONCE,
+        )],
+        &[],
+        &[],
+        None,
+        None,
+    );
+    let (signature, recovery): (Signature, _) =
+        key.sign_prehash(&eip191_envelope_hash(&message)).unwrap();
+    let mut bytes = [0u8; 65];
+    bytes[..64].copy_from_slice(&signature.to_bytes());
+    bytes[64] = recovery.to_byte();
+    let ixs = create_advance_instructions(
+        &message,
+        &[(
+            AdvanceSigner {
+                next_key: &next_key,
+                ..AdvanceSigner::new(&EIP191, &identity)
+            },
+            &bytes,
+        )],
+        None,
+    );
+    process_transaction(
+        &mollusk(),
+        &ixs.iter().collect::<Vec<_>>(),
+        &accounts,
+        &refused,
+    );
 }

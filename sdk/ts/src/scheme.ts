@@ -1,11 +1,10 @@
 /**
- * What every scheme shares: the {@link Scheme} descriptor, the account
- * header, and PDA derivation.
+ * What every scheme shares: the account header and PDA
+ * derivation.
  */
 import { Connection, PublicKey } from "@solana/web3.js";
-import { ed25519 } from "@noble/curves/ed25519.js";
 
-import { readU64LE, sha256 } from "./bytes.js";
+import { sha256, view } from "./bytes.js";
 
 // ── Constants ────────────────────────────────────────────────────────
 
@@ -15,6 +14,7 @@ export const INITIALIZE_DISCRIMINATOR = 2;
 export const WITHDRAW_DISCRIMINATOR = 3;
 export const CLOSE_DISCRIMINATOR = 4;
 export const INITIALIZE_NONCE_DISCRIMINATOR = 5;
+export const CLOSE_NONCE_DISCRIMINATOR = 6;
 
 /** The Vector program: one program for every signing scheme. */
 export const PROGRAM_ID = new PublicKey("vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV");
@@ -29,82 +29,40 @@ export enum VectorError {
   NotTopLevel = 0,
   /** `passthrough`: no earlier `advance`, or the first one does not list a signer. */
   NotAdvanced = 1,
-  /** Winternitz: the next key is the key that just signed. */
-  KeyReused = 2,
-  /** XMSS: the signature's leaf has signed before. */
-  LeafUsed = 3,
-  /** XMSS: the tree's last leaf signed, and the key was not replaced. */
-  TreeExhausted = 4,
-  /** `advance`, `close`: the nonce account belongs to another vector. */
-  ForeignNonce = 5,
-  /** `initializeNonce`: the vector is Winternitz or XMSS, which signs over its own nonce only. */
-  KeyRotates = 6,
-  /** `advance`, `close`: the nonce account was created in this slot. */
-  FreshNonce = 7,
+  /** `advance`, `closeNonce`: the nonce account belongs to another vector. */
+  ForeignNonce = 2,
+  /** `advance`, `closeNonce`: the nonce account was created in this slot. */
+  FreshNonce = 3,
   /** `close`: the vector account was created in this slot. */
-  FreshVector = 8,
+  FreshVector = 4,
   /** `advance`: the transaction's `validUntil` slot has passed. */
-  Expired = 9,
+  Expired = 5,
+  /** `advance`: an account is listed twice. It signs the transaction once. */
+  ListedTwice = 6,
 }
 
 /**
- * The account header: `nonce[32] || seed[32] || created[8] || scheme[1] ||
- * bump[1] || system_bump[1] || pad[1]`. The seed is the SHA-256 of the key the
- * account was created with; `created` is the slot it was created in. The
- * scheme's identity bytes follow.
+ * The account header: `nonce[32] || seed[32] || verifier[32] || created[8] ||
+ * bump[1] || system_bump[1] || pad[6]`. The seed is {@link vectorSeed} of
+ * the verifier and the identity the account was created with; `created` is
+ * the slot it was created in. The identity follows: the key, and whatever
+ * its verifier added to it. Until `initialize` has all of that, the nonce is
+ * zero and the account is not yet a vector account.
  */
-export const VECTOR_HEADER_LEN = 76;
-/** What one instruction can allocate; a bigger account takes more `initialize` calls. */
-export const MAX_PERMITTED_DATA_INCREASE = 10_240;
+export const VECTOR_HEADER_LEN = 112;
+
 export const VECTOR_PDA_SEED = new TextEncoder().encode("vector");
-
-// ── Schemes ──────────────────────────────────────────────────────────
-
-/**
- * Everything a client needs to use one signing scheme. Mirrors the `Scheme` struct in the Rust
- * `vector-core` crate.
- */
-export interface Scheme {
-  /**
-   * The scheme byte: a header field of every account, a PDA seed, and
-   * what `initialize` takes after its discriminator.
-   */
-  id: number;
-  /** Wire signature length carried in `advance` instruction data. */
-  signatureLen: number;
-  /**
-   * Length of the identity: the key the account is created with, as
-   * `initialize` takes it. It names the account for good, also after a
-   * Winternitz or XMSS key rotates.
-   */
-  identityLen: number;
-  /**
-   * Bytes the on-chain account stores after its header: the key in the
-   * form the scheme verifies against. Equals `identityLen` for schemes that
-   * store the key as given; Falcon-512 and ML-DSA-44 prepare it.
-   */
-  storedIdentityLen: number;
-  /**
-   * Length of the key an `advance` carries for a scheme whose key rotates
-   * (Winternitz, XMSS): the key that signs next. Zero otherwise.
-   */
-  nextKeyLen: number;
-}
-
-/** Total on-chain account size for a scheme. */
-export function vectorAccountLen(scheme: Scheme): number {
-  return VECTOR_HEADER_LEN + scheme.storedIdentityLen;
-}
 
 // ── VectorAccount ────────────────────────────────────────────────────
 
-/** Header of a vector account. Scheme identity follows at offset 76. */
+/** Header of a vector account. The identity follows at offset 112. */
 export interface VectorAccount {
   nonce: Uint8Array; // 32 bytes
   seed: Uint8Array; // 32 bytes
+  /** The program that checks its signatures. */
+  verifier: PublicKey;
   /** The slot the account was created in. It cannot close in that slot. */
   created: bigint;
-  scheme: number; // 1 byte
   bump: number; // 1 byte
   systemBump: number; // 1 byte
 }
@@ -118,32 +76,33 @@ export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
   return {
     nonce: data.slice(0, 32),
     seed: data.slice(32, 64),
-    created: readU64LE(data, 64),
-    scheme: data[72],
-    bump: data[73],
-    systemBump: data[74],
+    verifier: new PublicKey(data.slice(64, 96)),
+    created: view(data).getBigUint64(96, true),
+    bump: data[104],
+    systemBump: data[105],
   };
 }
 
 // ── PDA ──────────────────────────────────────────────────────────────
 
-/** The PDA seed for an identity: its SHA-256, for every scheme. */
-export function vectorSeed(identity: Uint8Array): Uint8Array {
-  return sha256(identity);
+/**
+ * The PDA seed of the account of `scheme` and `identity`: the SHA-256 of
+ * the verifier and the identity.
+ */
+export function vectorSeed(scheme: PublicKey, identity: Uint8Array): Uint8Array {
+  return sha256(scheme.toBytes(), identity);
 }
 
-/** Derive `(vector_pda, bump)`. Seeds: `["vector", [scheme], sha256(identity)]`. */
+/**
+ * Derive `(vector_pda, bump)` for a scheme and the identity its account is
+ * created with: what the account first stores after its header. Seeds:
+ * `["vector", sha256(verifier || identity)]`.
+ */
 export function findVectorPda(
-  scheme: Scheme,
+  scheme: PublicKey,
   identity: Uint8Array
 ): [PublicKey, number] {
-  if (identity.length !== scheme.identityLen) {
-    throw new Error(`Identity must be ${scheme.identityLen} bytes`);
-  }
-  return findProgramAddressSync(
-    [VECTOR_PDA_SEED, Uint8Array.of(scheme.id), vectorSeed(identity)],
-    PROGRAM_ID
-  );
+  return findProgramAddressSync([VECTOR_PDA_SEED, vectorSeed(scheme, identity)], PROGRAM_ID);
 }
 
 /**
@@ -165,23 +124,24 @@ export function signedNonce(nonce: Uint8Array, vectorNonce: Uint8Array): Uint8Ar
 
 /** A nonce account: `nonce[32] || vector[32] || created slot (u64 LE)`. */
 export const NONCE_ACCOUNT_LEN = 72;
-export class NonceAccount {
-  constructor(
-    /** The chain's current link; sign over {@link signedNonce} of it. */
-    readonly nonce: Uint8Array,
-    /** The vector account whose key signs over it. */
-    readonly vector: PublicKey,
-    /** The slot it was created in. It signs and closes from the next. */
-    readonly created: bigint
-  ) {}
+export interface NonceAccount {
+  /** The current nonce; sign over {@link signedNonce} of it. */
+  nonce: Uint8Array;
+  /** The vector account whose key signs over it. */
+  vector: PublicKey;
+  /** The slot it was created in. It signs and closes from the next. */
+  created: bigint;
+}
 
-  /** Read a nonce account's data, as `@solana/web3.js`'s `NonceAccount`. */
-  static fromAccountData(data: Uint8Array): NonceAccount {
-    if (data.length !== NONCE_ACCOUNT_LEN) {
-      throw new Error(`NonceAccount data must be ${NONCE_ACCOUNT_LEN} bytes, got ${data.length}`);
-    }
-    return new NonceAccount(data.slice(0, 32), new PublicKey(data.slice(32, 64)), readU64LE(data, 64));
+export function deserializeNonceAccount(data: Uint8Array): NonceAccount {
+  if (data.length !== NONCE_ACCOUNT_LEN) {
+    throw new Error(`NonceAccount data must be ${NONCE_ACCOUNT_LEN} bytes, got ${data.length}`);
   }
+  return {
+    nonce: data.slice(0, 32),
+    vector: new PublicKey(data.slice(32, 64)),
+    created: view(data).getBigUint64(64, true),
+  };
 }
 
 const PDA_MARKER = new TextEncoder().encode("ProgramDerivedAddress");
@@ -213,27 +173,22 @@ function findProgramAddressSync(
   for (let bump = 255; bump >= 0; bump--) {
     buf[bumpOffset] = bump;
     const hash = sha256(buf);
-    if (!isOnCurve(hash)) {
+    if (!PublicKey.isOnCurve(hash)) {
       return [new PublicKey(hash), bump];
     }
   }
   throw new Error("Unable to find a viable PDA bump seed");
 }
 
-function isOnCurve(point: Uint8Array): boolean {
-  try {
-    ed25519.Point.fromBytes(point);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // ── Query ────────────────────────────────────────────────────────────
 
+/**
+ * Fetch and read a vector account. One whose nonce is still zero is
+ * unfinished: its identity is not whole yet, and it signs nothing.
+ */
 export async function fetchVectorAccount(
   connection: Connection,
-  scheme: Scheme,
+  scheme: PublicKey,
   identity: Uint8Array
 ): Promise<VectorAccount> {
   const [pda] = findVectorPda(scheme, identity);
@@ -252,5 +207,5 @@ export async function fetchNonceAccount(
   if (!info) {
     throw new Error("Nonce account not found");
   }
-  return NonceAccount.fromAccountData(info.data);
+  return deserializeNonceAccount(info.data);
 }

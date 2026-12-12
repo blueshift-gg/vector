@@ -55,7 +55,7 @@ export const DEFAULT_V1_LIMITS = {
  * with {@link DEFAULT_V1_LIMITS} unless `limits` says otherwise. Sign it
  * with the fee payer (and any other signers): `await tx.sign([feePayer])`.
  *
- * The `advance`'s digest covers the instructions in this order and the fee
+ * The `advance`'s message covers the instructions in this order and the fee
  * payer's flags, so build the signatures over the same `instructions` and
  * `feePayer`.
  */

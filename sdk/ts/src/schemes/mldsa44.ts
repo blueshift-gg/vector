@@ -1,28 +1,32 @@
-/** ML-DSA-44 with an empty FIPS 204 context. Mirrors the Rust scheme. */
+/**
+ * ML-DSA-44 with an empty FIPS 204 context, through its verifier program.
+ *
+ * The account is the public key's. It also stores the key expanded, which
+ * the verifier adds as the account is created
+ * ({@link createInitializeMlDsa44}): {@link MLDSA44_IDENTITY_LEN} bytes in
+ * all.
+ */
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 
-import { Scheme } from "../scheme.js";
-import {
-  createInitializeInstructions,
-  createAdvanceInstruction,
-} from "../instructions.js";
-import { advanceVectorDigest, signedMessage } from "../digest.js";
+import { createInitializeInstruction, MAX_PERMITTED_DATA_INCREASE } from "../instructions.js";
+import { signed } from "../message.js";
+import { VECTOR_HEADER_LEN } from "../scheme.js";
 
-/** ML-DSA-44 secret key length (FIPS 204 Table 2). */
-export const MLDSA44_SECRET_KEY_LEN = 2560;
-/**
- * ML-DSA-44 — the identity is the public key (1,312 bytes); the account
- * also stores its prepared form (20,544 bytes).
- */
-// Checked against the program by `fixtures/program.json`.
-export const MLDSA44: Scheme = {
-  id: 5,
-  signatureLen: 2420,
-  identityLen: 1312,
-  storedIdentityLen: 1312 + 20544,
-  nextKeyLen: 0,
-};
+/** ML-DSA-44 public key length. */
+export const MLDSA44_PUBLIC_KEY_LEN = 1312;
+/** Length of what the account stores: the public key and its expansion. */
+export const MLDSA44_IDENTITY_LEN = 21856;
+/** Length of a signature. */
+export const MLDSA44_SIGNATURE_LEN = 2420;
+
+/** ML-DSA-44. The identity is the public key. */
+export const MLDSA44 = new PublicKey("8pDjwAqThtE93dqcF4oa9ijsnQyiZV7qBcTuqJ6Hh59x");
+
+/** The most a verifier adds to an identity in one answer. */
+const EXPAND_LEN = 1024;
+
+// ── Keys and signing ─────────────────────────────────────────────────
 
 /** ML-DSA-44 keypair: 2,560-byte secret + 1,312-byte public key. */
 export interface MlDsa44Keypair {
@@ -39,58 +43,44 @@ export function mldsa44Keygen(seed?: Uint8Array): MlDsa44Keypair {
   };
 }
 
-/** Derive the 1,312-byte public key from a secret key. */
-export function mldsa44PublicKey(secretKey: Uint8Array): Uint8Array {
-  return Uint8Array.from(ml_dsa44.getPublicKey(secretKey));
-}
-
 /**
- * Create an ML-DSA-44 account: three `initialize` instructions. Put them in
- * one transaction (a V1 transaction: the key alone is 1,313 bytes of
- * instruction data) with a 1.4M compute budget.
+ * Initialize an ML-DSA-44 vector account: `initialize` with the public key,
+ * then again without, as many times as the account takes to hold the key
+ * expanded. For one transaction, of about 1.2M compute units; anyone can
+ * send the later ones, in any transaction.
  */
 export function createInitializeMlDsa44(
   payer: PublicKey,
   publicKey: Uint8Array
 ): TransactionInstruction[] {
-  return createInitializeInstructions(payer, MLDSA44, publicKey);
+  if (publicKey.length !== MLDSA44_PUBLIC_KEY_LEN) {
+    throw new Error(`ML-DSA-44 public key must be ${MLDSA44_PUBLIC_KEY_LEN} bytes`);
+  }
+  const first = createInitializeInstruction(payer, MLDSA44, publicKey);
+  const later = new TransactionInstruction({ ...first, data: first.data.subarray(0, 1) });
+
+  // `Initialize` appends what the verifier returns, a whole `EXPAND_LEN`
+  // at a time, while the account can still grow by one, and an account
+  // grows by `MAX_PERMITTED_DATA_INCREASE` bytes an instruction.
+  const whole = VECTOR_HEADER_LEN + MLDSA44_IDENTITY_LEN;
+  let len = VECTOR_HEADER_LEN + MLDSA44_PUBLIC_KEY_LEN;
+  let limit = MAX_PERMITTED_DATA_INCREASE;
+  const instructions = [first];
+  for (;;) {
+    while (len + EXPAND_LEN <= limit) {
+      if (len === whole) return instructions;
+      len = Math.min(whole, len + EXPAND_LEN);
+    }
+    limit = len + MAX_PERMITTED_DATA_INCREASE;
+    instructions.push(later);
+  }
 }
 
 /**
- * Sign one signer's digest ({@link signerDigest}) with an ML-DSA-44 keypair:
- * `"vector:" || digest`, empty context. For an advance with several signers.
+ * Sign an advance's message (`advanceMessage`) with an ML-DSA-44 keypair:
+ * `"vector:" || message`, empty context. The 2,420-byte signature needs a V1
+ * transaction.
  */
-export function signDigestMlDsa44(keypair: MlDsa44Keypair, digest: Uint8Array): Uint8Array {
-  return Uint8Array.from(ml_dsa44.sign(signedMessage(digest), keypair.secretKey));
-}
-
-/**
- * Sign the advance digest with an ML-DSA-44 keypair (empty context) and
- * return a ready-to-submit advance instruction. The 2,420-byte signature
- * needs a V1 transaction.
- */
-export function signAdvanceInstructionMlDsa44(
-  keypair: MlDsa44Keypair,
-  nonce: Uint8Array,
-  preInstructions: TransactionInstruction[],
-  postInstructions: TransactionInstruction[],
-  feePayer?: PublicKey,
-  validUntil?: bigint | number
-): TransactionInstruction {
-  const identity = keypair.publicKey;
-  const digest = advanceVectorDigest(
-    MLDSA44,
-    nonce,
-    identity,
-    preInstructions,
-    postInstructions,
-    feePayer,
-    validUntil
-  );
-  return createAdvanceInstruction(
-    MLDSA44,
-    identity,
-    signDigestMlDsa44(keypair, digest),
-    validUntil
-  );
+export function signMessageMlDsa44(keypair: MlDsa44Keypair, message: Uint8Array): Uint8Array {
+  return Uint8Array.from(ml_dsa44.sign(signed(message), keypair.secretKey));
 }

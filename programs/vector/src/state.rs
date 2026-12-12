@@ -1,222 +1,232 @@
-//! The vector account: a fixed header, then the scheme's identity.
+//! The program's two accounts: the vector account and the nonce account.
+//!
+//! Both are plain bytes: `repr(C)`, alignment 1, no padding, and every bit
+//! pattern is valid. So account data is read as one in place, and the
+//! loaders below are safe functions.
 
-use core::mem::{size_of, MaybeUninit};
+use core::mem::{align_of, size_of};
 
-use pinocchio::{
-    account::RefMut,
-    error::ProgramError,
-    sysvars::{clock::Clock, slot_hashes, Sysvar},
-    AccountView,
-};
-use solana_nostd_sha256::hashv;
+use pinocchio::{error::ProgramError, sysvars::slot_hashes, Address};
 
-use crate::{
-    error::VectorError,
-    scheme::{cast, cast_mut, Scheme},
-    schemes,
-};
-
-/// First seed of every vector account's address:
-/// `["vector", [scheme], seed, [bump]]`.
+/// First seed of every vector account's address: `["vector", seed, [bump]]`.
 pub const VECTOR_SEED: &[u8] = b"vector";
 
-/// The header every vector account starts with. It is plain bytes: `repr(C)`
-/// with alignment 1, no padding and no invalid bit patterns.
+/// The header every vector account starts with.
 ///
-/// ```text
-/// nonce:   [u8; 32]  // offset  0 — what the next signature must be made over
-/// seed:    [u8; 32]  // offset 32 — sha256 of the key it was created with
-/// created: u64       // offset 64 — the slot it was created in
-/// scheme:  u8        // offset 72 — the scheme of the identity that follows
-/// bump:    u8        // offset 73 — PDA bump seed
-/// system_bump: u8    // offset 74 — bump of the account's system PDA
-/// _pad:    u8        // offset 75
-/// ```
-///
-/// `Close` refuses the account in its creation slot, so an account closed
-/// and created again starts from a slot hash it never had: its first nonce
-/// is never one it held before.
-///
-/// The system PDA, `[vector address, system_bump]`, belongs to the System
-/// program: `Passthrough` can sign as it, for what only a system account can
-/// do.
-///
-/// The pad keeps the identity at a multiple of 4 in the account: Falcon-512
-/// and ML-DSA-44 read their prepared key in place.
+/// The identity follows it: the key, and whatever its verifier added to it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VectorAccount {
+    /// What the next signature must be made over.
+    ///
+    /// It is a SHA-256: of the seed and a slot hash at first, then of each
+    /// advance's message. It is zero until `Initialize` has finished writing
+    /// the identity.
     pub nonce: [u8; 32],
+
+    /// SHA-256 of the verifier and the first key.
     pub seed: [u8; 32],
+
+    /// The program that checks the account's signatures.
+    pub verifier: Address,
+
+    /// The slot the account was created in.
     created: [u8; 8],
-    pub scheme: u8,
+
+    /// Bump of the account's address.
     pub bump: u8,
+
+    /// Bump of the account's system PDA (see `Passthrough`).
     pub system_bump: u8,
-    _pad: u8,
+
+    /// Unused, and left as zero.
+    _padding: [u8; 6],
 }
+
+// The casts below need alignment 1.
+const _: () = assert!(align_of::<VectorAccount>() == 1 && align_of::<NonceAccount>() == 1);
+
+// The identity starts where the verifiers read it. A vector account is
+// longer than a nonce account, so the length tells the two apart: neither
+// loads as the other.
+const _: () = assert!(VectorAccount::HEADER_LEN == vector_verifier::IDENTITY);
+// The seed is where the verifiers read it.
+const _: () = assert!(core::mem::offset_of!(VectorAccount, seed) == vector_verifier::SEED.start);
+const _: () = assert!(VectorAccount::HEADER_LEN > NonceAccount::LEN);
 
 impl VectorAccount {
     /// Length of the header. The identity follows it.
     pub const HEADER_LEN: usize = size_of::<Self>();
 
-    /// Borrow the data of an account the program owns.
-    pub fn borrow(account: &mut AccountView) -> Result<RefMut<'_, [u8]>, ProgramError> {
-        if !account.owned_by(&crate::ID) {
-            return Err(ProgramError::InvalidAccountOwner);
-        }
-        account.try_borrow_mut()
+    /// Returns `true` if the account is initialized.
+    ///
+    /// A zero nonce means an account of zeros that someone assigned to the
+    /// program, or an account whose identity `Initialize` has not finished
+    /// writing. Neither is a vector account.
+    #[inline(always)]
+    pub fn is_initialized(&self) -> bool {
+        self.nonce != [0; 32]
     }
 
-    /// The slot the account was created in.
+    /// Returns the slot the account was created in.
+    #[inline(always)]
     pub fn created(&self) -> u64 {
         u64::from_le_bytes(self.created)
     }
 
-    /// Record the slot the account is created in.
+    /// Sets the slot the account was created in.
+    #[inline(always)]
     pub fn set_created(&mut self, slot: u64) {
         self.created = slot.to_le_bytes();
     }
 
-    /// The scheme of an account that may still be growing, from its header.
-    /// The program takes the scheme from here and never from the caller, so
-    /// the identity is always read as the scheme that wrote it.
-    pub fn growing_scheme(data: &[u8]) -> Result<&'static Scheme, ProgramError> {
-        schemes::scheme(Self::header(data)?.scheme).map_err(|_| ProgramError::InvalidAccountData)
-    }
+    /// Returns the header of an initialized vector account from its data.
+    ///
+    /// Every instruction that acts for a vector account loads it this way,
+    /// after checking that the program owns the account. An instruction that
+    /// takes the vector as a signer needs both checks as well. A nonce account
+    /// is the program's too, and its keypair can sign a transaction, but it is
+    /// too short to load. An account that does load is a PDA, which signs only
+    /// when `Passthrough` signs for it.
+    #[inline(always)]
+    pub fn load(bytes: &[u8]) -> Result<&Self, ProgramError> {
+        let header = Self::load_unchecked(bytes)?;
 
-    /// The scheme of a complete vector account: the header names a scheme
-    /// and the data is exactly as long as the scheme says. Nothing else is a
-    /// vector account, a nonce account or any other account of the program
-    /// included.
-    pub fn scheme(data: &[u8]) -> Result<&'static Scheme, ProgramError> {
-        let scheme = Self::growing_scheme(data)?;
-        if data.len() != scheme.account_len {
+        if !header.is_initialized() {
             return Err(ProgramError::InvalidAccountData);
         }
-        Ok(scheme)
+        Ok(header)
     }
 
-    /// Check that `account` is a complete vector account the program owns,
-    /// and return its scheme and a copy of its header. Every instruction
-    /// that acts for a vector account loads it this way.
-    pub fn load(account: &AccountView) -> Result<(&'static Scheme, Self), ProgramError> {
-        if !account.owned_by(&crate::ID) {
-            return Err(ProgramError::InvalidAccountOwner);
+    /// Returns the header of a vector account from its data.
+    ///
+    /// This function does not check if the account is initialized.
+    #[inline(always)]
+    pub fn load_unchecked(bytes: &[u8]) -> Result<&Self, ProgramError> {
+        if bytes.len() < Self::HEADER_LEN {
+            return Err(ProgramError::InvalidAccountData);
         }
-        let data = account.try_borrow()?;
-        Ok((Self::scheme(&data)?, *Self::header(&data)?))
+        // SAFETY: `bytes` holds at least `HEADER_LEN` bytes, and any bytes
+        // are a valid `VectorAccount`.
+        Ok(unsafe { &*(bytes.as_ptr().cast::<Self>()) })
     }
 
-    /// The header at the start of account data.
-    pub fn header(data: &[u8]) -> Result<&Self, ProgramError> {
-        let header = data
-            .get(..Self::HEADER_LEN)
-            .ok_or(ProgramError::AccountDataTooSmall)?;
-        // SAFETY: the header is plain bytes.
-        unsafe { cast(header) }.ok_or(ProgramError::AccountDataTooSmall)
-    }
+    /// Returns the header and the identity of an initialized vector account
+    /// from its data.
+    #[inline(always)]
+    pub fn load_mut(bytes: &mut [u8]) -> Result<(&mut Self, &mut [u8]), ProgramError> {
+        let (header, identity) = Self::load_mut_unchecked(bytes)?;
 
-    /// Split account data into the header and the identity bytes after it.
-    pub fn split(data: &mut [u8]) -> Result<(&mut Self, &mut [u8]), ProgramError> {
-        let (header, identity) = data
-            .split_at_mut_checked(Self::HEADER_LEN)
-            .ok_or(ProgramError::AccountDataTooSmall)?;
-        // SAFETY: the header is plain bytes.
-        let header = unsafe { cast_mut(header) }.ok_or(ProgramError::AccountDataTooSmall)?;
+        if !header.is_initialized() {
+            return Err(ProgramError::InvalidAccountData);
+        }
         Ok((header, identity))
+    }
+
+    /// Returns the header and the identity of a vector account from its data.
+    ///
+    /// This function does not check if the account is initialized.
+    #[inline(always)]
+    pub fn load_mut_unchecked(bytes: &mut [u8]) -> Result<(&mut Self, &mut [u8]), ProgramError> {
+        let Some((header, identity)) = bytes.split_at_mut_checked(Self::HEADER_LEN) else {
+            return Err(ProgramError::InvalidAccountData);
+        };
+        // SAFETY: `header` is `HEADER_LEN` bytes, and any bytes are a valid
+        // `VectorAccount`.
+        Ok((
+            unsafe { &mut *(header.as_mut_ptr().cast::<Self>()) },
+            identity,
+        ))
     }
 }
 
-/// The newest entry of the slot hashes sysvar: a slot (u64) and its hash.
-/// It is the same for every instruction in a slot and different in the next.
+/// Returns the newest entry of the slot hashes sysvar: a slot (u64) and its
+/// hash. It is the same for every instruction in a slot and different in the
+/// next.
 pub fn latest_slot_hash() -> Result<[u8; 40], ProgramError> {
-    let mut entry = MaybeUninit::<[u8; 40]>::uninit();
-    // SAFETY: the syscall writes all 40 bytes or fails. The entries start
-    // after the sysvar's 8-byte length.
-    unsafe {
-        slot_hashes::fetch_into_unchecked(&mut *entry.as_mut_ptr(), 8)?;
-        Ok(entry.assume_init())
-    }
+    let mut entry = [0; 40];
+    // The entries start after the sysvar's 8-byte length.
+    slot_hashes::fetch_into(&mut entry, 8)?;
+    Ok(entry)
 }
 
 /// What a nonce account's first nonce hashes first:
 /// `SHA256("nonce" || address || latest slot hash)`.
 pub const NONCE_TAG: &[u8] = b"nonce";
 
-/// A nonce kept apart from its vector account. A vector can have any number,
-/// each its own hash chain, so its transactions need not wait for one
-/// another; the vector account still signs. Its address is any the caller
-/// creates, as for System nonce accounts; `Close` closes it.
+/// A nonce kept in an account of its own, apart from its vector account. A
+/// vector can have any number of them. Each is a hash chain of its own, so
+/// transactions signed over different nonce accounts land in any order. The
+/// vector's key still signs.
 ///
-/// A signature over it is over [`signed`](Self::signed), which takes in the
-/// vector's own nonce too: moving that nonce cancels every signature
-/// outstanding over every one of the vector's nonce accounts.
+/// A signature over a nonce account is over `SHA256(its nonce || the vector's
+/// nonce)`. That includes the vector's own nonce, so advancing the vector's
+/// nonce cancels every signature outstanding over any of its nonce accounts.
 ///
-/// Its first nonce takes in the slot hash of the slot it is created in, and
-/// it neither signs nor closes in that slot. So an account closed and created
-/// again never holds a nonce it held before.
-///
-/// ```text
-/// nonce:   [u8; 32]  // offset  0 — the chain's current link
-/// vector:  [u8; 32]  // offset 32 — the vector account whose key signs
-/// created: u64       // offset 64 — the slot it was created in
-/// ```
-///
-/// No vector account is as long, so the length tells the two apart:
-/// `schemes` asserts it for every scheme at compile time.
+/// Its address is any account the caller creates, as with the System
+/// program's nonce accounts.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NonceAccount {
+    /// The current nonce.
     pub nonce: [u8; 32],
-    pub vector: [u8; 32],
+
+    /// The vector account whose key signs. It is the zero address until
+    /// `InitializeNonce`.
+    pub vector: Address,
+
+    /// The slot the account was created in.
     created: [u8; 8],
 }
 
 impl NonceAccount {
+    /// Length of a nonce account.
     pub const LEN: usize = size_of::<Self>();
 
-    /// A nonce account at `address` of the vector at `vector`, created now.
-    pub fn new(address: &[u8; 32], vector: [u8; 32]) -> Result<Self, ProgramError> {
-        Ok(Self {
-            nonce: hashv(&[NONCE_TAG, address, &latest_slot_hash()?]),
-            vector,
-            created: Clock::get()?.slot.to_le_bytes(),
-        })
+    /// Returns `true` if the account is initialized.
+    ///
+    /// An initialized nonce account names its vector, and no vector's address
+    /// is zero. So a zero address means the account is new.
+    #[inline(always)]
+    pub fn is_initialized(&self) -> bool {
+        self.vector != Address::default()
     }
 
-    /// Whether `account` is a nonce account: the program's, and [`LEN`](Self::LEN) bytes.
-    pub fn is(account: &AccountView) -> bool {
-        account.owned_by(&crate::ID) && account.data_len() == Self::LEN
+    /// Returns the slot the account was created in.
+    #[inline(always)]
+    pub fn created(&self) -> u64 {
+        u64::from_le_bytes(self.created)
     }
 
-    /// Borrow `account`, which [`is`](Self::is) a nonce account.
-    pub fn load(account: &mut AccountView) -> Result<RefMut<'_, Self>, ProgramError> {
-        RefMut::try_map(account.try_borrow_mut()?, |data| {
-            // SAFETY: the account is plain bytes.
-            unsafe { cast_mut::<Self>(data) }.ok_or(ProgramError::InvalidAccountData)
-        })
-        .map_err(|(_, error)| error)
+    /// Sets the slot the account was created in.
+    #[inline(always)]
+    pub fn set_created(&mut self, slot: u64) {
+        self.created = slot.to_le_bytes();
     }
 
-    /// [`load`](Self::load) `account` as a nonce account of the vector at
-    /// `vector`, past the slot it was created in.
-    pub fn borrow<'a>(
-        account: &'a mut AccountView,
-        vector: &[u8; 32],
-        slot: u64,
-    ) -> Result<RefMut<'a, Self>, ProgramError> {
-        let nonce = Self::load(account)?;
-        if &nonce.vector != vector {
-            return Err(VectorError::ForeignNonce.into());
+    /// Returns a nonce account from its data.
+    ///
+    /// This function does not check if the account is initialized.
+    #[inline(always)]
+    pub fn load_unchecked(bytes: &[u8]) -> Result<&Self, ProgramError> {
+        if bytes.len() != Self::LEN {
+            return Err(ProgramError::InvalidAccountData);
         }
-        if u64::from_le_bytes(nonce.created) >= slot {
-            return Err(VectorError::FreshNonce.into());
-        }
-        Ok(nonce)
+        // SAFETY: `bytes` is `LEN` bytes, and any bytes are a valid
+        // `NonceAccount`.
+        Ok(unsafe { &*(bytes.as_ptr().cast::<Self>()) })
     }
 
-    /// What the vector's key signs over: `SHA256(nonce || vector's nonce)`.
-    pub fn signed(&self, vector_nonce: &[u8; 32]) -> [u8; 32] {
-        hashv(&[&self.nonce, vector_nonce])
+    /// Returns a mutable nonce account from its data.
+    ///
+    /// This function does not check if the account is initialized.
+    #[inline(always)]
+    pub fn load_mut_unchecked(bytes: &mut [u8]) -> Result<&mut Self, ProgramError> {
+        if bytes.len() != Self::LEN {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        // SAFETY: `bytes` is `LEN` bytes, and any bytes are a valid
+        // `NonceAccount`.
+        Ok(unsafe { &mut *(bytes.as_mut_ptr().cast::<Self>()) })
     }
 }

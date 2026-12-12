@@ -1,0 +1,29 @@
+//! Falcon-512, through its verifier program. The account stores the
+//! prepared form of the 897-byte wire public key. Signing is left to the
+//! caller, with `pqcrypto-falcon` or another Falcon signer: sign [`signed`]
+//! of the message, zero-pad it to [`FALCON512_SIGNATURE_LEN`] bytes, and pass
+//! it to [`create_advance_instructions`].
+//!
+//! [`signed`]: crate::signed
+//! [`create_advance_instructions`]: crate::create_advance_instructions
+
+use pinocchio::error::ProgramError;
+use solana_address::Address;
+use vector_falcon512::{prepare, IDENTITY_LEN};
+
+/// The lengths of the wire public key and of a signature.
+pub use vector_falcon512::{
+    PUBLIC_KEY_LEN as FALCON512_PUBLIC_KEY_LEN, SIGNATURE_LEN as FALCON512_SIGNATURE_LEN,
+};
+
+/// Falcon-512. The identity is [`falcon512_identity`] of the wire public
+/// key.
+pub const FALCON512: Address = vector_falcon512::ID;
+
+/// The identity of the account of a Falcon-512 key: the prepared key. Fails
+/// for a key that is not one.
+pub fn falcon512_identity(
+    wire_pubkey: &[u8; FALCON512_PUBLIC_KEY_LEN],
+) -> Result<[u8; IDENTITY_LEN], ProgramError> {
+    prepare(wire_pubkey)
+}

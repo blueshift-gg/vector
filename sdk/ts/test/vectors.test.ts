@@ -1,9 +1,9 @@
 /**
  * `fixtures/vectors.json`, written by reference signers in Rust and checked
  * there by `vectors_are_what_the_program_and_sdk_compute`: one advance
- * signed by every scheme, Ed25519 over a nonce account, with a passthrough
- * and an expiry. The SDK must rebuild every byte of it and accept every
- * signature the program accepts.
+ * signed by every scheme, Ed25519 over a nonce account, with a passthrough,
+ * an expiry and the `Verify` of each signer, which the programs take there.
+ * The SDK must rebuild every byte of it.
  */
 import { expect, test } from "vitest";
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
@@ -16,20 +16,14 @@ import {
   SECP256K1,
   WINTERNITZ,
   XMSS,
-  AdvanceSigner,
   advanceMessage,
-  advanceVectorDigest,
-  createMultiAdvanceInstruction,
+  createAdvanceInstructions,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   findSystemPda,
   findVectorPda,
-  rotatingAdvanceVectorDigest,
   signedNonce,
-  signerDigest,
   vectorSeed,
-  verifyAdvanceSignature,
-  verifyAdvanceTransaction,
 } from "../src/index.js";
 
 const SCHEMES = [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS];
@@ -61,102 +55,45 @@ const listed = fixture.signers.map((signer: any, i: number) => ({
   signature: bytes(signer.signature),
   json: signer,
 }));
-const signers: AdvanceSigner[] = listed.map((s: any) => ({
+// Each signs over its own nonce, or for Ed25519 its nonce account's with its own.
+const signers = listed.map((s: any) => ({
   scheme: s.scheme,
   identity: s.identity,
   nextKey: s.nextKey,
-  ...(s.scheme.id === ED25519.id ? { nonceAccount } : {}),
+  ...(s.scheme === ED25519
+    ? { nonceAccount, nonce: signedNonce(nonceAccountNonce, s.nonce) }
+    : { nonce: s.nonce }),
 }));
-const signedOver = (s: any) =>
-  s.scheme.id === ED25519.id ? signedNonce(nonceAccountNonce, s.nonce) : s.nonce;
-const passthrough = createPassthroughInstruction(ED25519, listed[0].identity, [
+const passthrough = createPassthroughInstruction([{ scheme: ED25519, identity: listed[0].identity }], [
   createWithdrawSubinstruction(ED25519, listed[0].identity, feePayer, 1_000n),
 ]);
 
-test("every scheme's account, digest and instruction bytes match Rust", () => {
-  expect(listed.map((s: any) => s.json.scheme)).toEqual(SCHEMES.map((s) => s.id));
-  expect(json(passthrough)).toEqual(fixture.passthrough);
+const message = advanceMessage(signers, [], [passthrough], feePayer, validUntil);
+const instructions = createAdvanceInstructions(
+  message,
+  listed.map((s: any, i: number) => ({ ...signers[i], signature: s.signature })),
+  validUntil
+);
+const verifies = instructions.slice(0, -1);
+const advance = instructions[instructions.length - 1];
 
-  const message = advanceMessage(signers, [], [passthrough], feePayer, validUntil);
+test("every scheme's account, message and instruction bytes match Rust", () => {
+  expect(listed.map((s: any) => s.json.verifier)).toEqual(SCHEMES.map((s) => s.toBase58()));
+  expect(json(passthrough)).toEqual(fixture.passthrough);
+  expect(verifies.map(json)).toEqual(fixture.verifies);
+  expect(json(advance)).toEqual(fixture.advance);
+
   expect(hex(message)).toBe(fixture.message);
 
-  for (const s of listed) {
+  for (const [i, s] of listed.entries()) {
     const [vector, bump] = findVectorPda(s.scheme, s.identity);
     expect(vector.toBase58()).toBe(s.json.vector);
     expect(bump).toBe(s.json.bump);
-    expect(hex(vectorSeed(s.identity))).toBe(s.json.seed);
+    expect(hex(vectorSeed(s.scheme, s.identity))).toBe(s.json.seed);
     expect(findSystemPda(vector)[0].toBase58()).toBe(s.json.systemPda);
-    expect(hex(signedOver(s))).toBe(s.json.signedOver);
-    expect(hex(signerDigest(message, signedOver(s), vector, { nextKey: s.nextKey }))).toBe(
-      s.json.digest
-    );
-    const alone =
-      s.scheme.nextKeyLen === 0
-        ? advanceVectorDigest(s.scheme, s.nonce, s.identity, [], [passthrough], feePayer)
-        : rotatingAdvanceVectorDigest(
-            s.scheme,
-            s.nonce,
-            s.identity,
-            s.nextKey,
-            [],
-            [passthrough],
-            feePayer
-          );
-    expect(hex(alone)).toBe(s.json.aloneDigest);
+    expect(hex(signers[i].nonce)).toBe(s.json.signedOver);
+    const { scheme, identity, nextKey, nonce } = s;
+    const alone = advanceMessage([{ scheme, identity, nextKey, nonce }], [], [passthrough], feePayer);
+    expect(hex(alone)).toBe(s.json.aloneMessage);
   }
-
-  const advance = createMultiAdvanceInstruction(
-    listed.map((s: any, i: number) => ({ ...signers[i], signature: s.signature })),
-    validUntil
-  );
-  expect(json(advance)).toEqual(fixture.advance);
-});
-
-test("the SDK accepts every signature the program accepts", () => {
-  const advance = createMultiAdvanceInstruction(
-    listed.map((s: any, i: number) => ({ ...signers[i], signature: s.signature })),
-    validUntil
-  );
-  const verified = verifyAdvanceTransaction({
-    transaction: [advance, passthrough],
-    vectors: listed.map((s: any) => ({ scheme: s.scheme, identity: s.identity, nonce: s.nonce })),
-    nonceAccounts: [
-      { address: nonceAccount, nonce: nonceAccountNonce, vector: findVectorPda(ED25519, listed[0].identity)[0] },
-    ],
-    feePayer,
-    slot: validUntil,
-  });
-  expect(verified.signers.map((s) => hex(s.digest))).toEqual(
-    listed.map((s: any) => s.json.digest)
-  );
-  expect(verified.signers.map((s) => s.ok)).toEqual(listed.map(() => true));
-  expect(verified.ok).toBe(true);
-
-  // A one-signer check of each, over the same message, fails: the message
-  // lists every signer.
-  for (const s of listed) {
-    expect(() =>
-      verifyAdvanceSignature(
-        { scheme: s.scheme, identity: s.identity, nextKey: s.nextKey },
-        s.nonce,
-        [],
-        [passthrough],
-        s.signature,
-        feePayer,
-        validUntil
-      )
-    ).toThrow();
-  }
-
-  // Past its expiry, nothing verifies.
-  const expired = verifyAdvanceTransaction({
-    transaction: [advance, passthrough],
-    vectors: listed.map((s: any) => ({ scheme: s.scheme, identity: s.identity, nonce: s.nonce })),
-    nonceAccounts: [
-      { address: nonceAccount, nonce: nonceAccountNonce, vector: findVectorPda(ED25519, listed[0].identity)[0] },
-    ],
-    feePayer,
-    slot: validUntil + 1n,
-  });
-  expect(expired.ok).toBe(false);
 });

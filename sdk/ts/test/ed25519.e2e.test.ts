@@ -8,6 +8,7 @@ import {
   Connection,
   Keypair,
   SystemProgram,
+  TransactionInstruction,
 } from "@solana/web3.js";
 import {
   ED25519,
@@ -15,15 +16,13 @@ import {
   ed25519Identity,
   findVectorPda,
   fetchVectorAccount,
-  createInitializeEd25519,
+  createInitializeInstruction,
   createCloseSubinstruction,
   createPassthroughInstruction,
-  createSystemPassthroughInstruction,
   createWithdrawSubinstruction,
-  signAdvanceInstructionEd25519,
-  advanceVectorDigest,
-  NonceAccount,
-  NONCE_ACCOUNT_LEN,
+  signAdvanceInstructions,
+  signMessageEd25519,
+  advanceMessage,
   VectorError,
 } from "../src/index.js";
 import {
@@ -37,6 +36,23 @@ import {
 const SIGNER_KEY = new Uint8Array(32);
 SIGNER_KEY[31] = 0x01;
 const ED25519_IDENTITY = ed25519Identity(SIGNER_KEY);
+
+/** A signed advance of the account: its `Verify`, then the advance. */
+const signAdvance = (
+  nonce: Uint8Array,
+  pre: TransactionInstruction[],
+  post: TransactionInstruction[],
+  feePayer: PublicKey,
+  validUntil?: bigint | number
+) =>
+  signAdvanceInstructions(
+    { scheme: ED25519, identity: ED25519_IDENTITY, nonce },
+    (message) => signMessageEd25519(SIGNER_KEY, message),
+    pre,
+    post,
+    feePayer,
+    validUntil
+  );
 
 describe("vector-ed25519", () => {
   let connection: Connection;
@@ -60,7 +76,7 @@ describe("vector-ed25519", () => {
   });
 
   test("initialize vector account", async () => {
-    const ix = createInitializeEd25519(feePayer.publicKey, ED25519_IDENTITY);
+    const ix = createInitializeInstruction(feePayer.publicKey, ED25519, ED25519_IDENTITY);
     const tx = [ix];
     await sendTx(connection, tx, [feePayer]);
 
@@ -84,7 +100,7 @@ describe("vector-ed25519", () => {
       vectorPda,
       currentNonce,
       (nonce, pre, post) =>
-        signAdvanceInstructionEd25519(SIGNER_KEY, nonce, pre, post, feePayer.publicKey)
+        signAdvance(nonce, pre, post, feePayer.publicKey)
     );
   });
 
@@ -112,29 +128,16 @@ describe("vector-ed25519", () => {
       feePayer.publicKey,
       withdrawAmount
     );
-    const passthroughIx = createPassthroughInstruction(
-      ED25519,
-      ED25519_IDENTITY,
-      [withdrawSub]
-    );
-    const advanceIx = signAdvanceInstructionEd25519(
-      SIGNER_KEY,
-      currentNonce,
+    const passthroughIx = createPassthroughInstruction([{ scheme: ED25519, identity: ED25519_IDENTITY }], [withdrawSub]);
+    const advanceIx = signAdvance(currentNonce,
       [],
       [passthroughIx],
       feePayer.publicKey
     );
-    const tx = [advanceIx, passthroughIx];
+    const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
-    currentNonce = advanceVectorDigest(
-      ED25519,
-      currentNonce,
-      ED25519_IDENTITY,
-      [],
-      [passthroughIx],
-      feePayer.publicKey
-    );
+    currentNonce = advanceMessage([{ scheme: ED25519, identity: ED25519_IDENTITY, nonce: currentNonce }], [], [passthroughIx], feePayer.publicKey);
 
     const after = await connection.getAccountInfo(vectorPda);
     expect(after).not.toBeNull();
@@ -163,48 +166,42 @@ describe("vector-ed25519", () => {
       toPubkey: receiver,
       lamports: 2_000_000,
     });
-    const passthroughIx = createSystemPassthroughInstruction(
-      ED25519,
-      ED25519_IDENTITY,
-      [pay]
-    );
-    const advanceIx = signAdvanceInstructionEd25519(
-      SIGNER_KEY,
-      currentNonce,
+    const passthroughIx = createPassthroughInstruction([{ scheme: ED25519, identity: ED25519_IDENTITY, system: true }], [pay]);
+    const advanceIx = signAdvance(currentNonce,
       [],
       [passthroughIx],
       feePayer.publicKey
     );
-    await sendTx(connection, [advanceIx, passthroughIx], [feePayer]);
-    currentNonce = advanceVectorDigest(
-      ED25519,
-      currentNonce,
-      ED25519_IDENTITY,
-      [],
-      [passthroughIx],
-      feePayer.publicKey
-    );
+    await sendTx(connection, [...advanceIx, passthroughIx], [feePayer]);
+    currentNonce = advanceMessage([{ scheme: ED25519, identity: ED25519_IDENTITY, nonce: currentNonce }], [], [passthroughIx], feePayer.publicKey);
 
     expect(Number(await connection.getBalance(systemPda))).toBe(3_000_000);
     expect(Number(await connection.getBalance(receiver))).toBe(2_000_000);
   });
 
-  test("a signature past its validUntil slot is refused", async () => {
+  test("a signature lands through its validUntil slot, and is refused past it", async () => {
     const slot = BigInt(await connection.getSlot());
-    const passthroughIx = createPassthroughInstruction(ED25519, ED25519_IDENTITY, [
+    const passthroughIx = createPassthroughInstruction([{ scheme: ED25519, identity: ED25519_IDENTITY }], [
       createWithdrawSubinstruction(ED25519, ED25519_IDENTITY, feePayer.publicKey, 1n),
     ]);
-    const advanceIx = signAdvanceInstructionEd25519(
-      SIGNER_KEY,
-      currentNonce,
+    const advanceIx = signAdvance(currentNonce,
       [],
       [passthroughIx],
       feePayer.publicKey,
       slot - 1n
     );
     await expect(
-      sendTx(connection, [advanceIx, passthroughIx], [feePayer])
+      sendTx(connection, [...advanceIx, passthroughIx], [feePayer])
     ).rejects.toThrow(new RegExp(`custom program error: 0x${VectorError.Expired.toString(16)}`));
+
+    const live = signAdvance(currentNonce,
+      [],
+      [passthroughIx],
+      feePayer.publicKey,
+      slot + 1000n
+    );
+    await sendTx(connection, [...live, passthroughIx], [feePayer]);
+    currentNonce = new Uint8Array((await fetchVectorAccount(connection, ED25519, ED25519_IDENTITY)).nonce);
   });
 
   test("close vector account via advance", async () => {
@@ -213,19 +210,13 @@ describe("vector-ed25519", () => {
       ED25519_IDENTITY,
       feePayer.publicKey
     );
-    const passthroughIx = createPassthroughInstruction(
-      ED25519,
-      ED25519_IDENTITY,
-      [closeSub]
-    );
-    const advanceIx = signAdvanceInstructionEd25519(
-      SIGNER_KEY,
-      currentNonce,
+    const passthroughIx = createPassthroughInstruction([{ scheme: ED25519, identity: ED25519_IDENTITY }], [closeSub]);
+    const advanceIx = signAdvance(currentNonce,
       [],
       [passthroughIx],
       feePayer.publicKey
     );
-    const tx = [advanceIx, passthroughIx];
+    const tx = [...advanceIx, passthroughIx];
     await sendTx(connection, tx, [feePayer]);
 
     const info = await connection.getAccountInfo(vectorPda);

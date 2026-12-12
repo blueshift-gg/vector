@@ -1,24 +1,34 @@
 {
-  "headerLen": 76,
-  "schemes": [
-    { "id": 1, "signatureLen": 64, "identityLen": 32, "storedIdentityLen": 32, "nextKeyLen": 0 },
-    { "id": 2, "signatureLen": 65, "identityLen": 20, "storedIdentityLen": 20, "nextKeyLen": 0 },
-    { "id": 3, "signatureLen": 64, "identityLen": 33, "storedIdentityLen": 33, "nextKeyLen": 0 },
-    { "id": 4, "signatureLen": 666, "identityLen": 897, "storedIdentityLen": 1024, "nextKeyLen": 0 },
-    { "id": 5, "signatureLen": 2420, "identityLen": 1312, "storedIdentityLen": 21856, "nextKeyLen": 0 },
-    { "id": 6, "signatureLen": 849, "identityLen": 41, "storedIdentityLen": 41, "nextKeyLen": 41 },
-    { "id": 7, "signatureLen": 1037, "identityLen": 41, "storedIdentityLen": 45, "nextKeyLen": 41 }
-  ],
+  "programId": "vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV",
+  "headerLen": 112,
+  "nonceAccountLen": 72,
+  "maxDataIncrease": 10240,
+  "maxPassthroughSigners": 16,
+  "initializeDiscriminator": 2,
+  "closeDiscriminator": 4,
+  "closeNonceDiscriminator": 6,
+  "initializeNonceDiscriminator": 5,
+  "mldsa44IdentityLen": 21856,
+  "falcon512PublicKeyLen": 897,
+  "falcon512IdentityLen": 1024,
+  "falcon512SignatureLen": 666,
+  "xmssPublicKeyLen": 41,
+  "verifiers": {
+    "ed25519": "7x4nUXXKCHCfg6zCM2eHXcBYFVs7kJWkWqVX5EAR3sNf",
+    "mldsa44": "8pDjwAqThtE93dqcF4oa9ijsnQyiZV7qBcTuqJ6Hh59x",
+    "falcon512": "EziKVYLrMyDsHi8TLtKD6LQEkwAEa8eyCrywGJAL2CfJ",
+    "secp256k1": "7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV",
+    "eip191": "2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3",
+    "winternitz": "9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv",
+    "xmss": "DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P"
+  },
   "errors": {
     "NotTopLevel": 0,
     "NotAdvanced": 1,
-    "KeyReused": 2,
-    "LeafUsed": 3,
-    "TreeExhausted": 4,
-    "ForeignNonce": 5,
-    "KeyRotates": 6,
-    "FreshNonce": 7,
-    "FreshVector": 8,
-    "Expired": 9
+    "ForeignNonce": 2,
+    "FreshNonce": 3,
+    "FreshVector": 4,
+    "Expired": 5,
+    "ListedTwice": 6
   }
 }

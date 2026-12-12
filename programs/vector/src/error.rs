@@ -13,28 +13,18 @@ pub enum VectorError {
     /// `Passthrough`: no `Advance` comes earlier, or the first one does not
     /// list a signer.
     NotAdvanced,
-    /// Winternitz: the next key is the key that just signed.
-    KeyReused,
-    /// XMSS: the signature's leaf has signed before.
-    LeafUsed,
-    /// XMSS: the tree's last leaf signed, and the key was not replaced.
-    TreeExhausted,
-    /// `Advance` or `Close`: the nonce account belongs to another vector.
+    /// `Advance` or `CloseNonce`: the nonce account belongs to another vector.
     ForeignNonce,
-    /// `InitializeNonce` for a Winternitz or XMSS vector: it signs over its
-    /// own nonce only, as two nonces in flight would be two signatures by
-    /// one key.
-    KeyRotates,
-    /// `Advance` or `Close`: the nonce account was created in this slot. It
-    /// signs and closes from the next, so it is never created again at a
-    /// nonce it held.
+    /// `Advance` or `CloseNonce`: the nonce account was created in this slot.
+    /// `NonceAccount::borrow` says why it waits for the next.
     FreshNonce,
-    /// `Close`: the vector account was created in this slot. It closes from
-    /// the next, so an account closed and created again never starts from a
-    /// nonce it held before.
+    /// `Close`: the vector account was created in this slot. `Close` says why
+    /// it waits for the next.
     FreshVector,
     /// `Advance`: the transaction's `valid_until` slot has passed.
     Expired,
+    /// `Advance`: an account is listed twice.
+    ListedTwice,
 }
 
 impl From<VectorError> for ProgramError {

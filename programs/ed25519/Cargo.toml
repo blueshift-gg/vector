@@ -1,0 +1,21 @@
+[package]
+name = "vector-ed25519"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ed25519 verifier for Vector accounts"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+no-entrypoint = []
+
+[dependencies]
+pinocchio = { workspace = true }
+solana-address = { workspace = true, features = ["decode"] }
+brine-ed25519 = { workspace = true }
+vector-verifier = { workspace = true }
+
+[lints]
+workspace = true

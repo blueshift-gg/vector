@@ -2,6 +2,17 @@ import { expect, test } from "vitest";
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { readFileSync } from "fs";
 import {
+  CLOSE_DISCRIMINATOR,
+  CLOSE_NONCE_DISCRIMINATOR,
+  FALCON512_IDENTITY_LEN,
+  FALCON512_PUBLIC_KEY_LEN,
+  FALCON512_SIGNATURE_LEN,
+  INITIALIZE_DISCRIMINATOR,
+  INITIALIZE_NONCE_DISCRIMINATOR,
+  MAX_PASSTHROUGH_SIGNERS,
+  MAX_PERMITTED_DATA_INCREASE,
+  MLDSA44_IDENTITY_LEN,
+  XMSS_PUBLIC_KEY_LEN,
   createInitializeNonceInstruction,
   createPassthroughInstruction,
   NONCE_ACCOUNT_LEN,
@@ -26,8 +37,31 @@ test("the SDK's numbers are the program's", () => {
     readFileSync(new URL("../../../fixtures/program.json", import.meta.url), "utf8")
   );
   expect({
+    programId: PROGRAM_ID.toBase58(),
     headerLen: VECTOR_HEADER_LEN,
-    schemes: [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS],
+    nonceAccountLen: NONCE_ACCOUNT_LEN,
+    maxDataIncrease: MAX_PERMITTED_DATA_INCREASE,
+    maxPassthroughSigners: MAX_PASSTHROUGH_SIGNERS,
+    initializeDiscriminator: INITIALIZE_DISCRIMINATOR,
+    closeDiscriminator: CLOSE_DISCRIMINATOR,
+    closeNonceDiscriminator: CLOSE_NONCE_DISCRIMINATOR,
+    initializeNonceDiscriminator: INITIALIZE_NONCE_DISCRIMINATOR,
+    mldsa44IdentityLen: MLDSA44_IDENTITY_LEN,
+    falcon512PublicKeyLen: FALCON512_PUBLIC_KEY_LEN,
+    falcon512IdentityLen: FALCON512_IDENTITY_LEN,
+    falcon512SignatureLen: FALCON512_SIGNATURE_LEN,
+    xmssPublicKeyLen: XMSS_PUBLIC_KEY_LEN,
+    verifiers: Object.fromEntries(
+      Object.entries({
+        ed25519: ED25519,
+        mldsa44: MLDSA44,
+        falcon512: FALCON512,
+        secp256k1: SECP256K1,
+        eip191: EIP191,
+        winternitz: WINTERNITZ,
+        xmss: XMSS,
+      }).map(([name, scheme]) => [name, scheme.toBase58()])
+    ),
     errors: Object.fromEntries(
       Object.entries(VectorError).filter(([, code]) => typeof code === "number")
     ),
@@ -46,7 +80,7 @@ test("passthrough preserves external signers", () => {
     ],
     data: new Uint8Array(),
   });
-  const outer = createPassthroughInstruction(ED25519, identity, [nested]);
+  const outer = createPassthroughInstruction([{ scheme: ED25519, identity }], [nested]);
   expect(outer.keys.slice(3)).toEqual([
     { pubkey: pda, isSigner: false, isWritable: false },
     { pubkey: cosigner, isSigner: true, isWritable: true },
