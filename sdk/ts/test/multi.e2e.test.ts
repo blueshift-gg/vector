@@ -146,7 +146,11 @@ describe("vector-multi", () => {
   // no signer signs it, so the same signatures land under any limit that
   // covers them. Ed25519, secp256k1 and Falcon-512 take about 300K.
   test("Falcon-512 with other signers: the compute limit is not signed", async () => {
-    await sendTx(connection, initialize(feePayer.publicKey, DAVE), [feePayer]);
+    // A limit that is undefined is the default, not none: this would load no account.
+    await sendTx(connection, initialize(feePayer.publicKey, DAVE), [feePayer], {
+      computeUnitLimit: undefined,
+      loadedAccountsDataSizeLimit: undefined,
+    });
     const before = await nonceOf(dave);
     const { instructions, nextNonce } = await execute({
       signers: [

@@ -5,7 +5,7 @@
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 
 import { PROGRAM_ID, VectorInstruction } from "./account.js";
-import { view } from "./bytes.js";
+import { fits, view } from "./bytes.js";
 
 /**
  * Build an `initializeNonce`: make `nonceAccount` a nonce account of `vector`.
@@ -76,7 +76,7 @@ export function createWithdrawInstruction(
 ): TransactionInstruction {
   const data = new Uint8Array(1 + 8);
   data[0] = VectorInstruction.Withdraw;
-  view(data).setBigUint64(1, lamports, true);
+  view(data).setBigUint64(1, fits(64, lamports, "lamports"), true);
   return new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [

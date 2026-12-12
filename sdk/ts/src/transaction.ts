@@ -34,12 +34,6 @@ export type V1Limits = {
   priorityFeeLamports?: bigint;
 };
 
-// The most a transaction may request: 64 MiB of account data.
-const DEFAULT_LIMITS = {
-  computeUnitLimit: 1_400_000,
-  loadedAccountsDataSizeLimit: 64 * 1024 * 1024,
-};
-
 /**
  * Build an unsigned V1 transaction of `instructions`, paid by `feePayer`,
  * with the highest limits unless `limits` says otherwise. Sign it
@@ -56,10 +50,16 @@ export function createV1Transaction(params: {
   limits?: V1Limits;
 }): VersionedTransaction {
   const { feePayer, instructions, recentBlockhash, limits } = params;
+  // The most a transaction may request, for a limit that is left out or undefined.
+  const {
+    computeUnitLimit = 1_400_000,
+    loadedAccountsDataSizeLimit = 64 * 1024 * 1024,
+    ...others
+  } = limits ?? {};
   const message = new TransactionMessage({
     payerKey: feePayer,
     instructions,
     recentBlockhash: recentBlockhash as TransactionMessage["recentBlockhash"],
-  }).compileToV1Message({ ...DEFAULT_LIMITS, ...limits });
+  }).compileToV1Message({ computeUnitLimit, loadedAccountsDataSizeLimit, ...others });
   return new VersionedTransaction(message);
 }

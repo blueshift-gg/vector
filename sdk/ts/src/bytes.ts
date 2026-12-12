@@ -16,5 +16,12 @@ export function exactly(length: number, bytes: Uint8Array, what: string): Uint8A
   return bytes;
 }
 
+/** `value`, which came from the caller, if it fits: a `DataView` would write another number. */
+export function fits(bits: number, value: bigint | number, what: string): bigint {
+  const integer = BigInt(value);
+  if (integer !== BigInt.asUintN(bits, integer)) throw new Error(`${what} must fit a u${bits}`);
+  return integer;
+}
+
 /** Whether a nonce is zero: that of an account that is not finished. */
 export const isZero = (nonce: Uint8Array) => nonce.every((byte) => byte === 0);
