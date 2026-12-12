@@ -72,7 +72,7 @@ fn instruction_json(instruction: &Instruction) -> Value {
 
 /// Everything about one signer that follows from its key and nonce.
 struct Signer {
-    scheme: Address,
+    verifier: Address,
     identity: Vec<u8>,
     nonce: [u8; 32],
     next_key: Vec<u8>,
@@ -80,7 +80,7 @@ struct Signer {
 
 impl Signer {
     fn is_ed25519(&self) -> bool {
-        self.scheme == ED25519
+        self.verifier == ED25519
     }
 }
 
@@ -123,7 +123,7 @@ impl Setup {
                 let listed = AdvanceSigner {
                     nonce_account: signer.is_ed25519().then_some(self.nonce_account),
                     next_key: &signer.next_key,
-                    ..AdvanceSigner::new(&signer.scheme, &signer.identity)
+                    ..AdvanceSigner::new(&signer.verifier, &signer.identity)
                 };
                 let nonce = match signer.is_ed25519() {
                     true => signed_nonce(&self.nonce_account_nonce, &signer.nonce),
@@ -150,7 +150,7 @@ impl Setup {
             .map(|signer| {
                 let listed = AdvanceSigner {
                     next_key: &signer.next_key,
-                    ..AdvanceSigner::new(&signer.scheme, &signer.identity)
+                    ..AdvanceSigner::new(&signer.verifier, &signer.identity)
                 };
                 let signers = [(listed, signer.nonce)];
                 advance_message(&signers, &[], &post, Some(&self.fee_payer), None)
@@ -180,13 +180,13 @@ impl Setup {
             "advance": instruction_json(&advance),
             "message": hex(&message),
             "signers": signers.iter().enumerate().map(|(i, signer)| {
-                let (vector, bump) = find_vector_pda(&signer.scheme, &signer.identity);
+                let (vector, bump) = find_vector_pda(&signer.verifier, &signer.identity);
                 json!({
-                    "verifier": signer.scheme.to_string(),
+                    "verifier": signer.verifier.to_string(),
                     "identity": hex(&signer.identity),
                     "vector": vector.to_string(),
                     "bump": bump,
-                    "seed": hex(&vector_seed(&signer.scheme, &signer.identity)),
+                    "seed": hex(&vector_seed(&signer.verifier, &signer.identity)),
                     "systemPda": find_system_pda(&vector).0.to_string(),
                     "nonce": hex(&signer.nonce),
                     "nextKey": hex(&signer.next_key),
@@ -240,8 +240,8 @@ fn regenerate_vectors() {
         .zip(identities)
         .zip(next_keys)
         .enumerate()
-        .map(|(i, ((scheme, identity), next_key))| Signer {
-            scheme: *scheme,
+        .map(|(i, ((verifier, identity), next_key))| Signer {
+            verifier: *verifier,
             identity,
             nonce: [0x10 + i as u8; 32],
             next_key,
@@ -306,10 +306,10 @@ fn vectors_are_what_the_program_and_sdk_compute() {
     let signers: Vec<Signer> = listed
         .iter()
         .zip(SCHEMES)
-        .map(|(signer, scheme)| {
-            assert_eq!(address(&signer["verifier"]), scheme);
+        .map(|(signer, verifier)| {
+            assert_eq!(address(&signer["verifier"]), verifier);
             Signer {
-                scheme,
+                verifier,
                 identity: unhex(&signer["identity"]),
                 nonce: unhex(&signer["nonce"]).try_into().unwrap(),
                 next_key: unhex(&signer["nextKey"]),
@@ -344,13 +344,13 @@ fn vectors_are_what_the_program_and_sdk_compute() {
     let mut accounts: Vec<(Address, Account)> = signers
         .iter()
         .map(|signer| {
-            let (vector, _) = find_vector_pda(&signer.scheme, &signer.identity);
+            let (vector, _) = find_vector_pda(&signer.verifier, &signer.identity);
             let account = build_vector_account(
                 signer.nonce,
-                &signer.scheme,
+                &signer.verifier,
                 &signer.identity,
                 1_000_000_000,
-                &stored(&signer.scheme, &signer.identity),
+                &stored(&signer.verifier, &signer.identity),
             );
             (vector, account)
         })

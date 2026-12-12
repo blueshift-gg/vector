@@ -24,17 +24,17 @@ use crate::{
 /// Data: `[VectorInstruction::Initialize, ...identity]`.
 pub fn create_initialize_instruction(
     payer: &Address,
-    scheme: &Address,
+    verifier: &Address,
     identity: &[u8],
 ) -> Instruction {
-    let (vector, _bump) = find_vector_pda(scheme, identity);
+    let (vector, _bump) = find_vector_pda(verifier, identity);
     Instruction {
         program_id: ID,
         accounts: vec![
             AccountMeta::new(*payer, true),
             AccountMeta::new(vector, false),
             AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
-            AccountMeta::new_readonly(*scheme, false),
+            AccountMeta::new_readonly(*verifier, false),
         ],
         data: [&[VectorInstruction::Initialize as u8], identity].concat(),
     }
@@ -49,11 +49,11 @@ pub fn create_initialize_instruction(
 /// a call, but for the last.
 pub fn create_initialize_instructions(
     payer: &Address,
-    scheme: &Address,
+    verifier: &Address,
     key: &[u8],
     identity_len: usize,
 ) -> Vec<Instruction> {
-    let first = create_initialize_instruction(payer, scheme, key);
+    let first = create_initialize_instruction(payer, verifier, key);
     let mut later = first.clone();
     later.data.truncate(1);
 
@@ -81,7 +81,7 @@ pub fn create_initialize_instructions(
 /// that signs next.
 #[derive(Clone, Copy, Debug)]
 pub struct AdvanceSigner<'a> {
-    pub scheme: &'a Address,
+    pub verifier: &'a Address,
     /// The identity the account was created with.
     pub identity: &'a [u8],
     /// A nonce account of the vector, whose nonce this
@@ -93,9 +93,9 @@ pub struct AdvanceSigner<'a> {
 
 impl<'a> AdvanceSigner<'a> {
     /// A signer whose key never changes.
-    pub fn new(scheme: &'a Address, identity: &'a [u8]) -> Self {
+    pub fn new(verifier: &'a Address, identity: &'a [u8]) -> Self {
         Self {
-            scheme,
+            verifier,
             identity,
             nonce_account: None,
             next_key: &[],
@@ -130,9 +130,9 @@ pub fn create_advance_instructions(
     signed
         .iter()
         .map(|(signer, signature)| {
-            let (vector, _) = find_vector_pda(signer.scheme, signer.identity);
+            let (vector, _) = find_vector_pda(signer.verifier, signer.identity);
             Instruction {
-                program_id: *signer.scheme,
+                program_id: *signer.verifier,
                 accounts: vec![
                     AccountMeta::new_readonly(vector, false),
                     AccountMeta::new_readonly(Address::from(*message), false),
@@ -193,7 +193,7 @@ pub(crate) fn advance_instruction(
 ) -> Instruction {
     let mut accounts = Vec::with_capacity(signers.len() + 1);
     for signer in signers {
-        let (vector, _) = find_vector_pda(signer.scheme, signer.identity);
+        let (vector, _) = find_vector_pda(signer.verifier, signer.identity);
         accounts.push(AccountMeta::new(vector, false));
         if let Some(nonce_account) = signer.nonce_account {
             accounts.push(AccountMeta::new(nonce_account, false));
@@ -214,7 +214,7 @@ pub(crate) fn advance_instruction(
 /// System `Transfer`.
 #[derive(Clone, Copy, Debug)]
 pub struct PassthroughSigner<'a> {
-    pub scheme: &'a Address,
+    pub verifier: &'a Address,
     /// The key the account was created with.
     pub identity: &'a [u8],
     /// Sign as the account's system PDA instead of the account.
@@ -223,18 +223,18 @@ pub struct PassthroughSigner<'a> {
 
 impl<'a> PassthroughSigner<'a> {
     /// The vector account signs.
-    pub fn vector(scheme: &'a Address, identity: &'a [u8]) -> Self {
+    pub fn vector(verifier: &'a Address, identity: &'a [u8]) -> Self {
         Self {
-            scheme,
+            verifier,
             identity,
             system: false,
         }
     }
 
     /// The account's system PDA signs.
-    pub fn system(scheme: &'a Address, identity: &'a [u8]) -> Self {
+    pub fn system(verifier: &'a Address, identity: &'a [u8]) -> Self {
         Self {
-            scheme,
+            verifier,
             identity,
             system: true,
         }
@@ -270,7 +270,7 @@ pub fn create_passthrough_instruction(
     let mut data = vec![VectorInstruction::Passthrough as u8, signers.len() as u8];
     let mut addresses = Vec::with_capacity(signers.len());
     for signer in signers {
-        let (vector, _) = find_vector_pda(signer.scheme, signer.identity);
+        let (vector, _) = find_vector_pda(signer.verifier, signer.identity);
         accounts.push(AccountMeta::new_readonly(vector, false));
         data.push(signer.system as u8);
         addresses.push(if signer.system {
@@ -339,11 +339,11 @@ pub fn create_initialize_nonce_instruction(
 /// [`create_passthrough_instruction`]. On its own it fails: only a
 /// passthrough makes the vector account a signer.
 pub fn create_close_subinstruction(
-    scheme: &Address,
+    verifier: &Address,
     identity: &[u8],
     close_to: &Address,
 ) -> Instruction {
-    let (vector_pda, _bump) = find_vector_pda(scheme, identity);
+    let (vector_pda, _bump) = find_vector_pda(verifier, identity);
     Instruction {
         program_id: ID,
         accounts: vec![
@@ -359,12 +359,12 @@ pub fn create_close_subinstruction(
 /// the lamports of one of the vector's nonce accounts go to `close_to`, and
 /// it is removed.
 pub fn create_close_nonce_subinstruction(
-    scheme: &Address,
+    verifier: &Address,
     identity: &[u8],
     nonce_account: &Address,
     close_to: &Address,
 ) -> Instruction {
-    let (vector_pda, _bump) = find_vector_pda(scheme, identity);
+    let (vector_pda, _bump) = find_vector_pda(verifier, identity);
     Instruction {
         program_id: ID,
         accounts: vec![
@@ -379,12 +379,12 @@ pub fn create_close_nonce_subinstruction(
 /// Build a `withdraw` instruction to run inside a
 /// [`create_passthrough_instruction`], like [`create_close_subinstruction`].
 pub fn create_withdraw_subinstruction(
-    scheme: &Address,
+    verifier: &Address,
     identity: &[u8],
     receiver: &Address,
     lamports: u64,
 ) -> Instruction {
-    let (vector_pda, _bump) = find_vector_pda(scheme, identity);
+    let (vector_pda, _bump) = find_vector_pda(verifier, identity);
     let mut data = Vec::with_capacity(1 + 8);
     data.push(VectorInstruction::Withdraw as u8);
     data.extend_from_slice(&lamports.to_le_bytes());

@@ -142,7 +142,7 @@ export async function sendTx(
 export async function splMintAuthorityRoundTrip(
   connection: Connection,
   feePayer: Keypair,
-  scheme: PublicKey,
+  verifier: PublicKey,
   identity: Uint8Array,
   vectorPda: PublicKey,
   currentNonce: Uint8Array,
@@ -218,7 +218,7 @@ export async function splMintAuthorityRoundTrip(
   //    `extraPreInstructions` are committed to as pre-instructions and
   //    must appear before `advance` in the actual transaction in the
   //    same order.
-  const passthroughIx = createPassthroughInstruction([{ scheme: scheme, identity }], [pdaToEoa]);
+  const passthroughIx = createPassthroughInstruction([{ verifier: verifier, identity }], [pdaToEoa]);
   const postIxs = [passthroughIx, mintToIx, eoaToPda];
   const advanceIxs = signAdvance(currentNonce, extraPreInstructions, postIxs);
   await sendTx(
@@ -228,9 +228,9 @@ export async function splMintAuthorityRoundTrip(
   );
 
   // 5. Verify: nonce advanced to the message, tokens minted, authority back.
-  const nextNonce = advanceMessage([{ scheme: scheme, identity, nonce: currentNonce }], extraPreInstructions, postIxs, feePayer.publicKey);
+  const nextNonce = advanceMessage([{ verifier: verifier, identity, nonce: currentNonce }], extraPreInstructions, postIxs, feePayer.publicKey);
 
-  const account = await fetchVectorAccount(connection, scheme, identity);
+  const account = await fetchVectorAccount(connection, verifier, identity);
   expect(Buffer.from(account.nonce)).toEqual(Buffer.from(nextNonce));
 
   const tokenInfo = await getAccount(connection, destination);
@@ -253,7 +253,7 @@ export async function splMintAuthorityRoundTrip(
  */
 export function describeScheme(
   name: string,
-  scheme: PublicKey,
+  verifier: PublicKey,
   identity: Uint8Array,
   sign: (message: Uint8Array) => Uint8Array
 ): void {
@@ -261,7 +261,7 @@ export function describeScheme(
     let connection: Connection;
     let feePayer: Keypair;
     let currentNonce: Uint8Array;
-    const [vectorPda, vectorBump] = findVectorPda(scheme, identity);
+    const [vectorPda, vectorBump] = findVectorPda(verifier, identity);
 
     /** A signed advance at the current nonce, and the nonce it moves to. */
     const signAdvance = (
@@ -269,9 +269,9 @@ export function describeScheme(
       post: TransactionInstruction[],
       nonce = currentNonce
     ) =>
-      signAdvanceInstructions({ scheme, identity, nonce }, sign, pre, post, feePayer.publicKey);
+      signAdvanceInstructions({ verifier, identity, nonce }, sign, pre, post, feePayer.publicKey);
     const nextNonce = (post: TransactionInstruction[]) =>
-      advanceMessage([{ scheme, identity, nonce: currentNonce }], [], post, feePayer.publicKey);
+      advanceMessage([{ verifier, identity, nonce: currentNonce }], [], post, feePayer.publicKey);
 
     beforeAll(async () => {
       connection = new Connection(RPC_URL, { commitment: "confirmed", wsEndpoint: WS_URL });
@@ -285,11 +285,11 @@ export function describeScheme(
     test(`initialize ${name} vector account`, async () => {
       await sendTx(
         connection,
-        [createInitializeInstruction(feePayer.publicKey, scheme, identity)],
+        [createInitializeInstruction(feePayer.publicKey, verifier, identity)],
         [feePayer]
       );
 
-      const account = await fetchVectorAccount(connection, scheme, identity);
+      const account = await fetchVectorAccount(connection, verifier, identity);
       expect(account.bump).toBe(vectorBump);
       currentNonce = new Uint8Array(account.nonce);
     });
@@ -300,7 +300,7 @@ export function describeScheme(
       await sendTx(connection, signAdvance([], []), [feePayer]);
       currentNonce = nextNonce([]);
 
-      const account = await fetchVectorAccount(connection, scheme, identity);
+      const account = await fetchVectorAccount(connection, verifier, identity);
       expect(account.nonce).toEqual(currentNonce);
     });
 
@@ -308,7 +308,7 @@ export function describeScheme(
       currentNonce = await splMintAuthorityRoundTrip(
         connection,
         feePayer,
-        scheme,
+        verifier,
         identity,
         vectorPda,
         currentNonce,
@@ -334,8 +334,8 @@ export function describeScheme(
       const amount = 1_000n;
 
       const passthrough = createPassthroughInstruction(
-        [{ scheme, identity }],
-        [createWithdrawSubinstruction(scheme, identity, feePayer.publicKey, amount)]
+        [{ verifier, identity }],
+        [createWithdrawSubinstruction(verifier, identity, feePayer.publicKey, amount)]
       );
       await sendTx(connection, [...signAdvance([], [passthrough]), passthrough], [feePayer]);
       currentNonce = nextNonce([passthrough]);
@@ -346,8 +346,8 @@ export function describeScheme(
 
     test(`close ${name} vector account via advance`, async () => {
       const passthrough = createPassthroughInstruction(
-        [{ scheme, identity }],
-        [createCloseSubinstruction(scheme, identity, feePayer.publicKey)]
+        [{ verifier, identity }],
+        [createCloseSubinstruction(verifier, identity, feePayer.publicKey)]
       );
       await sendTx(connection, [...signAdvance([], [passthrough]), passthrough], [feePayer]);
 

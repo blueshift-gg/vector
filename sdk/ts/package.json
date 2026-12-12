@@ -12,9 +12,9 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./scheme": {
-      "types": "./dist/scheme.d.ts",
-      "import": "./dist/scheme.js"
+    "./account": {
+      "types": "./dist/account.d.ts",
+      "import": "./dist/account.js"
     },
     "./instructions": {
       "types": "./dist/instructions.d.ts",

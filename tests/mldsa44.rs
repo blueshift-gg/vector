@@ -553,7 +553,7 @@ fn advance_round_trips_spl_mint_authority() {
     let identity = pk;
     Key {
         name: "mldsa44",
-        scheme: &MLDSA44,
+        verifier: &MLDSA44,
         identity: &identity,
         sign: &|message| sign(message, &sk).to_vec(),
     }

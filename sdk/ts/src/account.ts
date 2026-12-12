@@ -1,6 +1,5 @@
 /**
- * What every scheme shares: the account header and PDA
- * derivation.
+ * What every account shares: the header and PDA derivation.
  */
 import { Connection, PublicKey } from "@solana/web3.js";
 
@@ -86,23 +85,23 @@ export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
 // ── PDA ──────────────────────────────────────────────────────────────
 
 /**
- * The PDA seed of the account of `scheme` and `identity`: the SHA-256 of
+ * The PDA seed of the account of `verifier` and `identity`: the SHA-256 of
  * the verifier and the identity.
  */
-export function vectorSeed(scheme: PublicKey, identity: Uint8Array): Uint8Array {
-  return sha256(scheme.toBytes(), identity);
+export function vectorSeed(verifier: PublicKey, identity: Uint8Array): Uint8Array {
+  return sha256(verifier.toBytes(), identity);
 }
 
 /**
- * Derive `(vector_pda, bump)` for a scheme and the identity its account is
+ * Derive `(vector_pda, bump)` for a verifier and the identity its account is
  * created with: what the account first stores after its header. Seeds:
  * `["vector", sha256(verifier || identity)]`.
  */
 export function findVectorPda(
-  scheme: PublicKey,
+  verifier: PublicKey,
   identity: Uint8Array
 ): [PublicKey, number] {
-  return findProgramAddressSync([VECTOR_PDA_SEED, vectorSeed(scheme, identity)], PROGRAM_ID);
+  return findProgramAddressSync([VECTOR_PDA_SEED, vectorSeed(verifier, identity)], PROGRAM_ID);
 }
 
 /**
@@ -188,10 +187,10 @@ function findProgramAddressSync(
  */
 export async function fetchVectorAccount(
   connection: Connection,
-  scheme: PublicKey,
+  verifier: PublicKey,
   identity: Uint8Array
 ): Promise<VectorAccount> {
-  const [pda] = findVectorPda(scheme, identity);
+  const [pda] = findVectorPda(verifier, identity);
   const info = await connection.getAccountInfo(pda);
   if (!info) {
     throw new Error("Vector account not found");

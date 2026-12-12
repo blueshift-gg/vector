@@ -11,9 +11,9 @@ pub const INSTRUCTIONS_SYSVAR_ID: Address = address!("Sysvar1nstructions11111111
 
 /// The PDA seed of the account of `verifier` and `identity`: the SHA-256 of
 /// the verifier and the identity.
-pub fn vector_seed(scheme: &Address, identity: &[u8]) -> [u8; 32] {
+pub fn vector_seed(verifier: &Address, identity: &[u8]) -> [u8; 32] {
     Sha256::new()
-        .chain_update(scheme)
+        .chain_update(verifier)
         .chain_update(identity)
         .finalize()
         .into()
@@ -22,8 +22,8 @@ pub fn vector_seed(scheme: &Address, identity: &[u8]) -> [u8; 32] {
 /// Derive the canonical `(vector_pda, bump)` for a verifier and the identity
 /// its account is created with: what the account first stores after its
 /// header. Seeds: `["vector", sha256(verifier || identity)]`.
-pub fn find_vector_pda(scheme: &Address, identity: &[u8]) -> (Address, u8) {
-    Address::find_program_address(&[VECTOR_SEED, &vector_seed(scheme, identity)], &ID)
+pub fn find_vector_pda(verifier: &Address, identity: &[u8]) -> (Address, u8) {
+    Address::find_program_address(&[VECTOR_SEED, &vector_seed(verifier, identity)], &ID)
 }
 
 /// The nonce a signer signs over a nonce account, in place of its vector's

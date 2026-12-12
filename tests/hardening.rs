@@ -452,22 +452,22 @@ fn initialize_refuses_the_zero_verifier() {
     let payer = Address::new_unique();
     let nobody = Address::default();
     let key = ed25519_pubkey(&SigningKey::from_bytes(&[5; 32]));
-    for (scheme, expected) in [
+    for (verifier, expected) in [
         (
             &nobody,
             mollusk_svm::result::ProgramResult::Failure(ProgramError::IncorrectProgramId),
         ),
         (&ED25519, mollusk_svm::result::ProgramResult::Success),
     ] {
-        let init = create_initialize_instruction(&payer, scheme, &key);
-        let (vector, _) = find_vector_pda(scheme, &key);
+        let init = create_initialize_instruction(&payer, verifier, &key);
+        let (vector, _) = find_vector_pda(verifier, &key);
         let accounts = [
             (payer, Account::new(1_000_000_000, 0, &system)),
             (vector, Account::default()),
             (system, system_account.clone()),
             (
-                *scheme,
-                mollusk_svm::program::create_program_account_loader_v3(scheme),
+                *verifier,
+                mollusk_svm::program::create_program_account_loader_v3(verifier),
             ),
         ];
         let result = mollusk().process_instruction(&init, &accounts);

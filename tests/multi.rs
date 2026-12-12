@@ -36,14 +36,14 @@ impl World {
         let bob = SigningKey::from_bytes(&[2; 32]);
         let receiver = Address::new_unique();
         let mut accounts = vec![(receiver, Account::new(1_000_000, 0, &Address::default()))];
-        for (scheme, identity) in [
+        for (verifier, identity) in [
             (&ED25519, ed25519_pubkey(&alice).to_vec()),
             (&ED25519, ed25519_pubkey(&bob).to_vec()),
         ] {
-            let (vector, _) = find_vector_pda(scheme, &identity);
+            let (vector, _) = find_vector_pda(verifier, &identity);
             accounts.push((
                 vector,
-                build_vector_account(NONCE, scheme, &identity, FUNDS, &identity),
+                build_vector_account(NONCE, verifier, &identity, FUNDS, &identity),
             ));
         }
         Self {
@@ -56,9 +56,12 @@ impl World {
     }
 
     /// A `Passthrough` withdrawing `lamports` from the account to the receiver.
-    fn withdraw(&self, scheme: &Address, identity: &[u8], lamports: u64) -> Instruction {
-        let withdraw = create_withdraw_subinstruction(scheme, identity, &self.receiver, lamports);
-        create_passthrough_instruction(&[PassthroughSigner::vector(scheme, identity)], &[withdraw])
+    fn withdraw(&self, verifier: &Address, identity: &[u8], lamports: u64) -> Instruction {
+        let withdraw = create_withdraw_subinstruction(verifier, identity, &self.receiver, lamports);
+        create_passthrough_instruction(
+            &[PassthroughSigner::vector(verifier, identity)],
+            &[withdraw],
+        )
     }
 
     /// Alice and Bob sign one `Advance`; each then withdraws from their own

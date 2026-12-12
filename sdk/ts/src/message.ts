@@ -100,7 +100,7 @@ export function advanceMessage(
 /**
  * Sign an advance with one key: its `Verify`, then the advance, to put
  * together after `preInstructions`. `sign` signs the advance's message as
- * the signer's scheme does: `signMessageEd25519` and the like, bound to a
+ * the signer's verifier checks it: `signMessageEd25519` and the like, bound to a
  * key, or the caller's own signer. Put any passthrough among
  * `preInstructions` or `postInstructions`, so the signature covers it.
  * `validUntil` is the last slot it may land in; without one it never expires.

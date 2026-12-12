@@ -119,8 +119,8 @@ describe("vector-multi", () => {
 
     const passthrough = createPassthroughInstruction(
       [
-        { scheme: ED25519, identity: ALICE },
-        { scheme: SECP256K1, identity: BOB },
+        { verifier: ED25519, identity: ALICE },
+        { verifier: SECP256K1, identity: BOB },
       ],
       [
         createWithdrawSubinstruction(ED25519, ALICE, feePayer.publicKey, 1_000n),
@@ -130,13 +130,13 @@ describe("vector-multi", () => {
     // Each with the nonce it signs over: Alice over her nonce account.
     const signers = [
       {
-        scheme: ED25519,
+        verifier: ED25519,
         identity: ALICE,
         nonceAccount: nonceAccount.publicKey,
         nonce: signedNonce(nonce.nonce, alice.nonce),
       },
-      { scheme: SECP256K1, identity: BOB, nonce: bob.nonce },
-      { scheme: EIP191, identity: CAROL, nonce: carol.nonce },
+      { verifier: SECP256K1, identity: BOB, nonce: bob.nonce },
+      { verifier: EIP191, identity: CAROL, nonce: carol.nonce },
     ];
     // The one message every key signs.
     const message = advanceMessage(signers, [], [passthrough], feePayer.publicKey);
@@ -170,11 +170,11 @@ describe("vector-multi", () => {
 
   test("the vector closes its nonce account", async () => {
     const { nonce } = await fetchVectorAccount(connection, ED25519, ALICE);
-    const close = createPassthroughInstruction([{ scheme: ED25519, identity: ALICE }], [
+    const close = createPassthroughInstruction([{ verifier: ED25519, identity: ALICE }], [
       createCloseNonceSubinstruction(ED25519, ALICE, nonceAccount.publicKey, feePayer.publicKey),
     ]);
     const advance = signAdvanceInstructions(
-      { scheme: ED25519, identity: ALICE, nonce },
+      { verifier: ED25519, identity: ALICE, nonce },
       (message) => signMessageEd25519(ALICE_KEY, message),
       [],
       [close],
@@ -197,9 +197,9 @@ describe("vector-multi", () => {
       fetchVectorAccount(connection, FALCON512, DAVE),
     ]);
     const signers = [
-      { scheme: ED25519, identity: ALICE, nonce: alice.nonce },
-      { scheme: SECP256K1, identity: BOB, nonce: bob.nonce },
-      { scheme: FALCON512, identity: DAVE, nonce: dave.nonce },
+      { verifier: ED25519, identity: ALICE, nonce: alice.nonce },
+      { verifier: SECP256K1, identity: BOB, nonce: bob.nonce },
+      { verifier: FALCON512, identity: DAVE, nonce: dave.nonce },
     ];
     const message = advanceMessage(signers, [], [], feePayer.publicKey);
     const advance = createAdvanceInstructions(message, [

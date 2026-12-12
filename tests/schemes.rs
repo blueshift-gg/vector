@@ -35,14 +35,14 @@ const SCHEMES: [(&str, Address); 7] = [
     ("xmss", XMSS),
 ];
 
-/// `Initialize` of `KEY` under `scheme`, on the account at `address`.
+/// `Initialize` of `KEY` under `verifier`, on the account at `address`.
 fn initialize(
-    scheme: &Address,
+    verifier: &Address,
     address: Option<Address>,
 ) -> mollusk_svm::result::InstructionResult {
     let (system_program, system_program_account) = keyed_account_for_system_program();
     let payer = Address::new_unique();
-    let mut initialize = create_initialize_instruction(&payer, scheme, &KEY);
+    let mut initialize = create_initialize_instruction(&payer, verifier, &KEY);
     if let Some(address) = address {
         initialize.accounts[1].pubkey = address;
     }
@@ -53,8 +53,8 @@ fn initialize(
             (initialize.accounts[1].pubkey, Account::default()),
             (system_program, system_program_account),
             (
-                *scheme,
-                mollusk_svm::program::create_program_account_loader_v3(scheme),
+                *verifier,
+                mollusk_svm::program::create_program_account_loader_v3(verifier),
             ),
         ],
     )
@@ -65,10 +65,10 @@ fn initialize(
 /// key to expand it, and refuses one that is no key of its own.
 #[test]
 fn initialize_stores_the_verifier_and_the_identity() {
-    for (_, scheme) in &SCHEMES {
-        let (vector, bump) = find_vector_pda(scheme, &KEY);
-        let result = initialize(scheme, None);
-        if *scheme == MLDSA44 {
+    for (_, verifier) in &SCHEMES {
+        let (vector, bump) = find_vector_pda(verifier, &KEY);
+        let result = initialize(verifier, None);
+        if *verifier == MLDSA44 {
             assert_eq!(
                 result.program_result,
                 ProgramResult::Failure(ProgramError::InvalidAccountData)
@@ -81,8 +81,8 @@ fn initialize_stores_the_verifier_and_the_identity() {
         assert_eq!(account.owner, PROGRAM_ID);
         assert_eq!(account.data.len(), account_len(&KEY));
         let (_, system_bump) = find_system_pda(&vector);
-        assert_eq!(account.data[32..64], vector_seed(scheme, &KEY));
-        assert_eq!(&account.data[64..96], scheme.as_ref());
+        assert_eq!(account.data[32..64], vector_seed(verifier, &KEY));
+        assert_eq!(&account.data[64..96], verifier.as_ref());
         assert_eq!(
             account.data[104..112],
             [bump, system_bump, 0, 0, 0, 0, 0, 0]
@@ -97,7 +97,7 @@ fn initialize_stores_the_verifier_and_the_identity() {
 fn the_address_commits_to_the_verifier() {
     let mut addresses: Vec<Address> = SCHEMES
         .iter()
-        .map(|(_, scheme)| find_vector_pda(scheme, &KEY).0)
+        .map(|(_, verifier)| find_vector_pda(verifier, &KEY).0)
         .collect();
     addresses.sort();
     addresses.dedup();
@@ -108,9 +108,9 @@ fn the_address_commits_to_the_verifier() {
 /// vector account.
 #[test]
 fn initialize_refuses_the_zero_verifier() {
-    let scheme = Address::default();
+    let verifier = Address::default();
     assert_eq!(
-        initialize(&scheme, None).program_result,
+        initialize(&verifier, None).program_result,
         ProgramResult::Failure(ProgramError::IncorrectProgramId)
     );
 }
@@ -184,7 +184,7 @@ fn advance_refuses_an_account_that_is_not_a_vector_account() {
 #[test]
 fn the_program_fixture_is_the_programs() {
     let verifiers = SCHEMES
-        .map(|(name, scheme)| format!(r#"    "{name}": "{}""#, scheme))
+        .map(|(name, verifier)| format!(r#"    "{name}": "{}""#, verifier))
         .join(",\n");
     let errors = [
         VectorError::NotTopLevel,

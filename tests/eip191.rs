@@ -8,7 +8,7 @@ fn with_key(run: impl FnOnce(Key)) {
     let key = signing_key();
     run(Key {
         name: "eip191",
-        scheme: &EIP191,
+        verifier: &EIP191,
         identity: &eip191_eth_address(&key),
         sign: &|message| sign_message_eip191(&key, message).to_vec(),
     });

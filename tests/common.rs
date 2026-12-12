@@ -67,8 +67,8 @@ pub fn mollusk() -> Mollusk {
 
 /// What the account created with `identity` holds after its header: the
 /// identity, and for ML-DSA-44 what its verifier adds.
-pub fn stored(scheme: &Address, identity: &[u8]) -> Vec<u8> {
-    match *scheme == MLDSA44 {
+pub fn stored(verifier: &Address, identity: &[u8]) -> Vec<u8> {
+    match *verifier == MLDSA44 {
         true => mldsa44_stored(identity.try_into().unwrap()),
         false => identity.to_vec(),
     }
@@ -146,13 +146,13 @@ pub fn process_transaction(
 }
 
 /// The account header for `identity` at `nonce`.
-fn header(nonce: [u8; 32], scheme: &Address, identity: &[u8]) -> Vec<u8> {
-    let (vector, bump) = find_vector_pda(scheme, identity);
+fn header(nonce: [u8; 32], verifier: &Address, identity: &[u8]) -> Vec<u8> {
+    let (vector, bump) = find_vector_pda(verifier, identity);
     let (_, system_bump) = find_system_pda(&vector);
     [
         &nonce[..],
-        &vector_seed(scheme, identity),
-        scheme.as_ref(),
+        &vector_seed(verifier, identity),
+        verifier.as_ref(),
         &0u64.to_le_bytes(),
         &[bump, system_bump, 0, 0, 0, 0, 0, 0],
     ]
@@ -164,14 +164,14 @@ fn header(nonce: [u8; 32], scheme: &Address, identity: &[u8]) -> Vec<u8> {
 /// changed since.
 pub fn build_vector_account(
     nonce: [u8; 32],
-    scheme: &Address,
+    verifier: &Address,
     identity: &[u8],
     lamports: u64,
     stored_identity: &[u8],
 ) -> Account {
     Account {
         lamports,
-        data: expected_advanced_data(nonce, scheme, identity, stored_identity),
+        data: expected_advanced_data(nonce, verifier, identity, stored_identity),
         owner: PROGRAM_ID,
         executable: false,
         rent_epoch: 0,
@@ -182,12 +182,12 @@ pub fn build_vector_account(
 /// with `nonce = next_nonce` followed by the unchanged identity.
 pub fn expected_advanced_data(
     next_nonce: [u8; 32],
-    scheme: &Address,
+    verifier: &Address,
     identity: &[u8],
     stored_identity: &[u8],
 ) -> Vec<u8> {
     [
-        header(next_nonce, scheme, identity),
+        header(next_nonce, verifier, identity),
         stored_identity.to_vec(),
     ]
     .concat()
@@ -198,7 +198,7 @@ pub fn expected_advanced_data(
 pub struct Key<'a> {
     /// What the compute lines call the scheme.
     pub name: &'a str,
-    pub scheme: &'a Address,
+    pub verifier: &'a Address,
     pub identity: &'a [u8],
     pub sign: &'a dyn Fn(&[u8; 32]) -> Vec<u8>,
 }
@@ -207,7 +207,7 @@ impl Key<'_> {
     /// `[Verify, Advance]` at `NONCE`, signed over the transaction they make
     /// with `post`.
     fn sign_advance(&self, post: &[Instruction]) -> Vec<Instruction> {
-        let signer = AdvanceSigner::new(self.scheme, self.identity);
+        let signer = AdvanceSigner::new(self.verifier, self.identity);
         sign_advance_instructions(signer, &NONCE, self.sign, &[], post, None, None)
     }
 
@@ -216,13 +216,13 @@ impl Key<'_> {
     fn vector(&self, extra: u64) -> (Mollusk, Address, Account) {
         let mut mollusk = mollusk();
         mollusk.compute_budget.compute_unit_limit = 1_400_000;
-        let stored = stored(self.scheme, self.identity);
+        let stored = stored(self.verifier, self.identity);
         let rent = mollusk.sysvars.rent.minimum_balance(account_len(&stored));
         let account =
-            build_vector_account(NONCE, self.scheme, self.identity, rent + extra, &stored);
+            build_vector_account(NONCE, self.verifier, self.identity, rent + extra, &stored);
         (
             mollusk,
-            find_vector_pda(self.scheme, self.identity).0,
+            find_vector_pda(self.verifier, self.identity).0,
             account,
         )
     }
@@ -232,14 +232,17 @@ impl Key<'_> {
     pub fn initialize(&self) {
         let (system_program, system_program_account) = keyed_account_for_system_program();
         let payer = Address::new_unique();
-        let (vector, _) = find_vector_pda(self.scheme, self.identity);
+        let (vector, _) = find_vector_pda(self.verifier, self.identity);
         let result = mollusk().process_and_validate_instruction(
-            &create_initialize_instruction(&payer, self.scheme, self.identity),
+            &create_initialize_instruction(&payer, self.verifier, self.identity),
             &[
                 (payer, Account::new(1_000_000_000, 0, &system_program)),
                 (vector, Account::default()),
                 (system_program, system_program_account),
-                (*self.scheme, create_program_account_loader_v3(self.scheme)),
+                (
+                    *self.verifier,
+                    create_program_account_loader_v3(self.verifier),
+                ),
             ],
             &[
                 Check::success(),
@@ -251,7 +254,7 @@ impl Key<'_> {
         );
         let data = &result.get_account(&vector).unwrap().data;
         assert_eq!(&data[VectorAccount::HEADER_LEN..], self.identity);
-        assert_eq!(&data[64..96], self.scheme.as_ref());
+        assert_eq!(&data[64..96], self.verifier.as_ref());
         println!(
             "{} initialize: {} CUs",
             self.name, result.compute_units_consumed
@@ -262,7 +265,7 @@ impl Key<'_> {
     pub fn advance_empty(&self) {
         let (mollusk, vector, account) = self.vector(0);
         let next_nonce = advance_message(
-            &[(AdvanceSigner::new(self.scheme, self.identity), NONCE)],
+            &[(AdvanceSigner::new(self.verifier, self.identity), NONCE)],
             &[],
             &[],
             None,
@@ -270,9 +273,9 @@ impl Key<'_> {
         );
         let expected = expected_advanced_data(
             next_nonce,
-            self.scheme,
+            self.verifier,
             self.identity,
-            &stored(self.scheme, self.identity),
+            &stored(self.verifier, self.identity),
         );
         let result = process_transaction(
             &mollusk,
@@ -299,9 +302,9 @@ impl Key<'_> {
 
         // The advance's message covers the passthrough, a post instruction.
         let passthrough = create_passthrough_instruction(
-            &[PassthroughSigner::vector(self.scheme, self.identity)],
+            &[PassthroughSigner::vector(self.verifier, self.identity)],
             &[create_close_subinstruction(
-                self.scheme,
+                self.verifier,
                 self.identity,
                 &eoa,
             )],
@@ -340,9 +343,9 @@ impl Key<'_> {
         let eoa_lamports = 10_000_000_000;
 
         let passthrough = create_passthrough_instruction(
-            &[PassthroughSigner::vector(self.scheme, self.identity)],
+            &[PassthroughSigner::vector(self.verifier, self.identity)],
             &[create_withdraw_subinstruction(
-                self.scheme,
+                self.verifier,
                 self.identity,
                 &eoa,
                 amount,
@@ -369,8 +372,8 @@ impl Key<'_> {
     /// The SPL mint-authority round trip: a passthrough hands the mint
     /// authority to an EOA, which mints and hands it back.
     pub fn round_trip_spl(&self) {
-        let (scheme, identity) = (self.scheme, self.identity);
-        let stored_identity = &stored(scheme, identity);
+        let (verifier, identity) = (self.verifier, self.identity);
+        let stored_identity = &stored(verifier, identity);
         let mut mollusk = mollusk();
         token::add_program(&mut mollusk);
         mollusk.compute_budget.compute_unit_limit = 1_400_000;
@@ -381,10 +384,10 @@ impl Key<'_> {
             Account::new(10_000_000_000, 0, &Address::default()),
         );
 
-        let (vector, _) = find_vector_pda(scheme, identity);
+        let (vector, _) = find_vector_pda(verifier, identity);
         let vector_account = build_vector_account(
             NONCE,
-            scheme,
+            verifier,
             identity,
             mollusk
                 .sysvars
@@ -443,7 +446,7 @@ impl Key<'_> {
         // eoa_to_pda]`, and the advance's signature covers all of it but the
         // `Verify`.
         let passthrough_ix = create_passthrough_instruction(
-            &[PassthroughSigner::vector(scheme, identity)],
+            &[PassthroughSigner::vector(verifier, identity)],
             &[pda_to_eoa_ix],
         );
         let post_ixs = [
@@ -454,7 +457,7 @@ impl Key<'_> {
         let advance_ixs = self.sign_advance(&post_ixs);
 
         let next_nonce = advance_message(
-            &[(AdvanceSigner::new(scheme, identity), NONCE)],
+            &[(AdvanceSigner::new(verifier, identity), NONCE)],
             &[],
             &post_ixs,
             None,
@@ -462,7 +465,7 @@ impl Key<'_> {
         );
 
         let expected_vector_data =
-            expected_advanced_data(next_nonce, scheme, identity, stored_identity);
+            expected_advanced_data(next_nonce, verifier, identity, stored_identity);
 
         let accounts = [
             (vector, vector_account),
@@ -501,7 +504,7 @@ impl Key<'_> {
         );
         println!(
             "verifier {} spl-round-trip: {} CUs",
-            scheme, result.compute_units_consumed
+            verifier, result.compute_units_consumed
         );
     }
 }

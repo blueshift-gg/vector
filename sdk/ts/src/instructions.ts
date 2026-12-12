@@ -21,7 +21,7 @@ import {
   PASSTHROUGH_DISCRIMINATOR,
   WITHDRAW_DISCRIMINATOR,
   INITIALIZE_NONCE_DISCRIMINATOR,
-} from "./scheme.js";
+} from "./account.js";
 
 // ── Initialize ───────────────────────────────────────────────────────
 
@@ -39,17 +39,17 @@ export const MAX_PERMITTED_DATA_INCREASE = 10240;
  */
 export function createInitializeInstruction(
   payer: PublicKey,
-  scheme: PublicKey,
+  verifier: PublicKey,
   identity: Uint8Array
 ): TransactionInstruction {
-  const [vectorPda] = findVectorPda(scheme, identity);
+  const [vectorPda] = findVectorPda(verifier, identity);
   return new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [
       { pubkey: payer, isSigner: true, isWritable: true },
       { pubkey: vectorPda, isSigner: false, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-      { pubkey: scheme, isSigner: false, isWritable: false },
+      { pubkey: verifier, isSigner: false, isWritable: false },
     ],
     data: concatBytes(Uint8Array.of(INITIALIZE_DISCRIMINATOR), identity),
   });
@@ -66,11 +66,11 @@ const EXPAND_LEN = 1024;
  */
 export function createInitializeInstructions(
   payer: PublicKey,
-  scheme: PublicKey,
+  verifier: PublicKey,
   key: Uint8Array,
   identityLen: number
 ): TransactionInstruction[] {
-  const first = createInitializeInstruction(payer, scheme, key);
+  const first = createInitializeInstruction(payer, verifier, key);
   const later = new TransactionInstruction({ ...first, data: first.data.subarray(0, 1) });
 
   // `Initialize` appends what the verifier returns, a whole `EXPAND_LEN`
@@ -94,11 +94,11 @@ export function createInitializeInstructions(
 
 /**
  * One signer of an `advance`: its account, the nonce account it signs over if
- * not its own nonce, and for a scheme whose key rotates
+ * not its own nonce, and for a verifier whose key rotates
  * what the account stores next. The expiry is the advance's, not a signer's.
  */
 export type AdvanceSigner = {
-  scheme: PublicKey;
+  verifier: PublicKey;
   /** The identity the account was created with. */
   identity: Uint8Array;
   /** A nonce account of the vector, whose nonce the signature is over and moves. */
@@ -139,14 +139,14 @@ export function createAdvanceInstructions(
   data[0] = ADVANCE_DISCRIMINATOR;
   view(data).setBigUint64(1, until, true);
 
-  const accounts = signed.map(({ scheme, identity, nonceAccount }) => [
-    findVectorPda(scheme, identity)[0],
+  const accounts = signed.map(({ verifier, identity, nonceAccount }) => [
+    findVectorPda(verifier, identity)[0],
     ...(nonceAccount ? [nonceAccount] : []),
   ]);
   return [
-    ...signed.map(({ scheme, nextKey = new Uint8Array(), signature }, i) => {
+    ...signed.map(({ verifier, nextKey = new Uint8Array(), signature }, i) => {
       return new TransactionInstruction({
-        programId: scheme,
+        programId: verifier,
         keys: [accounts[i][0], new PublicKey(message)].map((pubkey) => ({
           pubkey,
           isSigner: false,
@@ -176,7 +176,7 @@ export const MAX_PASSTHROUGH_SIGNERS = 16;
  * PDA ({@link findSystemPda}) for what only a system account can do, such as
  * a System `Transfer`.
  */
-export type PassthroughSigner = { scheme: PublicKey; identity: Uint8Array; system?: boolean };
+export type PassthroughSigner = { verifier: PublicKey; identity: Uint8Array; system?: boolean };
 
 /**
  * Build a `passthrough`: run `subInstructions` as `signers`, each a vector
@@ -208,8 +208,8 @@ export function createPassthroughInstruction(
     { pubkey: SYSVAR_INSTRUCTIONS_PUBKEY, isSigner: false, isWritable: false },
   ];
   const addresses: PublicKey[] = [];
-  for (const { scheme, identity, system = false } of signers) {
-    const [vectorPda] = findVectorPda(scheme, identity);
+  for (const { verifier, identity, system = false } of signers) {
+    const [vectorPda] = findVectorPda(verifier, identity);
     keys.push({ pubkey: vectorPda, isSigner: false, isWritable: false });
     addresses.push(system ? findSystemPda(vectorPda)[0] : vectorPda);
   }
@@ -298,11 +298,11 @@ export function createInitializeNonceInstruction(
  * its own it fails: only a passthrough makes the vector account a signer.
  */
 export function createCloseSubinstruction(
-  scheme: PublicKey,
+  verifier: PublicKey,
   identity: Uint8Array,
   closeTo: PublicKey
 ): TransactionInstruction {
-  const [vectorPda] = findVectorPda(scheme, identity);
+  const [vectorPda] = findVectorPda(verifier, identity);
   return new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [
@@ -319,12 +319,12 @@ export function createCloseSubinstruction(
  * accounts go to `closeTo`, and it is removed.
  */
 export function createCloseNonceSubinstruction(
-  scheme: PublicKey,
+  verifier: PublicKey,
   identity: Uint8Array,
   nonceAccount: PublicKey,
   closeTo: PublicKey
 ): TransactionInstruction {
-  const [vectorPda] = findVectorPda(scheme, identity);
+  const [vectorPda] = findVectorPda(verifier, identity);
   return new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [
@@ -341,12 +341,12 @@ export function createCloseNonceSubinstruction(
  * createCloseSubinstruction}.
  */
 export function createWithdrawSubinstruction(
-  scheme: PublicKey,
+  verifier: PublicKey,
   identity: Uint8Array,
   receiver: PublicKey,
   lamports: bigint
 ): TransactionInstruction {
-  const [vectorPda] = findVectorPda(scheme, identity);
+  const [vectorPda] = findVectorPda(verifier, identity);
   const data = new Uint8Array(1 + 8);
   data[0] = WITHDRAW_DISCRIMINATOR;
   view(data).setBigUint64(1, lamports, true);

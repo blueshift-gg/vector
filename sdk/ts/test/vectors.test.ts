@@ -48,7 +48,7 @@ const feePayer = new PublicKey(fixture.feePayer);
 const nonceAccount = new PublicKey(fixture.nonceAccount);
 const nonceAccountNonce = bytes(fixture.nonceAccountNonce);
 const listed = fixture.signers.map((signer: any, i: number) => ({
-  scheme: SCHEMES[i],
+  verifier: SCHEMES[i],
   identity: bytes(signer.identity),
   nonce: bytes(signer.nonce),
   nextKey: bytes(signer.nextKey),
@@ -57,14 +57,14 @@ const listed = fixture.signers.map((signer: any, i: number) => ({
 }));
 // Each signs over its own nonce, or for Ed25519 its nonce account's with its own.
 const signers = listed.map((s: any) => ({
-  scheme: s.scheme,
+  verifier: s.verifier,
   identity: s.identity,
   nextKey: s.nextKey,
-  ...(s.scheme === ED25519
+  ...(s.verifier === ED25519
     ? { nonceAccount, nonce: signedNonce(nonceAccountNonce, s.nonce) }
     : { nonce: s.nonce }),
 }));
-const passthrough = createPassthroughInstruction([{ scheme: ED25519, identity: listed[0].identity }], [
+const passthrough = createPassthroughInstruction([{ verifier: ED25519, identity: listed[0].identity }], [
   createWithdrawSubinstruction(ED25519, listed[0].identity, feePayer, 1_000n),
 ]);
 
@@ -86,14 +86,14 @@ test("every scheme's account, message and instruction bytes match Rust", () => {
   expect(hex(message)).toBe(fixture.message);
 
   for (const [i, s] of listed.entries()) {
-    const [vector, bump] = findVectorPda(s.scheme, s.identity);
+    const [vector, bump] = findVectorPda(s.verifier, s.identity);
     expect(vector.toBase58()).toBe(s.json.vector);
     expect(bump).toBe(s.json.bump);
-    expect(hex(vectorSeed(s.scheme, s.identity))).toBe(s.json.seed);
+    expect(hex(vectorSeed(s.verifier, s.identity))).toBe(s.json.seed);
     expect(findSystemPda(vector)[0].toBase58()).toBe(s.json.systemPda);
     expect(hex(signers[i].nonce)).toBe(s.json.signedOver);
-    const { scheme, identity, nextKey, nonce } = s;
-    const alone = advanceMessage([{ scheme, identity, nextKey, nonce }], [], [passthrough], feePayer);
+    const { verifier, identity, nextKey, nonce } = s;
+    const alone = advanceMessage([{ verifier, identity, nextKey, nonce }], [], [passthrough], feePayer);
     expect(hex(alone)).toBe(s.json.aloneMessage);
   }
 });

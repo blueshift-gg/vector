@@ -49,7 +49,11 @@ fn xmss_rotates_without_moving_the_account() {
     round_trip::<xmss::hazmat::SecretKey>(&XMSS, xmss, |signature| signature.as_bytes().to_vec());
 }
 
-fn round_trip<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Signature) -> Vec<u8>) {
+fn round_trip<K: OneTime>(
+    verifier: &Address,
+    identity: Identity,
+    wire: fn(K::Signature) -> Vec<u8>,
+) {
     let directory = tempfile::tempdir().unwrap();
     let mut first = SigningKey::<K>::create(directory.path().join("first.key")).unwrap();
     let mut second = SigningKey::<K>::create(directory.path().join("second.key")).unwrap();
@@ -59,7 +63,7 @@ fn round_trip<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Sign
     let store = identity;
     // The first key names the account for good.
     let identity = store(first.verifying_key().as_ref());
-    let (vector, _) = find_vector_pda(scheme, &identity);
+    let (vector, _) = find_vector_pda(verifier, &identity);
     let stored = identity.clone();
     let mollusk = mollusk();
     let rent = mollusk.sysvars.rent.minimum_balance(account_len(&identity));
@@ -67,13 +71,13 @@ fn round_trip<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Sign
     let accounts = vec![
         (
             vector,
-            build_vector_account(NONCE, scheme, &identity, rent + 5_000_000, &stored),
+            build_vector_account(NONCE, verifier, &identity, rent + 5_000_000, &stored),
         ),
         (receiver, Account::new(1_000_000, 0, &Address::default())),
     ];
-    let withdraw = create_withdraw_subinstruction(scheme, &identity, &receiver, 3_000_000);
+    let withdraw = create_withdraw_subinstruction(verifier, &identity, &receiver, 3_000_000);
     let passthrough = create_passthrough_instruction(
-        &[PassthroughSigner::vector(scheme, &identity)],
+        &[PassthroughSigner::vector(verifier, &identity)],
         &[withdraw],
     );
     // The key changes in the `Advance`; the CPI still signs as the same
@@ -83,7 +87,7 @@ fn round_trip<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Sign
         &[(
             AdvanceSigner {
                 next_key: &next_key,
-                ..AdvanceSigner::new(scheme, &identity)
+                ..AdvanceSigner::new(verifier, &identity)
             },
             NONCE,
         )],
@@ -98,7 +102,7 @@ fn round_trip<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Sign
         &[(
             AdvanceSigner {
                 next_key: &next_key,
-                ..AdvanceSigner::new(scheme, &identity)
+                ..AdvanceSigner::new(verifier, &identity)
             },
             &signature,
         )],
@@ -125,7 +129,7 @@ fn round_trip<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Sign
     let account = &rotated.iter().find(|(key, _)| *key == vector).unwrap().1;
     assert_eq!(
         account.data,
-        expected_advanced_data(message, scheme, &identity, &stored_second)
+        expected_advanced_data(message, verifier, &identity, &stored_second)
     );
     assert_eq!(account.lamports, rent + 2_000_000);
     assert_eq!(
@@ -153,9 +157,9 @@ fn round_trip<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Sign
     // The next key signs exactly once. A failed action must roll back both
     // the new key and nonce, allowing these exact bytes to be retried.
     // More than the account holds.
-    let withdraw = create_withdraw_subinstruction(scheme, &identity, &receiver, rent + 3_000_000);
+    let withdraw = create_withdraw_subinstruction(verifier, &identity, &receiver, rent + 3_000_000);
     let passthrough = create_passthrough_instruction(
-        &[PassthroughSigner::vector(scheme, &identity)],
+        &[PassthroughSigner::vector(verifier, &identity)],
         &[withdraw],
     );
     let next_key = store(third.verifying_key().as_ref()).to_vec();
@@ -163,7 +167,7 @@ fn round_trip<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Sign
         &[(
             AdvanceSigner {
                 next_key: &next_key,
-                ..AdvanceSigner::new(scheme, &identity)
+                ..AdvanceSigner::new(verifier, &identity)
             },
             message,
         )],
@@ -182,7 +186,7 @@ fn round_trip<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Sign
         &[(
             AdvanceSigner {
                 next_key: &next_key,
-                ..AdvanceSigner::new(scheme, &identity)
+                ..AdvanceSigner::new(verifier, &identity)
             },
             &next_signature,
         )],
@@ -225,7 +229,7 @@ fn round_trip<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Sign
     let stored_third = store(third.verifying_key().as_ref());
     assert_eq!(
         account.data,
-        expected_advanced_data(next_message, scheme, &identity, &stored_third)
+        expected_advanced_data(next_message, verifier, &identity, &stored_third)
     );
     assert_eq!(account.lamports, rent + 1_000_000);
 
@@ -565,7 +569,7 @@ fn xmss_account_closes() {
 /// `Close` empties the account like any other. Created again, it starts over at its first key (and, for XMSS,
 /// leaf 0) with a fresh nonce, so no advance signed before verifies: only a
 /// signer that kept its record of used keys and leaves may sign for it.
-fn closes<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Signature) -> Vec<u8>) {
+fn closes<K: OneTime>(verifier: &Address, identity: Identity, wire: fn(K::Signature) -> Vec<u8>) {
     let store = identity;
     let directory = tempfile::tempdir().unwrap();
     let mollusk = mollusk();
@@ -583,18 +587,18 @@ fn closes<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Signatur
     let attempt = |name: &str, action: fn(&Address, &[u8], &Address, u64) -> Instruction| {
         let mut key = SigningKey::<K>::create(directory.path().join(name)).unwrap();
         let identity = store(key.verifying_key().as_ref());
-        let (vector, _) = find_vector_pda(scheme, &identity);
+        let (vector, _) = find_vector_pda(verifier, &identity);
         let stored = identity.clone();
-        let account = build_vector_account(NONCE, scheme, &identity, lamports, &stored);
+        let account = build_vector_account(NONCE, verifier, &identity, lamports, &stored);
         let passthrough = create_passthrough_instruction(
-            &[PassthroughSigner::vector(scheme, &identity)],
-            &[action(scheme, &identity, &receiver, lamports)],
+            &[PassthroughSigner::vector(verifier, &identity)],
+            &[action(verifier, &identity, &receiver, lamports)],
         );
         let message = advance_message(
             &[(
                 AdvanceSigner {
                     next_key: &next_key,
-                    ..AdvanceSigner::new(scheme, &identity)
+                    ..AdvanceSigner::new(verifier, &identity)
                 },
                 NONCE,
             )],
@@ -609,7 +613,7 @@ fn closes<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Signatur
             &[(
                 AdvanceSigner {
                     next_key: &next_key,
-                    ..AdvanceSigner::new(scheme, &identity)
+                    ..AdvanceSigner::new(verifier, &identity)
                 },
                 &signature,
             )],
@@ -638,24 +642,24 @@ fn closes<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Signatur
     };
 
     let (identity, stored, emptied, received) =
-        attempt("close.key", |scheme, identity, receiver, _| {
-            create_close_subinstruction(scheme, identity, receiver)
+        attempt("close.key", |verifier, identity, receiver, _| {
+            create_close_subinstruction(verifier, identity, receiver)
         });
     assert_eq!((emptied, received), (0, 1_000_000 + lamports));
 
     // Created again: the first key, leaf 0 and a nonce it never held.
-    let (vector, _) = find_vector_pda(scheme, &identity);
+    let (vector, _) = find_vector_pda(verifier, &identity);
     let (system, system_account) = mollusk_svm::program::keyed_account_for_system_program();
     let payer = Address::new_unique();
     let created = mollusk.process_instruction(
-        &solana_vector_sdk::create_initialize_instruction(&payer, scheme, &identity),
+        &solana_vector_sdk::create_initialize_instruction(&payer, verifier, &identity),
         &[
             (payer, Account::new(1_000_000_000, 0, &system)),
             (vector, Account::default()),
             (system, system_account),
             (
-                *scheme,
-                mollusk_svm::program::create_program_account_loader_v3(scheme),
+                *verifier,
+                mollusk_svm::program::create_program_account_loader_v3(verifier),
             ),
         ],
     );

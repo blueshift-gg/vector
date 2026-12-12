@@ -58,7 +58,7 @@ const signAdvance = (
   feePayer: PublicKey
 ) =>
   signAdvanceInstructions(
-    { scheme: MLDSA44, identity: keypair.publicKey, nonce },
+    { verifier: MLDSA44, identity: keypair.publicKey, nonce },
     (message) => signMessageMlDsa44(keypair, message),
     pre,
     post,
@@ -159,7 +159,7 @@ describe("vector-mldsa44", () => {
   test("advance with empty payload", async () => {
     const advance = signAdvance(KP, currentNonce, [], [], feePayer.publicKey);
     await sendTx(connection, advance, [feePayer]);
-    currentNonce = advanceMessage([{ scheme: MLDSA44, identity: IDENTITY, nonce: currentNonce }], [], [], feePayer.publicKey);
+    currentNonce = advanceMessage([{ verifier: MLDSA44, identity: IDENTITY, nonce: currentNonce }], [], [], feePayer.publicKey);
     const account = await fetchVectorAccount(connection, MLDSA44, IDENTITY);
     expect(account.nonce).toEqual(currentNonce);
   });
@@ -190,7 +190,7 @@ describe("vector-mldsa44", () => {
       [feePayer]
     );
     const before = (await connection.getAccountInfo(vectorPda))!.lamports;
-    const passthrough = createPassthroughInstruction([{ scheme: MLDSA44, identity: IDENTITY }], [
+    const passthrough = createPassthroughInstruction([{ verifier: MLDSA44, identity: IDENTITY }], [
       createWithdrawSubinstruction(MLDSA44, IDENTITY, feePayer.publicKey, 1_000n),
     ]);
     const advance = signAdvance(
@@ -201,7 +201,7 @@ describe("vector-mldsa44", () => {
       feePayer.publicKey
     );
     await sendTx(connection, [...advance, passthrough], [feePayer]);
-    currentNonce = advanceMessage([{ scheme: MLDSA44, identity: IDENTITY, nonce: currentNonce }], [], [passthrough], feePayer.publicKey);
+    currentNonce = advanceMessage([{ verifier: MLDSA44, identity: IDENTITY, nonce: currentNonce }], [], [passthrough], feePayer.publicKey);
     const after = (await connection.getAccountInfo(vectorPda))!.lamports;
     expect(Number(after)).toBe(Number(before) - 1_000);
   });
@@ -214,8 +214,8 @@ describe("vector-mldsa44", () => {
     );
     const falcon = await fetchVectorAccount(connection, FALCON512, FALCON_IDENTITY);
     const signers = [
-      { scheme: FALCON512, identity: FALCON_IDENTITY, nonce: falcon.nonce },
-      { scheme: MLDSA44, identity: IDENTITY, nonce: currentNonce },
+      { verifier: FALCON512, identity: FALCON_IDENTITY, nonce: falcon.nonce },
+      { verifier: MLDSA44, identity: IDENTITY, nonce: currentNonce },
     ];
     const message = advanceMessage(signers, [], [], feePayer.publicKey);
     await sendTx(
@@ -236,8 +236,8 @@ describe("vector-mldsa44", () => {
   // message, which both keys sign.
   const withEd25519 = (edNonce: Uint8Array) => {
     const signers = [
-      { scheme: MLDSA44, identity: IDENTITY, nonce: currentNonce },
-      { scheme: ED25519, identity: ED_IDENTITY, nonce: edNonce },
+      { verifier: MLDSA44, identity: IDENTITY, nonce: currentNonce },
+      { verifier: ED25519, identity: ED_IDENTITY, nonce: edNonce },
     ];
     const passthrough = createPassthroughInstruction(signers, [
       createWithdrawSubinstruction(MLDSA44, IDENTITY, feePayer.publicKey, 1_000n),
@@ -286,7 +286,7 @@ describe("vector-mldsa44", () => {
   });
 
   test("close mldsa44 vector account via advance", async () => {
-    const passthrough = createPassthroughInstruction([{ scheme: MLDSA44, identity: IDENTITY }], [
+    const passthrough = createPassthroughInstruction([{ verifier: MLDSA44, identity: IDENTITY }], [
       createCloseSubinstruction(MLDSA44, IDENTITY, feePayer.publicKey),
     ]);
     const advance = signAdvance(

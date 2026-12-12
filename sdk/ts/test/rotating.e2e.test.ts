@@ -86,20 +86,20 @@ describe("vector-rotating", () => {
       const { nonce } = await fetchVectorAccount(connection, WINTERNITZ, identity);
       const post = withdraw
         ? [
-            createPassthroughInstruction([{ scheme: WINTERNITZ, identity }], [
+            createPassthroughInstruction([{ verifier: WINTERNITZ, identity }], [
               createWithdrawSubinstruction(WINTERNITZ, identity, feePayer.publicKey, 1_000n),
             ]),
           ]
         : [];
       const advance = signAdvanceInstructions(
-        { scheme: WINTERNITZ, identity, nonce, nextKey: pub[signer + 1] },
+        { verifier: WINTERNITZ, identity, nonce, nextKey: pub[signer + 1] },
         (message) => signMessageWinternitz(at(keys[signer], 0), message),
         [],
         post,
         feePayer.publicKey
       );
       const message = advanceMessage(
-        [{ scheme: WINTERNITZ, identity, nextKey: pub[signer + 1], nonce }],
+        [{ verifier: WINTERNITZ, identity, nextKey: pub[signer + 1], nonce }],
         [],
         post,
         feePayer.publicKey
@@ -111,11 +111,11 @@ describe("vector-rotating", () => {
 
     const { nonce } = await fetchVectorAccount(connection, WINTERNITZ, identity);
     // Key 2's one signature: a close.
-    const close = createPassthroughInstruction([{ scheme: WINTERNITZ, identity }], [
+    const close = createPassthroughInstruction([{ verifier: WINTERNITZ, identity }], [
       createCloseSubinstruction(WINTERNITZ, identity, feePayer.publicKey),
     ]);
     const advance = signAdvanceInstructions(
-      { scheme: WINTERNITZ, identity, nonce, nextKey: pub[3] },
+      { verifier: WINTERNITZ, identity, nonce, nextKey: pub[3] },
       (message) => signMessageWinternitz(at(keys[2], 0), message),
       [],
       [close],
@@ -158,7 +158,7 @@ describe("vector-rotating", () => {
       post: ReturnType<typeof createPassthroughInstruction>[] = []
     ) => {
       const { nonce } = await fetchVectorAccount(connection, XMSS, identity);
-      const signer = { scheme: XMSS, identity, nextKey, nonce };
+      const signer = { verifier: XMSS, identity, nextKey, nonce };
       const sign = (message: Uint8Array) => signMessageXmss(at(key, leaf), message);
       const ixs = signAdvanceInstructions(signer, sign, [], post, feePayer.publicKey);
       const message = advanceMessage([signer], [], post, feePayer.publicKey);
@@ -192,7 +192,7 @@ describe("vector-rotating", () => {
 
     // Leaf 4 rotates to the second key, with a withdrawal; its counter
     // starts at 0.
-    const withdraw = createPassthroughInstruction([{ scheme: XMSS, identity }], [
+    const withdraw = createPassthroughInstruction([{ verifier: XMSS, identity }], [
       createWithdrawSubinstruction(XMSS, identity, feePayer.publicKey, 1_000n),
     ]);
     a = await advance(first, 4, xmssNextKey(secondKey, 0), [withdraw]);

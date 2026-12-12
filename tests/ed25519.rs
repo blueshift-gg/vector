@@ -31,7 +31,7 @@ fn with_key(run: impl FnOnce(Key)) {
     let key = signing_key();
     run(Key {
         name: "ed25519",
-        scheme: &ED25519,
+        verifier: &ED25519,
         identity: &ed25519_pubkey(&key),
         sign: &|message| sign_message_ed25519(&key, message).to_vec(),
     });

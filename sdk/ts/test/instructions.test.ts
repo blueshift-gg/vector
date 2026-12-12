@@ -60,7 +60,7 @@ test("the SDK's numbers are the program's", () => {
         eip191: EIP191,
         winternitz: WINTERNITZ,
         xmss: XMSS,
-      }).map(([name, scheme]) => [name, scheme.toBase58()])
+      }).map(([name, verifier]) => [name, verifier.toBase58()])
     ),
     errors: Object.fromEntries(
       Object.entries(VectorError).filter(([, code]) => typeof code === "number")
@@ -80,7 +80,7 @@ test("passthrough preserves external signers", () => {
     ],
     data: new Uint8Array(),
   });
-  const outer = createPassthroughInstruction([{ scheme: ED25519, identity }], [nested]);
+  const outer = createPassthroughInstruction([{ verifier: ED25519, identity }], [nested]);
   expect(outer.keys.slice(3)).toEqual([
     { pubkey: pda, isSigner: false, isWritable: false },
     { pubkey: cosigner, isSigner: true, isWritable: true },

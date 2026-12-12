@@ -26,11 +26,11 @@ test("Winternitz account and rotation message match Rust", () => {
   expect(Array.from(initialize.data)).toEqual([2, ...identity]);
 
   const nextKey = new Uint8Array(41).fill(7);
-  const passthrough = createPassthroughInstruction([{ scheme: WINTERNITZ, identity }], [
+  const passthrough = createPassthroughInstruction([{ verifier: WINTERNITZ, identity }], [
     createCloseSubinstruction(WINTERNITZ, identity, receiver),
   ]);
   const nonce = new Uint8Array(32).fill(255);
-  const message = advanceMessage([{ scheme: WINTERNITZ, identity, nextKey, nonce }], [], [passthrough]);
+  const message = advanceMessage([{ verifier: WINTERNITZ, identity, nextKey, nonce }], [], [passthrough]);
   expect(Buffer.from(message).toString("hex")).toBe(
     "b7a9896530a7a7cb3e793db1465816fdeb559165f8de82dc8bedfd97ff498d12"
   );
@@ -38,7 +38,7 @@ test("Winternitz account and rotation message match Rust", () => {
   // The Verify names the message and carries the next key and the
   // signature; the advance only the expiry (u64 LE, here never).
   const signature = new Uint8Array(849).fill(5);
-  const [verify, advance] = createAdvanceInstructions(message, [{ scheme: WINTERNITZ, identity, nextKey, signature }]);
+  const [verify, advance] = createAdvanceInstructions(message, [{ verifier: WINTERNITZ, identity, nextKey, signature }]);
   expect(verify.programId.equals(WINTERNITZ)).toBe(true);
   expect(verify.keys.map((key) => key.pubkey)).toEqual([pda, new PublicKey(message)]);
   expect(verify.keys.some((key) => key.isSigner || key.isWritable)).toBe(false);
@@ -46,7 +46,7 @@ test("Winternitz account and rotation message match Rust", () => {
   expect(Array.from(advance.data)).toEqual([0, ...new Array(8).fill(255)]);
   expect(advance.keys[0]).toEqual({ pubkey: pda, isSigner: false, isWritable: true });
   expect(
-    createAdvanceInstructions(message, [{ scheme: WINTERNITZ, identity, nextKey, signature }], 77n)[1].data.subarray(1)
+    createAdvanceInstructions(message, [{ verifier: WINTERNITZ, identity, nextKey, signature }], 77n)[1].data.subarray(1)
   ).toEqual(Uint8Array.of(77, 0, 0, 0, 0, 0, 0, 0));
 
 });

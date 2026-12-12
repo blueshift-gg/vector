@@ -53,7 +53,7 @@ fn with_key(run: impl FnOnce(Key)) {
     let (sk, identity) = keypair();
     run(Key {
         name: "falcon512",
-        scheme: &FALCON512,
+        verifier: &FALCON512,
         identity: &identity,
         sign: &|message| sign(message, &sk),
     });
@@ -312,14 +312,19 @@ fn advance_refuses_to_go_without_its_verify() {
 #[test]
 fn advance_refuses_the_verify_of_a_program_the_account_does_not_name() {
     let mut world = World::new();
-    let scheme = Address::new_unique();
-    world.vector = find_vector_pda(&scheme, &world.identity).0;
-    world.account =
-        build_vector_account(NONCE, &scheme, &world.identity, 10_000_000, &world.identity);
+    let verifier = Address::new_unique();
+    world.vector = find_vector_pda(&verifier, &world.identity).0;
+    world.account = build_vector_account(
+        NONCE,
+        &verifier,
+        &world.identity,
+        10_000_000,
+        &world.identity,
+    );
 
     // The Falcon verifier's `Verify`, on this account.
     let message = advance_message(
-        &[(AdvanceSigner::new(&scheme, &world.identity), NONCE)],
+        &[(AdvanceSigner::new(&verifier, &world.identity), NONCE)],
         &[],
         &[],
         None,
@@ -328,7 +333,7 @@ fn advance_refuses_the_verify_of_a_program_the_account_does_not_name() {
     let [mut verify, advance] = create_advance_instructions(
         &message,
         &[(
-            AdvanceSigner::new(&scheme, &world.identity),
+            AdvanceSigner::new(&verifier, &world.identity),
             &sign(&message, &world.sk),
         )],
         None,
@@ -416,10 +421,10 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
         .iter()
         .map(|signer| {
             (
-                find_vector_pda(signer.scheme, signer.identity).0,
+                find_vector_pda(signer.verifier, signer.identity).0,
                 build_vector_account(
                     NONCE,
-                    signer.scheme,
+                    signer.verifier,
                     signer.identity,
                     10_000_000,
                     signer.identity,

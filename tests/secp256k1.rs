@@ -8,7 +8,7 @@ fn with_key(run: impl FnOnce(Key)) {
     let key = signing_key();
     run(Key {
         name: "secp256k1",
-        scheme: &SECP256K1,
+        verifier: &SECP256K1,
         identity: &secp256k1_compressed_pubkey(&key),
         sign: &|message| sign_message_secp256k1(&key, message).to_vec(),
     });

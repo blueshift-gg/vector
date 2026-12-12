@@ -17,7 +17,7 @@
  * ```
  */
 
-export * from "./scheme.js";
+export * from "./account.js";
 export * from "./instructions.js";
 export * from "./message.js";
 export * from "./transaction.js";
