@@ -119,7 +119,7 @@ Each one lives in a repository of its own, with its program, its SDK and its tes
 
 | In audit | Key | Signature | Compute units | Program ID |
 |---|---|---|---|---|
-| [**Ed25519**](https://github.com/blueshift-gg/vector-ed25519) | 32 B | 64 B | 13.6K | `ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG` |
+| [**Ed25519**](https://github.com/blueshift-gg/vector-ed25519) | 32 B | 64 B | 4.8K | `ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG` |
 | [**ML-DSA-44**](https://github.com/blueshift-gg/vector-mldsa44), post-quantum (FIPS 204) | 1,312 B | 2,420 B | 260K | `MLDSA44TaUaTDm3hyxNPM5JTq4ZnjVLeRKicWeXuWzA` |
 
 | Unaudited | Key | Signature | Compute units | Program ID |
