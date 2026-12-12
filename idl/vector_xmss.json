@@ -1,0 +1,173 @@
+{
+  "kind": "rootNode",
+  "standard": "codama",
+  "version": "1.3.0",
+  "program": {
+    "kind": "programNode",
+    "name": "vectorXmss",
+    "publicKey": "DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P",
+    "version": "2.0.0",
+    "docs": [
+      "The DKKW25 XMSS verifier for Vector accounts.",
+      "Identity: the 41-byte key, then the lowest leaf that may sign next (u32 LE). Every Verify carries the next identity: the same key at the leaf after the one that signed, or another key at leaf 0. Signs SHA256(\"vector:\" || message)."
+    ],
+    "accounts": [],
+    "instructions": [
+      {
+        "kind": "instructionNode",
+        "name": "verify",
+        "docs": [
+          "Check that the vector account's XMSS key signed the message: the address of the second account. Writes nothing; the Advance after it checks that the message is this transaction's."
+        ],
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "vector",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "The vector account whose identity (at offset 112) signed."
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "message",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Not an account: its address is the 32-byte message every signer signs."
+            ],
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "skip": "always"
+            }
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "hasNextKey",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "docs": [
+              "1: a next key follows; every signature replaces the key."
+            ],
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 1
+            },
+            "defaultValueStrategy": "omitted",
+            "display": {
+              "kind": "structFieldDisplayNode",
+              "skip": "always"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "nextKey",
+            "type": {
+              "kind": "fixedSizeTypeNode",
+              "size": 45,
+              "type": {
+                "kind": "bytesTypeNode"
+              }
+            },
+            "docs": [
+              "What the identity becomes. The message covers it."
+            ],
+            "display": {
+              "kind": "structFieldDisplayNode",
+              "skip": "always"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "signature",
+            "type": {
+              "kind": "fixedSizeTypeNode",
+              "size": 1037,
+              "type": {
+                "kind": "bytesTypeNode"
+              }
+            },
+            "docs": [
+              "The XMSS signature."
+            ],
+            "display": {
+              "kind": "structFieldDisplayNode",
+              "skip": "always"
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "sizeDiscriminatorNode",
+            "size": 1083
+          }
+        ],
+        "display": {
+          "kind": "instructionDisplayNode",
+          "intent": "Verify XMSS signature",
+          "interpolatedIntent": "Signature by vector ${accounts.vector}"
+        }
+      },
+      {
+        "kind": "instructionNode",
+        "name": "expand",
+        "docs": [
+          "Vector's Initialize calls it as it creates an account, with the vector account alone and no data, and appends what it returns to the identity. This verifier adds nothing to the key: it returns nothing. Told apart from Verify by its accounts: the vector account alone."
+        ],
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "vector",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "The vector account being created, with the identity it holds so far."
+            ]
+          }
+        ],
+        "arguments": [],
+        "discriminators": [
+          {
+            "kind": "sizeDiscriminatorNode",
+            "size": 0
+          }
+        ],
+        "display": {
+          "kind": "instructionDisplayNode",
+          "intent": "Expand vector key",
+          "interpolatedIntent": "Expand the key of vector ${accounts.vector}"
+        }
+      }
+    ],
+    "definedTypes": [],
+    "pdas": [],
+    "errors": [
+      {
+        "kind": "errorNode",
+        "name": "leafUsed",
+        "code": 0,
+        "message": "The signature's leaf has signed before.",
+        "docs": []
+      },
+      {
+        "kind": "errorNode",
+        "name": "treeExhausted",
+        "code": 1,
+        "message": "The tree's last leaf signed, and the key was not replaced.",
+        "docs": []
+      }
+    ]
+  },
+  "additionalPrograms": []
+}

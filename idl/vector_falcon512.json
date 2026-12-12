@@ -1,0 +1,140 @@
+{
+  "kind": "rootNode",
+  "standard": "codama",
+  "version": "1.3.0",
+  "program": {
+    "kind": "programNode",
+    "name": "vectorFalcon512",
+    "publicKey": "EziKVYLrMyDsHi8TLtKD6LQEkwAEa8eyCrywGJAL2CfJ",
+    "version": "2.0.0",
+    "docs": [
+      "The Falcon-512 verifier for Vector accounts.",
+      "Identity: the 1,024-byte prepared public key. Signs \"vector:\" || message; a signature is the compressed form, zero-padded to 666 bytes."
+    ],
+    "accounts": [],
+    "instructions": [
+      {
+        "kind": "instructionNode",
+        "name": "verify",
+        "docs": [
+          "Check that the vector account's Falcon-512 key signed the message: the address of the second account. Writes nothing; the Advance after it checks that the message is this transaction's."
+        ],
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "vector",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "The vector account whose identity (at offset 112) signed."
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "message",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "Not an account: its address is the 32-byte message every signer signs."
+            ],
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "skip": "always"
+            }
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "hasNextKey",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "docs": [
+              "0: the key stays."
+            ],
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 0
+            },
+            "defaultValueStrategy": "omitted",
+            "display": {
+              "kind": "structFieldDisplayNode",
+              "skip": "always"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "signature",
+            "type": {
+              "kind": "fixedSizeTypeNode",
+              "size": 666,
+              "type": {
+                "kind": "bytesTypeNode"
+              }
+            },
+            "docs": [
+              "The Falcon-512 signature."
+            ],
+            "display": {
+              "kind": "structFieldDisplayNode",
+              "skip": "always"
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "sizeDiscriminatorNode",
+            "size": 667
+          }
+        ],
+        "display": {
+          "kind": "instructionDisplayNode",
+          "intent": "Verify Falcon-512 signature",
+          "interpolatedIntent": "Signature by vector ${accounts.vector}"
+        }
+      },
+      {
+        "kind": "instructionNode",
+        "name": "expand",
+        "docs": [
+          "Vector's Initialize calls it as it creates an account, with the vector account alone and no data, and appends what it returns to the identity. This verifier adds nothing to the key: it returns nothing. Told apart from Verify by its accounts: the vector account alone."
+        ],
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "vector",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "The vector account being created, with the identity it holds so far."
+            ]
+          }
+        ],
+        "arguments": [],
+        "discriminators": [
+          {
+            "kind": "sizeDiscriminatorNode",
+            "size": 0
+          }
+        ],
+        "display": {
+          "kind": "instructionDisplayNode",
+          "intent": "Expand vector key",
+          "interpolatedIntent": "Expand the key of vector ${accounts.vector}"
+        }
+      }
+    ],
+    "definedTypes": [],
+    "pdas": [],
+    "errors": []
+  },
+  "additionalPrograms": []
+}

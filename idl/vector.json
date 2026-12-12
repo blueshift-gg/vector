@@ -8,14 +8,14 @@
     "publicKey": "vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV",
     "version": "2.0.0",
     "docs": [
-      "Vector — one program for every signing scheme."
+      "Vector: one program for every signing scheme, and no cryptography. Each account names a verifier program that checks its key's signatures."
     ],
     "accounts": [
       {
         "kind": "accountNode",
         "name": "vectorAccount",
         "docs": [
-          "76-byte header, then the scheme's stored identity."
+          "112-byte header, then the identity: the key, and whatever its verifier added to it."
         ],
         "data": {
           "kind": "structTypeNode",
@@ -31,7 +31,7 @@
                 }
               },
               "docs": [
-                "What the next signature must be made over."
+                "What the next signature must be made over. Zero until Initialize has finished writing the identity: nothing acts for the account until then."
               ]
             },
             {
@@ -45,7 +45,17 @@
                 }
               },
               "docs": [
-                "sha256 of the key the account was created with."
+                "sha256(verifier || the key it was created with): the address's seed."
+              ]
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "name": "verifier",
+              "type": {
+                "kind": "publicKeyTypeNode"
+              },
+              "docs": [
+                "The verifier program that checks its signatures."
               ]
             },
             {
@@ -57,18 +67,7 @@
                 "endian": "le"
               },
               "docs": [
-                "The slot the account was created in. Close refuses it in that slot, so an account closed and created again never starts from a nonce it held before."
-              ]
-            },
-            {
-              "kind": "structFieldTypeNode",
-              "name": "scheme",
-              "type": {
-                "kind": "definedTypeLinkNode",
-                "name": "scheme"
-              },
-              "docs": [
-                "The scheme of the identity that follows."
+                "The slot it was created in. Close refuses it in that slot."
               ]
             },
             {
@@ -100,13 +99,13 @@
               "name": "padding",
               "type": {
                 "kind": "fixedSizeTypeNode",
-                "size": 1,
+                "size": 6,
                 "type": {
                   "kind": "bytesTypeNode"
                 }
               },
               "docs": [
-                "Keeps the identity at a multiple of 4."
+                "Keeps the identity at offset 112, a multiple of 8."
               ]
             },
             {
@@ -116,7 +115,7 @@
                 "kind": "bytesTypeNode"
               },
               "docs": [
-                "The scheme's stored identity: its key in whatever form the scheme verifies against, and for XMSS the next leaf."
+                "The key, then whatever its verifier's Expand added to it, as the verifier reads it."
               ]
             }
           ]
@@ -147,7 +146,7 @@
                 }
               },
               "docs": [
-                "The chain's current link."
+                "The current nonce."
               ]
             },
             {
@@ -188,9 +187,9 @@
         "kind": "instructionNode",
         "name": "advance",
         "docs": [
-          "Verify that every listed vector signed this transaction, and move each to its next nonce.",
-          "Every signer signs the same message, the transaction with this instruction's next keys and signatures left out: valid_until stays in, so every signature covers the one expiry. Each key signs \"vector:\" || SHA256(message || nonce || address || next_key), and that digest becomes its next nonce.",
-          "Accounts are one writable vector per signer, each optionally followed by one of its nonce accounts (writable), then the instructions sysvar; for more than one signer, insert the extra vectors before the sysvar. A vector listed twice needs a signature for each."
+          "Check that every listed vector signed this transaction, and move each to its next nonce. It checks no signature itself and runs no CPI: pair it with Passthrough.",
+          "The instructions right before it are the signers' Verify instructions, one per signer, in order, each of the verifier its account names, on that account, and naming the same message as its second account. Advance recomputes the message: SHA256 of the transaction without those Verify instructions, then for each signer SHA256(m || its nonce || its Verify data without the signature). The message becomes every signer's next nonce, and a next key in a Verify replaces that account's identity.",
+          "Accounts: one writable vector per signer, each optionally followed by one of its nonce accounts (writable), then the instructions sysvar; for more than one signer, insert the extra vectors before the sysvar. A vector is listed once."
         ],
         "optionalAccountStrategy": "omitted",
         "accounts": [
@@ -209,7 +208,7 @@
             "isSigner": false,
             "isOptional": true,
             "docs": [
-              "A nonce account of the vector, to sign over and move instead of the vector's own nonce. It must be past the slot it was created in."
+              "A nonce account of the vector, to sign over and move instead of the vector's own nonce: the signer signs over SHA256(its nonce || the vector's nonce). It must be past the slot it was created in."
             ],
             "display": {
               "kind": "instructionAccountDisplayNode",
@@ -263,26 +262,11 @@
               "endian": "le"
             },
             "docs": [
-              "The last slot the transaction may land in, for every signer; u64::MAX for none. Past it, Advance fails with Expired."
+              "The last slot the transaction may land in, for every signer; u64::MAX for none. Past it, Advance fails with Expired. The message covers it."
             ],
             "display": {
               "kind": "structFieldDisplayNode",
               "label": "Valid until slot"
-            }
-          },
-          {
-            "kind": "instructionArgumentNode",
-            "name": "signers",
-            "type": {
-              "kind": "bytesTypeNode"
-            },
-            "docs": [
-              "For each vector, in order: its next key, then its signature, each as long as its scheme says.",
-              "Next key: Winternitz — a 41-byte key, which must differ from the current one; XMSS — a 41-byte key, the current one to keep it; other schemes — none."
-            ],
-            "display": {
-              "kind": "structFieldDisplayNode",
-              "skip": "always"
             }
           }
         ],
@@ -413,8 +397,9 @@
         "kind": "instructionNode",
         "name": "initialize",
         "docs": [
-          "Create the vector account for a key at [\"vector\", [scheme], sha256(key)].",
-          "An instruction can allocate 10,240 bytes, so a bigger account (ML-DSA-44) takes more calls: each later call carries no scheme or key, grows the account and fills in the rest from the stored key."
+          "Create the vector account for a key and the verifier that checks its signatures, at [\"vector\", sha256(verifier || key)]. Anyone can, for any key: only the key's owner can use it afterwards.",
+          "The identity is the key, then whatever the verifier's Expand returns: Initialize calls the verifier with the account and appends its return data, at most 1,024 bytes a call, until it returns nothing. The account grows 10,240 bytes an instruction, so a longer identity (ML-DSA-44) takes this instruction again until it is complete; nothing acts for the account before that.",
+          "Idempotent: on a complete account it changes nothing. A verifier or a key other than the ones the account was created with is refused."
         ],
         "optionalAccountStrategy": "programId",
         "accounts": [
@@ -424,7 +409,11 @@
             "isWritable": true,
             "isSigner": true,
             "isOptional": false,
-            "docs": []
+            "docs": [],
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "Payer"
+            }
           },
           {
             "kind": "instructionAccountNode",
@@ -433,7 +422,7 @@
             "isSigner": false,
             "isOptional": false,
             "docs": [
-              "PDA [\"vector\", [scheme], sha256(key)]."
+              "PDA [\"vector\", sha256(verifier || key)]."
             ]
           },
           {
@@ -451,6 +440,20 @@
             "display": {
               "kind": "instructionAccountDisplayNode",
               "skip": "always"
+            }
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "verifier",
+            "isWritable": false,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [
+              "The verifier program that checks the key's signatures, and that Initialize calls for its Expand. The address commits to it."
+            ],
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "Verifier"
             }
           }
         ],
@@ -476,27 +479,12 @@
           },
           {
             "kind": "instructionArgumentNode",
-            "name": "scheme",
-            "type": {
-              "kind": "definedTypeLinkNode",
-              "name": "scheme"
-            },
-            "docs": [
-              "First call only."
-            ],
-            "display": {
-              "kind": "structFieldDisplayNode",
-              "label": "Scheme"
-            }
-          },
-          {
-            "kind": "instructionArgumentNode",
             "name": "key",
             "type": {
               "kind": "bytesTypeNode"
             },
             "docs": [
-              "First call only. The public key or address, as the scheme takes it."
+              "The key, as the verifier reads it. On a later call, none or the same key."
             ],
             "display": {
               "kind": "structFieldDisplayNode",
@@ -514,15 +502,14 @@
         "display": {
           "kind": "instructionDisplayNode",
           "intent": "Create vector",
-          "interpolatedIntent": "Create vector ${accounts.vector} paid by ${accounts.payer}"
+          "interpolatedIntent": "Create vector ${accounts.vector} checked by ${accounts.verifier}, paid by ${accounts.payer}"
         }
       },
       {
         "kind": "instructionNode",
         "name": "withdraw",
         "docs": [
-          "Send lamports to the receiver. The runtime refuses to leave the vector with less than rent-exemption but more than nothing. Only runs inside a Passthrough, which makes the vector a signer.",
-          "A withdrawal of every lamport closes the vector, Winternitz and XMSS included."
+          "Send lamports from the vector to the receiver: any it holds above its rent, so only Close empties it. Only runs inside a Passthrough, which makes the vector a signer."
         ],
         "optionalAccountStrategy": "programId",
         "accounts": [
@@ -610,10 +597,9 @@
         "kind": "instructionNode",
         "name": "close",
         "docs": [
-          "Send all lamports to the receiver: the vector's, or with a nonce account listed, that nonce account's. Only runs inside a Passthrough, which makes the vector a signer.",
-          "The vector itself closes only after the slot it was created in. A Winternitz or XMSS vector closes too; created again, it starts over at its first key."
+          "Close the vector account, sending all of its lamports to the receiver. Only runs inside a Passthrough, which makes the vector a signer. Refused in the slot the vector was created in (FreshVector)."
         ],
-        "optionalAccountStrategy": "omitted",
+        "optionalAccountStrategy": "programId",
         "accounts": [
           {
             "kind": "instructionAccountNode",
@@ -633,20 +619,6 @@
             "display": {
               "kind": "instructionAccountDisplayNode",
               "label": "Recipient"
-            }
-          },
-          {
-            "kind": "instructionAccountNode",
-            "name": "nonce",
-            "isWritable": true,
-            "isSigner": false,
-            "isOptional": true,
-            "docs": [
-              "A nonce account of the vector, to close instead of the vector."
-            ],
-            "display": {
-              "kind": "instructionAccountDisplayNode",
-              "label": "Nonce account"
             }
           }
         ],
@@ -681,14 +653,14 @@
         "display": {
           "kind": "instructionDisplayNode",
           "intent": "Close vector",
-          "interpolatedIntent": "Close vector ${accounts.vector} (or its nonce account) and send the balance to ${accounts.receiver}"
+          "interpolatedIntent": "Close vector ${accounts.vector} and send its balance to ${accounts.receiver}"
         }
       },
       {
         "kind": "instructionNode",
         "name": "initializeNonce",
         "docs": [
-          "Make an account a nonce account of a vector. The caller creates it first with the System program, 72 bytes and assigned to this program; the nonce account signs both. Its first nonce is SHA256(\"nonce\" || address || latest slot hash). Refused for a Winternitz or XMSS vector (KeyRotates)."
+          "Make an account a nonce account of a vector. The caller creates it first with the System program, 72 bytes and assigned to this program; the nonce account signs both. Its first nonce is SHA256(\"nonce\" || address || latest slot hash)."
         ],
         "optionalAccountStrategy": "programId",
         "accounts": [
@@ -700,7 +672,11 @@
             "isOptional": false,
             "docs": [
               "The new nonce account."
-            ]
+            ],
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "Nonce account"
+            }
           },
           {
             "kind": "instructionAccountNode",
@@ -746,106 +722,84 @@
           "intent": "Create vector nonce account",
           "interpolatedIntent": "Make ${accounts.nonce} a nonce account of vector ${accounts.vector}"
         }
-      }
-    ],
-    "definedTypes": [
+      },
       {
-        "kind": "definedTypeNode",
-        "name": "scheme",
+        "kind": "instructionNode",
+        "name": "closeNonce",
         "docs": [
-          "0 — none: not a scheme; accounts never use it.",
-          "1 — Ed25519: 32-byte public key, 64-byte signature.",
-          "2 — EIP-191: 20-byte Ethereum address, 65-byte signature (r, s, v).",
-          "3 — Secp256k1 ECDSA: 33-byte compressed public key, 64-byte signature.",
-          "4 — Falcon-512: 897-byte public key (1,024 bytes stored), 666-byte signature.",
-          "5 — ML-DSA-44: 1,312-byte public key (21,856 bytes stored), 2,420-byte signature. Needs two more Initialize calls after the first.",
-          "6 — Winternitz: 41-byte public key, 849-byte signature, 41-byte next key. One signature per key, so every Advance replaces it.",
-          "7 — XMSS: 41-byte public key (45 bytes stored, with the next leaf), 1,037-byte signature, 41-byte next key. One signature per leaf; the key must be replaced after the last leaf."
+          "Close a nonce account of the vector, sending all of its lamports to the receiver. Only runs inside a Passthrough, which makes the vector a signer. Refused in the slot the nonce account was created in (FreshNonce)."
         ],
-        "type": {
-          "kind": "enumTypeNode",
-          "size": {
-            "kind": "numberTypeNode",
-            "format": "u8",
-            "endian": "le"
+        "optionalAccountStrategy": "programId",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "name": "vector",
+            "isWritable": false,
+            "isSigner": true,
+            "isOptional": false,
+            "docs": []
           },
-          "variants": [
-            {
-              "kind": "enumEmptyVariantTypeNode",
-              "name": "none",
-              "discriminator": 0,
-              "display": {
-                "kind": "enumVariantDisplayNode",
-                "label": "None"
-              }
-            },
-            {
-              "kind": "enumEmptyVariantTypeNode",
-              "name": "ed25519",
-              "discriminator": 1,
-              "display": {
-                "kind": "enumVariantDisplayNode",
-                "label": "Ed25519"
-              }
-            },
-            {
-              "kind": "enumEmptyVariantTypeNode",
-              "name": "eip191",
-              "discriminator": 2,
-              "display": {
-                "kind": "enumVariantDisplayNode",
-                "label": "EIP-191"
-              }
-            },
-            {
-              "kind": "enumEmptyVariantTypeNode",
-              "name": "secp256k1",
-              "discriminator": 3,
-              "display": {
-                "kind": "enumVariantDisplayNode",
-                "label": "secp256k1"
-              }
-            },
-            {
-              "kind": "enumEmptyVariantTypeNode",
-              "name": "falcon512",
-              "discriminator": 4,
-              "display": {
-                "kind": "enumVariantDisplayNode",
-                "label": "Falcon-512"
-              }
-            },
-            {
-              "kind": "enumEmptyVariantTypeNode",
-              "name": "mldsa44",
-              "discriminator": 5,
-              "display": {
-                "kind": "enumVariantDisplayNode",
-                "label": "ML-DSA-44"
-              }
-            },
-            {
-              "kind": "enumEmptyVariantTypeNode",
-              "name": "winternitz",
-              "discriminator": 6,
-              "display": {
-                "kind": "enumVariantDisplayNode",
-                "label": "Winternitz"
-              }
-            },
-            {
-              "kind": "enumEmptyVariantTypeNode",
-              "name": "xmss",
-              "discriminator": 7,
-              "display": {
-                "kind": "enumVariantDisplayNode",
-                "label": "XMSS"
-              }
+          {
+            "kind": "instructionAccountNode",
+            "name": "nonce",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [],
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "Nonce account"
             }
-          ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "receiver",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": false,
+            "docs": [],
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "Recipient"
+            }
+          }
+        ],
+        "arguments": [
+          {
+            "kind": "instructionArgumentNode",
+            "name": "discriminator",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u8",
+              "endian": "le"
+            },
+            "docs": [],
+            "defaultValue": {
+              "kind": "numberValueNode",
+              "number": 6
+            },
+            "defaultValueStrategy": "omitted",
+            "display": {
+              "kind": "structFieldDisplayNode",
+              "skip": "always"
+            }
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "name": "discriminator",
+            "offset": 0
+          }
+        ],
+        "display": {
+          "kind": "instructionDisplayNode",
+          "intent": "Close vector nonce account",
+          "interpolatedIntent": "Close nonce account ${accounts.nonce} of vector ${accounts.vector} and send its balance to ${accounts.receiver}"
         }
       }
     ],
+    "definedTypes": [],
     "pdas": [
       {
         "kind": "pdaNode",
@@ -867,18 +821,9 @@
           },
           {
             "kind": "variablePdaSeedNode",
-            "name": "scheme",
-            "docs": [],
-            "type": {
-              "kind": "definedTypeLinkNode",
-              "name": "scheme"
-            }
-          },
-          {
-            "kind": "variablePdaSeedNode",
             "name": "seed",
             "docs": [
-              "sha256(key), the header's seed."
+              "sha256(verifier || key), the header's seed."
             ],
             "type": {
               "kind": "fixedSizeTypeNode",
@@ -925,58 +870,37 @@
       },
       {
         "kind": "errorNode",
-        "name": "keyReused",
-        "code": 2,
-        "message": "Winternitz: the next key is the key that just signed.",
-        "docs": []
-      },
-      {
-        "kind": "errorNode",
-        "name": "leafUsed",
-        "code": 3,
-        "message": "XMSS: the signature's leaf has signed before.",
-        "docs": []
-      },
-      {
-        "kind": "errorNode",
-        "name": "treeExhausted",
-        "code": 4,
-        "message": "XMSS: the tree's last leaf signed, and the key was not replaced.",
-        "docs": []
-      },
-      {
-        "kind": "errorNode",
         "name": "foreignNonce",
-        "code": 5,
+        "code": 2,
         "message": "The nonce account belongs to another vector.",
         "docs": []
       },
       {
         "kind": "errorNode",
-        "name": "keyRotates",
-        "code": 6,
-        "message": "A Winternitz or XMSS vector: no nonce accounts.",
-        "docs": []
-      },
-      {
-        "kind": "errorNode",
         "name": "freshNonce",
-        "code": 7,
+        "code": 3,
         "message": "The nonce account was created in this slot.",
         "docs": []
       },
       {
         "kind": "errorNode",
         "name": "freshVector",
-        "code": 8,
+        "code": 4,
         "message": "The vector account was created in this slot.",
         "docs": []
       },
       {
         "kind": "errorNode",
         "name": "expired",
-        "code": 9,
+        "code": 5,
         "message": "The transaction's valid_until slot has passed.",
+        "docs": []
+      },
+      {
+        "kind": "errorNode",
+        "name": "listedTwice",
+        "code": 6,
+        "message": "Advance: an account is listed twice.",
         "docs": []
       }
     ]
