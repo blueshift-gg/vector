@@ -1,82 +1,36 @@
-/** DKKW25 one-time Winternitz. Signing state belongs to the caller's persistent signer.
+import { PublicKey } from "@solana/web3.js";
+
+import { exactly } from "../bytes.js";
+import { signedHash, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
+
+/** The verifier program's own errors, as `ProgramError::Custom(code)`. */
+export enum WinternitzError {
+  /** The next key is the key that just signed. */
+  KeyReused = 0,
+}
+
+/** The Winternitz verifier. */
+export const WINTERNITZ = new PublicKey("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
+
+/**
+ * The signer of the account whose first key was `identity`. `nextKey` is the
+ * public key that signs after this one.
  *
- * A one-time key signs 32 bytes: `signedDigest(digest)`, the SHA-256 of
- * `"vector:" || digest`, where `digest` is `rotatingAdvanceVectorDigest`'s.
+ * `sign` is the current key's, of the 32-byte digest it is given. Use one that
+ * records the key as used before it returns, such as the `SigningKey` of
+ * `@blueshift-gg/solana-winternitz/signer`, and never a copy of its key file.
+ * The signature spends the key even if the transaction never lands: send the
+ * same one again, and never sign another message with that key.
  */
-import { PublicKey, TransactionInstruction } from "@solana/web3.js";
-import { Scheme } from "../scheme.js";
-import {
-  createInitializeInstruction,
-  createRotatingAdvanceInstruction,
-} from "../instructions.js";
-import { rotatingAdvanceVectorDigest, signedDigest } from "../digest.js";
-
-// Checked against the program by `fixtures/program.json`.
-export const WINTERNITZ: Scheme = {
-  id: 6,
-  signatureLen: 849,
-  identityLen: 41,
-  storedIdentityLen: 41,
-  nextKeyLen: 41,
-};
-
-/** Initialize a stable account with its first signing key. */
-export function createInitializeWinternitz(
-  payer: PublicKey,
-  publicKey: Uint8Array
-): TransactionInstruction {
-  return createInitializeInstruction(payer, WINTERNITZ, publicKey);
-}
-
-/**
- * A persistent hash-based signer: `@blueshift-gg/solana-winternitz/signer`'s
- * `SigningKey`, which records its one use before it returns a
- * signature. Never sign with a copy of its key file, or a restored one.
- */
-export interface WinternitzSigner {
-  sign(message: Uint8Array): { toBytes(): Uint8Array };
-}
-
-/**
- * Sign one signer's digest ({@link signerDigest}): `signedDigest(digest)`.
- * For an advance with several signers. The signature spends its leaf even if
- * the transaction never lands: rebroadcast it unchanged, never sign another
- * digest with the same leaf.
- */
-export function signDigestWinternitz(signer: WinternitzSigner, digest: Uint8Array): Uint8Array {
-  return signer.sign(signedDigest(digest)).toBytes();
-}
-
-/**
- * Sign an advance of the account named by `identity` (its first key) and
- * return it, ready to submit. `nextKey` is the key the account holds after
- * it; the digest covers it.
- */
-export function signAdvanceInstructionWinternitz(
-  signer: WinternitzSigner,
+export function winternitzSigner(
   identity: Uint8Array,
-  nonce: Uint8Array,
   nextKey: Uint8Array,
-  preInstructions: TransactionInstruction[],
-  postInstructions: TransactionInstruction[],
-  feePayer?: PublicKey,
-  validUntil?: bigint | number
-): TransactionInstruction {
-  const digest = rotatingAdvanceVectorDigest(
-    WINTERNITZ,
-    nonce,
-    identity,
-    nextKey,
-    preInstructions,
-    postInstructions,
-    feePayer,
-    validUntil
-  );
-  return createRotatingAdvanceInstruction(
-    WINTERNITZ,
-    identity,
-    nextKey,
-    signDigestWinternitz(signer, digest),
-    validUntil
-  );
+  sign: SignBytes
+): VectorSigner {
+  return vectorSigner({
+    verifier: WINTERNITZ,
+    identity: exactly(41, identity, "A Winternitz public key"),
+    nextKey: exactly(41, nextKey, "The next Winternitz public key"),
+    sign: (message) => sign(signedHash(message)),
+  });
 }

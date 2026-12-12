@@ -1,19 +1,25 @@
-use pinocchio::{error::ProgramError, AccountView, ProgramResult};
+use pinocchio::{
+    error::ProgramError,
+    sysvars::{clock::Clock, Sysvar},
+    AccountView, Address, ProgramResult,
+};
+use solana_nostd_sha256::hashv;
 
 use crate::{
-    error::VectorError,
-    state::{NonceAccount, VectorAccount},
+    instructions::{check_account_owner, is_nonce_account},
+    state::{latest_slot_hash, NonceAccount, VectorAccount, NONCE_TAG},
 };
 
 /// # InitializeNonce
 ///
-/// Make an account a nonce account of a vector: one more nonce its key can
-/// sign over, so its transactions need not wait on one another. As with the
-/// System program's nonce accounts, the caller creates the account first,
-/// assigned to this program and `NonceAccount::LEN` bytes long. The nonce account signs, as
-/// it does that `CreateAccount`, so no one can initialize it in between.
-/// Anyone can, for any vector: only the vector's key can advance it, from
-/// the next slot, and close it.
+/// Make an account a nonce account of a vector (see [`NonceAccount`]). As
+/// with the System program's nonce accounts, the caller creates the account
+/// first, assigned to this program and `NonceAccount::LEN` bytes long. The
+/// new account signs this instruction, as it signs that `CreateAccount`, so
+/// no one else can initialize it in between.
+///
+/// Anyone can do this, for any vector. Only the vector's key can then sign
+/// over the nonce account, or close it.
 ///
 /// > Write `nonce = SHA256("nonce" || address || latest slot hash)`, the
 /// >   vector, and the slot
@@ -28,10 +34,10 @@ use crate::{
 /// Account Checks:
 /// - Nonce: signer, owned by the program, `NonceAccount::LEN` bytes, not
 ///   initialized
-/// - Vector: a vector account, of a scheme whose key does not rotate
+/// - Vector: a vector account
 pub struct InitializeNonce<'a> {
     nonce: &'a mut AccountView,
-    vector: [u8; 32],
+    vector: Address,
 }
 
 impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for InitializeNonce<'a> {
@@ -45,38 +51,50 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for InitializeNonce<'a> {
             return Err(ProgramError::InvalidInstructionData);
         }
 
-        // Account Checks: a vector account is the program's and never
-        // `NonceAccount::LEN` bytes, so it is not a nonce account.
+        // Validates the nonce account: a signer, the program's and of a nonce
+        // account's length, and not initialized yet.
+
         if !nonce.is_signer() {
             return Err(ProgramError::MissingRequiredSignature);
         }
-        if !NonceAccount::is(nonce) {
+        if !is_nonce_account(nonce) {
             return Err(ProgramError::InvalidAccountData);
         }
-        // The vector's address is derived from its scheme, so this holds for
-        // as long as the address does.
-        if VectorAccount::load(vector)?.0.next_key_len != 0 {
-            return Err(VectorError::KeyRotates.into());
+        // SAFETY: Scoped immutable borrow of the nonce account data. No other
+        // borrow of account data is alive.
+        let nonce_account = unsafe { NonceAccount::load_unchecked(nonce.borrow_unchecked())? };
+        if nonce_account.is_initialized() {
+            return Err(ProgramError::AccountAlreadyInitialized);
         }
+
+        // Validates the vector account.
+
+        check_account_owner(vector)?;
+        // SAFETY: Scoped immutable borrow of the vector account data. The
+        // borrow of the nonce account data is immutable.
+        unsafe { VectorAccount::load(vector.borrow_unchecked())? };
 
         Ok(Self {
             nonce,
-            vector: vector.address().to_bytes(),
+            vector: *vector.address(),
         })
     }
 }
 
 impl<'a> InitializeNonce<'a> {
-    pub const DISCRIMINATOR: &'a u8 = &5;
+    pub const DISCRIMINATOR: &'a u8 = &(crate::VectorInstruction::InitializeNonce as u8);
 
     pub fn process(&mut self) -> ProgramResult {
-        let new = NonceAccount::new(&self.nonce.address().to_bytes(), self.vector)?;
-        let mut account = NonceAccount::load(self.nonce)?;
-        // A vector address is never zero, so a zero one is a new account.
-        if account.vector != [0; 32] {
-            return Err(ProgramError::AccountAlreadyInitialized);
-        }
-        *account = new;
+        // Writes the first nonce, the vector and the slot.
+
+        let address = *self.nonce.address();
+        // SAFETY: Single mutable borrow of the nonce account data. No other
+        // borrow of account data is alive.
+        let nonce = unsafe { NonceAccount::load_mut_unchecked(self.nonce.borrow_unchecked_mut())? };
+        nonce.nonce = hashv(&[NONCE_TAG, address.as_ref(), &latest_slot_hash()?]);
+        nonce.vector = self.vector;
+        nonce.set_created(Clock::get()?.slot);
+
         Ok(())
     }
 }

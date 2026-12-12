@@ -6,7 +6,7 @@
   "scripts": {
     "build": "bun run --cwd sdk/ts build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "validator": "solana-test-validator --clone-feature-set --url mainnet-beta --bpf-program vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV ./target/deploy/vector.so --account SysvarRent111111111111111111111111111111111 ./fixtures/rent.json --mint EvFUfisEScFuZSqDXagC17m3bpP32B74dseMHtzQ5TNb --reset",
+    "validator": "solana-test-validator --clone-feature-set --url mainnet-beta --bpf-program vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV ./target/deploy/vector.so --bpf-program ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG ./tests/verifiers/ed25519.so --bpf-program MLDSA44TaUaTDm3hyxNPM5JTq4ZnjVLeRKicWeXuWzA ./tests/verifiers/mldsa44.so --bpf-program Fa1con512JSkR6QYzxz7Sm3GVs6ETLwoSyexMSrMcHMb ./tests/verifiers/falcon512.so --bpf-program 7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV ./tests/verifiers/secp256k1.so --bpf-program 2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3 ./tests/verifiers/eip191.so --bpf-program 9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv ./tests/verifiers/winternitz.so --bpf-program xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt ./tests/verifiers/xmss.so --account SysvarRent111111111111111111111111111111111 ./fixtures/rent.json --mint EvFUfisEScFuZSqDXagC17m3bpP32B74dseMHtzQ5TNb --reset",
     "test": "vitest run --project offline",
     "test:e2e": "vitest run --project e2e"
   },

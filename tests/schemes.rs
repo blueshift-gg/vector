@@ -1,154 +1,187 @@
-//! One program serves every scheme. An account's header says which scheme
-//! it belongs to, and the program routes on that. Winternitz and XMSS are
-//! the sharpest case: their accounts have the same length and layout.
+//! One program serves every scheme, and knows none of them: an account
+//! names its verifier, and its address commits to it.
 
-use mollusk_svm::{program::keyed_account_for_system_program, result::ProgramResult};
+use mollusk_svm::{
+    program::keyed_account_for_system_program,
+    result::{types::TransactionProgramResult, Check, ProgramResult},
+};
+use sha2::{Digest, Sha256};
 use solana_account::Account;
+use solana_account_info::MAX_PERMITTED_DATA_INCREASE;
 use solana_address::Address;
 use solana_program_error::ProgramError;
-use vector_core::{
-    create_initialize_instruction, create_initialize_mldsa44, create_passthrough_instruction,
-    create_rotating_advance_instruction, find_vector_pda, VectorAccount, VectorError, ED25519,
-    EIP191, FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS,
+use solana_system_interface::instruction::transfer;
+use solana_vector_sdk::{
+    create_withdraw_instruction, find_system_pda, find_vector_pda, NonceAccount, VectorAccount,
+    VectorError, VectorSigner, ID as PROGRAM_ID, MAX_PASSTHROUGH_SIGNERS,
 };
 
-use crate::common::{build_vector_account, mollusk, NONCE};
+use crate::common::{
+    account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
+};
+use crate::keys::{
+    ED25519, EIP191, FALCON512, FALCON512_IDENTITY_LEN, FALCON512_PUBLIC_KEY_LEN,
+    FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
+    XMSS_PUBLIC_KEY_LEN,
+};
 
-/// A Winternitz or XMSS key: both are 41 bytes.
-const KEY: [u8; 41] = [7; 41];
+const KEY: [u8; 32] = [7; 32];
 
-#[test]
-fn the_same_identity_has_a_different_address_under_each_scheme() {
-    assert_eq!(WINTERNITZ.identity_len, XMSS.identity_len);
-    assert_ne!(
-        find_vector_pda(&WINTERNITZ, &KEY).0,
-        find_vector_pda(&XMSS, &KEY).0
-    );
+/// Every scheme, by the name the fixture gives its verifier.
+const SCHEMES: [(&str, Address); 7] = [
+    ("ed25519", ED25519),
+    ("mldsa44", MLDSA44),
+    ("falcon512", FALCON512),
+    ("secp256k1", SECP256K1),
+    ("eip191", EIP191),
+    ("winternitz", WINTERNITZ),
+    ("xmss", XMSS),
+];
+
+/// A signer with `KEY`. No signature of it is ever read.
+fn signer(verifier: &Address) -> VectorSigner<'static> {
+    VectorSigner::new(*verifier, &KEY, |_| Ok(vec![]))
 }
 
-#[test]
-fn initialize_derives_the_address_from_the_scheme_it_is_given() {
-    let mollusk = mollusk();
+/// `Initialize` of `KEY` under `verifier`.
+fn initialize(verifier: &Address) -> mollusk_svm::result::InstructionResult {
     let (system_program, system_program_account) = keyed_account_for_system_program();
     let payer = Address::new_unique();
-    // The Winternitz address for this key, with an instruction saying XMSS.
-    let mut initialize = create_initialize_instruction(&payer, &WINTERNITZ, &KEY);
-    let vector = initialize.accounts[1].pubkey;
-    let accounts = [
-        (payer, Account::new(1_000_000_000, 0, &system_program)),
-        (vector, Account::default()),
-        (system_program, system_program_account),
-    ];
-    initialize.data[1] = XMSS.id;
-    let result = mollusk.process_instruction(&initialize, &accounts);
-    assert_eq!(
-        result.program_result,
-        ProgramResult::Failure(ProgramError::InvalidSeeds)
-    );
+    let initialize = signer(verifier).initialize(&payer).remove(0);
+    mollusk().process_instruction(
+        &initialize,
+        &[
+            (payer, Account::new(1_000_000_000, 0, &system_program)),
+            (initialize.accounts[1].pubkey, Account::default()),
+            (system_program, system_program_account),
+            (
+                *verifier,
+                mollusk_svm::program::create_program_account_loader_v3(verifier),
+            ),
+        ],
+    )
+}
 
-    // A scheme that does not exist has an address too, and nothing behind it.
-    for scheme in [0, 8] {
-        let (address, _) = Address::find_program_address(
-            &[b"vector", &[scheme], &vector_core::vector_seed(&KEY)],
-            &vector_core::PROGRAM_ID,
+/// The program stores any key as given, for any verifier that adds nothing
+/// to it, and the address is the one the two make. ML-DSA-44's reads the
+/// key to expand it, and refuses one that is no key of its own.
+#[test]
+fn initialize_stores_the_verifier_and_the_identity() {
+    for (_, verifier) in &SCHEMES {
+        let (vector, bump) = find_vector_pda(verifier, &KEY);
+        let result = initialize(verifier);
+        if *verifier == MLDSA44 {
+            assert_eq!(
+                result.program_result,
+                ProgramResult::Failure(ProgramError::InvalidAccountData)
+            );
+            continue;
+        }
+        assert_eq!(result.program_result, ProgramResult::Success);
+
+        let account = result.get_account(&vector).unwrap();
+        assert_eq!(account.owner, PROGRAM_ID);
+        assert_eq!(account.data.len(), account_len(&KEY));
+        let (_, system_bump) = find_system_pda(&vector);
+        assert_eq!(
+            account.data[32..64],
+            Sha256::digest([verifier.as_ref(), &KEY].concat())[..]
         );
-        initialize.data[1] = scheme;
-        initialize.accounts[1].pubkey = address;
-        let mut accounts = accounts.clone();
-        accounts[1].0 = address;
-        let result = mollusk.process_instruction(&initialize, &accounts);
+        assert_eq!(&account.data[64..96], verifier.as_ref());
+        assert_eq!(
+            account.data[104..112],
+            [bump, system_bump, KEY.len() as u8, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(account.data[VectorAccount::HEADER_LEN..], KEY);
+    }
+}
+
+/// One key under two verifiers is two accounts: a verifier can only speak
+/// for the accounts that name it.
+#[test]
+fn the_address_commits_to_the_verifier() {
+    let mut addresses: Vec<Address> = SCHEMES
+        .iter()
+        .map(|(_, verifier)| find_vector_pda(verifier, &KEY).0)
+        .collect();
+    addresses.sort();
+    addresses.dedup();
+    assert_eq!(addresses.len(), SCHEMES.len());
+}
+
+/// Anyone can assign a zeroed account to the program, or pass an account
+/// of another program: neither is a vector account, whatever runs before
+/// the `Advance` in the place of a `Verify`.
+#[test]
+fn advance_refuses_an_account_that_is_not_a_vector_account() {
+    let mollusk = mollusk();
+    let (vector, _) = find_vector_pda(&ED25519, &KEY);
+    let (system_program, _) = keyed_account_for_system_program();
+    let (from, to) = (Address::new_unique(), Address::new_unique());
+    let before = transfer(&from, &to, 1);
+    let mut signer = signer(&ED25519);
+    let advance = advance(&mut [signer.at(NONCE)], &[]).instructions.remove(1);
+
+    let mut foreign = build_vector_account(NONCE, &ED25519, &KEY, 10_000_000, &KEY);
+    foreign.owner = Address::new_unique();
+    for (account, error) in [
+        (
+            Account::new(10_000_000, VectorAccount::HEADER_LEN, &PROGRAM_ID),
+            ProgramError::InvalidAccountData,
+        ),
+        (
+            Account::new(10_000_000, account_len(&KEY), &PROGRAM_ID),
+            ProgramError::InvalidAccountData,
+        ),
+        (
+            Account::new(10_000_000, VectorAccount::HEADER_LEN - 1, &PROGRAM_ID),
+            ProgramError::InvalidAccountData,
+        ),
+        (foreign, ProgramError::InvalidAccountOwner),
+    ] {
+        let accounts = [
+            (vector, account),
+            (from, Account::new(1_000_000_000, 0, &system_program)),
+            (to, Account::new(1_000_000_000, 0, &system_program)),
+        ];
+        let result = process_transaction(&mollusk, [&before, &advance], &accounts, &[]);
         assert_eq!(
             result.program_result,
-            ProgramResult::Failure(ProgramError::InvalidInstructionData)
+            TransactionProgramResult::Failure(1, error)
         );
     }
-}
 
-/// Only ML-DSA-44 grows after its first `Initialize`, and the account's
-/// header decides.
-#[test]
-fn an_instruction_runs_as_the_scheme_in_the_account_header() {
-    let mollusk = mollusk();
-    let (vector, _) = find_vector_pda(&WINTERNITZ, &KEY);
-    let account = build_vector_account(NONCE, &WINTERNITZ, &KEY, 10_000_000, &KEY);
-    let payer = Address::new_unique();
-    let mut grow = create_initialize_mldsa44(&payer, &[0; 1312])[1].clone();
-    grow.accounts[1].pubkey = vector;
-    let (system, system_account) = keyed_account_for_system_program();
-    let result = mollusk.process_instruction(
-        &grow,
-        &[
-            (payer, Account::new(1_000_000_000, 0, &system)),
-            (vector, account.clone()),
-            (system, system_account),
-        ],
-    );
-    assert_eq!(
-        result.program_result,
-        ProgramResult::Failure(ProgramError::InvalidAccountData)
-    );
-
-    // Anyone can assign a zeroed account to the program. It belongs to no
-    // scheme, so no `Advance` lists it and nothing runs on it.
-    let zeroed = Account::new(10_000_000, WINTERNITZ.account_len, &vector_core::PROGRAM_ID);
-    let advance = create_rotating_advance_instruction(&WINTERNITZ, &KEY, &[9; 41], &[0; 849]);
-    for (instruction, error) in [
-        (&advance, ProgramError::InvalidAccountData),
-        (
-            &create_passthrough_instruction(&WINTERNITZ, &KEY, &[]),
-            VectorError::NotAdvanced.into(),
-        ),
-    ] {
-        let result = mollusk.process_instruction(instruction, &[(vector, zeroed.clone())]);
-        assert_eq!(result.program_result, ProgramResult::Failure(error));
-    }
-
-    // An account the program does not own has no scheme to read, and no
-    // `Advance` can list it.
-    let mut foreign = account;
-    foreign.owner = Address::new_unique();
-    let result = mollusk.process_instruction(&advance, &[(vector, foreign)]);
-    assert_eq!(
-        result.program_result,
-        ProgramResult::Failure(ProgramError::InvalidAccountOwner)
+    // Nor does a passthrough act for a zeroed account.
+    let zeroed = Account::new(10_000_000, account_len(&KEY), &PROGRAM_ID);
+    let withdraw = create_withdraw_instruction(&vector, &to, 1);
+    mollusk.process_and_validate_instruction(
+        &passthrough(&[signer.at(NONCE)], &[withdraw]),
+        &[(vector, zeroed), (to, Account::default())],
+        &[Check::err(VectorError::NotAdvanced.into())],
     );
 }
 
-/// The TypeScript SDK types the program's numbers by hand: the header, each
-/// scheme's byte and lengths, and the error codes. The fixture is what the
-/// program says they are, and the TypeScript tests check the SDK against it.
+/// The TypeScript SDK types these numbers and addresses by hand, and its
+/// tests check them against this fixture. `idl.json` has the rest.
 #[test]
 fn the_program_fixture_is_the_programs() {
-    let schemes = [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS]
-        .map(|scheme| {
-            format!(
-                r#"    {{ "id": {}, "signatureLen": {}, "identityLen": {}, "storedIdentityLen": {}, "nextKeyLen": {} }}"#,
-                scheme.id,
-                scheme.signature_len,
-                scheme.identity_len,
-                scheme.stored_identity_len,
-                scheme.next_key_len,
-            )
-        })
+    let verifiers = SCHEMES
+        .map(|(name, verifier)| format!(r#"    "{name}": "{}""#, verifier))
         .join(",\n");
-    let errors = [
-        VectorError::NotTopLevel,
-        VectorError::NotAdvanced,
-        VectorError::KeyReused,
-        VectorError::LeafUsed,
-        VectorError::TreeExhausted,
-        VectorError::ForeignNonce,
-        VectorError::KeyRotates,
-        VectorError::FreshNonce,
-        VectorError::FreshVector,
-        VectorError::Expired,
+    let numbers = [
+        ("headerLen", VectorAccount::HEADER_LEN),
+        ("nonceAccountLen", NonceAccount::LEN),
+        ("maxDataIncrease", MAX_PERMITTED_DATA_INCREASE),
+        ("maxPassthroughSigners", MAX_PASSTHROUGH_SIGNERS),
+        ("mldsa44IdentityLen", MLDSA44_IDENTITY_LEN),
+        ("falcon512PublicKeyLen", FALCON512_PUBLIC_KEY_LEN),
+        ("falcon512IdentityLen", FALCON512_IDENTITY_LEN),
+        ("falcon512SignatureLen", FALCON512_SIGNATURE_LEN),
+        ("xmssPublicKeyLen", XMSS_PUBLIC_KEY_LEN),
     ]
-    .map(|error| format!(r#"    "{error:?}": {}"#, error as u32))
+    .map(|(name, number)| format!(r#"  "{name}": {number}"#))
     .join(",\n");
-    let expected = format!(
-        "{{\n  \"headerLen\": {},\n  \"schemes\": [\n{schemes}\n  ],\n  \"errors\": {{\n{errors}\n  }}\n}}\n",
-        VectorAccount::HEADER_LEN,
-    );
+    let expected = format!("{{\n{numbers},\n  \"verifiers\": {{\n{verifiers}\n  }}\n}}\n");
     let fixture = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../fixtures/program.json"

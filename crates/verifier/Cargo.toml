@@ -1,0 +1,13 @@
+[package]
+name = "solana-vector-verifier"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The contract between the Vector program and a verifier program"
+
+[dependencies]
+pinocchio = { workspace = true, features = ["cpi"] }
+
+[lints]
+workspace = true

@@ -1,57 +1,43 @@
 import { expect, test } from "vitest";
 import { PublicKey } from "@solana/web3.js";
-import {
-  WINTERNITZ,
-  createAdvanceInstruction,
-  createRotatingAdvanceInstruction,
-  rotatingAdvanceVectorDigest,
-  createInitializeWinternitz,
-  createPassthroughInstruction,
-  createCloseSubinstruction,
-  findVectorPda,
-  vectorAccountLen,
-} from "../src/index.js";
+import { createCloseInstruction, execute, initialize } from "../src/index.js";
+import { WINTERNITZ, winternitzSigner } from "../src/schemes/winternitz.js";
 
-test("Winternitz account and rotation digest match Rust", () => {
-  // Shared with tests/winternitz.rs; pins the 849-byte signature.
+// The address and the message are as the Rust SDK makes them.
+test("Winternitz account and rotation message match Rust", async () => {
   const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
-  const identity = publicKey;
-  const receiver = new PublicKey(new Uint8Array(32).fill(9));
-  const [pda, bump] = findVectorPda(WINTERNITZ, identity);
-  expect(pda.toString()).toBe("Er2fQZXAf3ZoVHiDQAgJGReN5qUz2oh6t8qfU3GGSb9Y");
-  expect(bump).toBe(255);
-  expect(vectorAccountLen(WINTERNITZ)).toBe(117);
-
-  const initialize = createInitializeWinternitz(receiver, publicKey);
-  expect(initialize.keys[1].pubkey.toString()).toBe(pda.toString());
-  expect(Array.from(initialize.data)).toEqual([2, WINTERNITZ.id, ...publicKey]);
-  for (const length of [40, 42]) {
-    expect(() => createInitializeWinternitz(receiver, new Uint8Array(length))).toThrow();
-  }
-
   const nextKey = new Uint8Array(41).fill(7);
-  const passthrough = createPassthroughInstruction(WINTERNITZ, identity, [
-    createCloseSubinstruction(WINTERNITZ, identity, receiver),
-  ]);
-  // After the discriminator: validUntil (u64 LE, here never), the next key,
-  // then the signature.
-  const signature = new Uint8Array(WINTERNITZ.signatureLen);
-  const advance = createRotatingAdvanceInstruction(WINTERNITZ, identity, nextKey, signature);
-  expect(Array.from(advance.data.subarray(0, 50))).toEqual([0, ...new Array(8).fill(255), ...nextKey]);
-  expect(advance.data.length).toBe(1 + 8 + 41 + WINTERNITZ.signatureLen);
-  expect(createRotatingAdvanceInstruction(WINTERNITZ, identity, nextKey, signature, 77n).data.subarray(1, 9)).toEqual(
-    Uint8Array.of(77, 0, 0, 0, 0, 0, 0, 0)
+  const signature = new Uint8Array(849).fill(5);
+  const signer = winternitzSigner(publicKey, nextKey, () => signature);
+  const [payer, receiver] = [8, 9].map((byte) => new PublicKey(new Uint8Array(32).fill(byte)));
+  expect(signer.address.toBase58()).toBe("HWuuRM4UpgamkTf1yXQwAxpb38X6uzuKteeMPg8tayrv");
+
+  const [create, ...more] = initialize(payer, signer);
+  expect(more).toEqual([]);
+  expect(create.keys[1].pubkey).toEqual(signer.address);
+  expect(Array.from(create.data)).toEqual([2, ...publicKey]);
+
+  const run = (validUntil?: bigint) =>
+    execute({
+      signers: [{ signer, nonce: new Uint8Array(32).fill(255) }],
+      feePayer: payer,
+      instructions: [createCloseInstruction(signer.address, receiver)],
+      validUntil,
+    });
+  const { instructions, nextNonce } = await run();
+  expect(Buffer.from(nextNonce).toString("hex")).toBe(
+    "b7a9896530a7a7cb3e793db1465816fdeb559165f8de82dc8bedfd97ff498d12"
   );
-  expect(() => createAdvanceInstruction(WINTERNITZ, identity, signature)).toThrow();
-  for (const length of [40, 42]) {
-    expect(() =>
-      createRotatingAdvanceInstruction(WINTERNITZ, identity, new Uint8Array(length), signature)
-    ).toThrow();
-  }
-  const digest = rotatingAdvanceVectorDigest(
-    WINTERNITZ, new Uint8Array(32).fill(255), identity, nextKey, [], [passthrough]
-  );
-  expect(Buffer.from(digest).toString("hex")).toBe(
-    "c9cbb58a103bb4ddd2626e8d942d1abc4b722413f6a9b47db8f562d33c7b5116"
-  );
+
+  // The Verify names the message and carries the next key and the
+  // signature; the advance only the expiry (u64 LE, here never).
+  const [verify, advance] = instructions;
+  expect(verify.programId.equals(WINTERNITZ)).toBe(true);
+  expect(verify.keys.map((key) => key.pubkey)).toEqual([signer.address, new PublicKey(nextNonce)]);
+  expect(verify.keys.some((key) => key.isSigner || key.isWritable)).toBe(false);
+  expect(Array.from(verify.data)).toEqual([1, ...nextKey, ...signature]);
+  expect(Array.from(advance.data)).toEqual([0, ...new Array(8).fill(255)]);
+  expect(advance.keys[0]).toEqual({ pubkey: signer.address, isSigner: false, isWritable: true });
+  const expiring = await run(77n);
+  expect(Array.from(expiring.instructions[1].data)).toEqual([0, 77, 0, 0, 0, 0, 0, 0, 0]);
 });

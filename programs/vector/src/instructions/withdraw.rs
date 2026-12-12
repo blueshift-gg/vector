@@ -1,14 +1,17 @@
-use pinocchio::{error::ProgramError, AccountView, ProgramResult};
+use pinocchio::{
+    error::ProgramError,
+    sysvars::{rent::Rent, Sysvar},
+    AccountView, ProgramResult,
+};
 
-use crate::state::VectorAccount;
+use crate::{instructions::check_account_owner, state::VectorAccount};
 
 /// # Withdraw
 ///
-/// Send lamports from the account to the receiver. The runtime refuses to
-/// leave it with less than rent-exemption but more than nothing.
+/// Send lamports from a vector account to the receiver: any it holds above
+/// its rent.
 ///
-/// It only runs inside a `Passthrough`, which is what makes the account a
-/// signer. The owner's signature on the `Advance` covers it.
+/// It runs inside a `Passthrough`, which is what makes the vector a signer.
 ///
 /// Accounts:
 ///
@@ -20,7 +23,7 @@ use crate::state::VectorAccount;
 /// - lamports: u64
 ///
 /// Account Checks:
-/// - Vector: signer, and a complete vector account of the program
+/// - Vector: signer, a vector account
 pub struct Withdraw<'a> {
     vector: &'a mut AccountView,
     receiver: &'a mut AccountView,
@@ -35,46 +38,60 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Withdraw<'a> {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
 
-        // Account Checks: the runtime refuses to debit an account the
-        // program does not own, or to change the lamports an instruction
-        // holds in total, so a receiver that is the vector fails.
+        // Validates the vector account. It must be a signer, and a vector
+        // account: see `VectorAccount::load`.
+        //
+        // The receiver is not validated: any account can be credited, and one
+        // that is the vector itself moves nothing.
+
         if !vector.is_signer() {
             return Err(ProgramError::MissingRequiredSignature);
         }
+        check_account_owner(vector)?;
+        // SAFETY: Scoped immutable borrow of the vector account data. No other
+        // borrow of account data is alive.
+        unsafe { VectorAccount::load(vector.borrow_unchecked())? };
 
-        // Only a vector account is the vector's to spend. A nonce account is
-        // the program's too, and its keypair can sign: it is not a vector.
-        VectorAccount::load(vector)?;
+        // Validates the instruction data.
 
-        let lamports = u64::from_le_bytes(
-            data.try_into()
-                .map_err(|_| ProgramError::InvalidInstructionData)?,
-        );
+        let Ok(lamports) = <[u8; 8]>::try_from(data) else {
+            return Err(ProgramError::InvalidInstructionData);
+        };
 
         Ok(Self {
             vector,
             receiver,
-            lamports,
+            lamports: u64::from_le_bytes(lamports),
         })
     }
 }
 
 impl<'a> Withdraw<'a> {
-    pub const DISCRIMINATOR: &'a u8 = &3;
+    pub const DISCRIMINATOR: &'a u8 = &(crate::VectorInstruction::Withdraw as u8);
 
     pub fn process(&mut self) -> ProgramResult {
-        let remaining = self
-            .vector
-            .lamports()
-            .checked_sub(self.lamports)
-            .ok_or(ProgramError::InsufficientFunds)?;
-        let received = self
-            .receiver
-            .lamports()
-            .checked_add(self.lamports)
-            .ok_or(ProgramError::ArithmeticOverflow)?;
-        self.vector.set_lamports(remaining);
-        self.receiver.set_lamports(received);
+        // Validates the amount: only what the account holds above its rent.
+        // So it is never emptied, which would be a `Close` without its check
+        // of the slot the account was created in.
+
+        let rent = Rent::get()?.try_minimum_balance(self.vector.data_len())?;
+        if self.lamports > self.vector.lamports().saturating_sub(rent) {
+            return Err(ProgramError::InsufficientFunds);
+        }
+
+        // Moves the lamports out of the vector account.
+        //
+        // Note: The subtraction cannot underflow, since the amount is at most
+        // what the account holds above its rent.
+        self.vector
+            .set_lamports(self.vector.lamports() - self.lamports);
+
+        // Moves the lamports to the receiver.
+        //
+        // Note: The addition cannot overflow, since the total lamports supply
+        // is bound to `u64::MAX`.
+        self.receiver
+            .set_lamports(self.receiver.lamports() + self.lamports);
 
         Ok(())
     }
