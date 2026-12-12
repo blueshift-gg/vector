@@ -1,5 +1,5 @@
 //! The ML-DSA-44 (FIPS 204) verifier for Vector accounts, with SHAKE128/256
-//! and an empty context. See [`vector_verifier`].
+//! and an empty context. See [`solana_vector_verifier`].
 //!
 //! Verifying against the 1,312-byte public key expands it first, at about a
 //! million compute units. So the identity is the public key and then the
@@ -11,20 +11,19 @@
 //!
 //! # Expand
 //!
-//! See [`vector_verifier`]. Returns the next of the prepared key's twenty
+//! See [`solana_vector_verifier`]. Returns the next of the prepared key's twenty
 //! polynomials, 1,024 bytes each, then the 64-byte hash of the public key,
 //! then nothing.
 //!
 //! # Verify
 //!
-//! See [`vector_verifier::verify`]. A signature is 2,420 bytes, over
+//! See [`solana_vector_verifier::verify`]. A signature is 2,420 bytes, over
 //! `"vector:" || message`.
 #![no_std]
 
 use pinocchio::{cpi::set_return_data, error::ProgramError, AccountView, Address, ProgramResult};
-use solana_address::declare_id;
 use solana_ml_dsa::ml_dsa_44::{PreparedPoly, PreparedVerifyingKey, Signature, VerifyingKey};
-use vector_verifier::{created_with, signed, Entry, EXPAND_LEN, IDENTITY};
+use solana_vector_verifier::{created_with, signed, Entry, EXPAND_LEN, IDENTITY};
 
 #[cfg(not(feature = "no-entrypoint"))]
 mod entrypoint {
@@ -34,18 +33,15 @@ mod entrypoint {
     pinocchio::nostd_panic_handler!();
 }
 
-// A placeholder until the program has its deployment key.
-declare_id!("8pDjwAqThtE93dqcF4oa9ijsnQyiZV7qBcTuqJ6Hh59x");
-
 /// A prepared key, with SHAKE128/256 as FIPS 204 specifies.
 type PreparedKey = PreparedVerifyingKey<false>;
 
-/// Length of a public key: what an account is created with.
-pub const PUBLIC_KEY_LEN: usize = VerifyingKey::<false>::BYTE_LEN;
+pub use solana_vector_mldsa44_sdk::{ID, IDENTITY_LEN, PUBLIC_KEY_LEN, SIGNATURE_LEN};
 
-/// Length of the identity: the public key, then the prepared key.
-pub const IDENTITY_LEN: usize = PUBLIC_KEY_LEN + PreparedKey::BYTE_LEN;
-
+// The lengths clients build with are the keys' own.
+const _: () = assert!(PUBLIC_KEY_LEN == VerifyingKey::<false>::BYTE_LEN);
+const _: () = assert!(IDENTITY_LEN == PUBLIC_KEY_LEN + PreparedKey::BYTE_LEN);
+const _: () = assert!(SIGNATURE_LEN == size_of::<Signature>());
 // A polynomial is one `Expand`. The prepared key is read in place, as
 // 32-bit coefficients, so it starts at a multiple of 4 in the account.
 const _: () = assert!(size_of::<PreparedPoly>() == EXPAND_LEN);
@@ -58,7 +54,7 @@ pub fn process_instruction(
 ) -> ProgramResult {
     match accounts {
         [vector] => expand(program_id, vector),
-        _ => vector_verifier::verify(accounts, instruction_data, verify),
+        _ => solana_vector_verifier::verify(accounts, instruction_data, verify),
     }
 }
 
@@ -70,7 +66,7 @@ fn expand(program_id: &Address, vector: &AccountView) -> ProgramResult {
         .and_then(|identity| identity.split_at_checked(PUBLIC_KEY_LEN))
         .ok_or(ProgramError::InvalidAccountData)?;
     // Created with exactly the public key, so all that follows it is what
-    // this returned: see `vector_verifier::created_with`.
+    // this returned: see `solana_vector_verifier::created_with`.
     if !created_with(&account, program_id, public_key) {
         return Err(ProgramError::InvalidAccountData);
     }

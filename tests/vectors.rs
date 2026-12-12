@@ -9,6 +9,11 @@
 //! keys is rebuilt and compared, and the transaction is run on the programs.
 
 use crate::common::{at, build_vector_account, stored, RENT};
+use crate::keys::{
+    ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity,
+    secp256k1_compressed_pubkey, xmss_identity, xmss_next_key, ED25519, EIP191, FALCON512,
+    FALCON512_SIGNATURE_LEN, MLDSA44, SECP256K1, WINTERNITZ, XMSS,
+};
 use crate::rotation::fill;
 use ed25519_dalek::{Signer as _, SigningKey};
 use fips204::{
@@ -24,15 +29,12 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use solana_winternitz::hazmat;
-use vector_core::{
+use solana_vector_sdk::{
     advance_message, create_advance_instructions, create_passthrough_instruction,
-    create_withdraw_subinstruction, ed25519_pubkey, eip191_envelope_hash, eip191_eth_address,
-    falcon512_identity, find_system_pda, find_vector_pda, secp256k1_compressed_pubkey, signed,
-    signed_nonce, vector_seed, xmss_identity, xmss_next_key, AdvanceSigner, PassthroughSigner,
-    Signed, ED25519, EIP191, FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44, PROGRAM_ID, SECP256K1,
-    WINTERNITZ, XMSS,
+    create_withdraw_subinstruction, find_system_pda, find_vector_pda, signed, signed_nonce,
+    vector_seed, AdvanceSigner, PassthroughSigner, Signed, ID as PROGRAM_ID,
 };
+use solana_winternitz::hazmat;
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
 const VALID_UNTIL: u64 = 1_234_567;

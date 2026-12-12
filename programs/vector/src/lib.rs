@@ -1,7 +1,7 @@
 //! Vector: one program for every signing scheme, and no cryptography.
 //!
 //! A vector account is controlled by a key, and names a verifier: the program
-//! that checks that key's signatures ([`vector_verifier`]). Its owner signs a
+//! that checks that key's signatures ([`solana_vector_verifier`]). Its owner signs a
 //! whole transaction off-chain. In that transaction:
 //!
 //! 1. the verifier's `Verify` checks the signature, over a 32-byte message;
@@ -11,15 +11,14 @@
 #![no_std]
 
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
-use solana_address::declare_id;
 
-pub mod error;
+pub use solana_vector_sdk::{VectorError, VectorInstruction, ID};
+
 pub mod instructions;
 pub use instructions::*;
 
 pub mod state;
 
-// The clients use this crate as a library, for its types and constants.
 #[cfg(not(feature = "no-entrypoint"))]
 mod entrypoint {
     pinocchio::program_entrypoint!(super::process_instruction);
@@ -27,8 +26,6 @@ mod entrypoint {
     pinocchio::no_allocator!();
     pinocchio::nostd_panic_handler!();
 }
-
-declare_id!("vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV");
 
 pub fn process_instruction(
     _program_id: &Address,

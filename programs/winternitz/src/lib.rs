@@ -8,8 +8,8 @@
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 use solana_address::declare_id;
 use solana_nostd_sha256::hash;
+use solana_vector_verifier::{signed, Entry};
 use solana_winternitz::{Signature, VerifyingKey, PUBLIC_KEY_LEN};
-use vector_verifier::{signed, Entry};
 
 #[cfg(not(feature = "no-entrypoint"))]
 mod entrypoint {
@@ -39,13 +39,13 @@ impl From<WinternitzError> for ProgramError {
     }
 }
 
-/// `Verify`, the program's one instruction: see [`vector_verifier::verify`].
+/// `Verify`, the program's one instruction: see [`solana_vector_verifier::verify`].
 pub fn process_instruction(
     _program_id: &Address,
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    vector_verifier::verify(accounts, instruction_data, verify)
+    solana_vector_verifier::verify(accounts, instruction_data, verify)
 }
 
 /// Check that the key `identity` signed `entry`'s digest, and that the next

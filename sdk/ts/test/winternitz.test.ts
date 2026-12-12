@@ -1,7 +1,6 @@
 import { expect, test } from "vitest";
 import { PublicKey } from "@solana/web3.js";
 import {
-  WINTERNITZ,
   VECTOR_HEADER_LEN,
   createInitializeInstruction,
   createPassthroughInstruction,
@@ -10,6 +9,7 @@ import {
   createAdvanceInstructions,
   advanceMessage,
 } from "../src/index.js";
+import { WINTERNITZ } from "../src/schemes/winternitz.js";
 
 test("Winternitz account and rotation message match Rust", () => {
   // Shared with tests/winternitz.rs.

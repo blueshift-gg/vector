@@ -11,9 +11,7 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 import {
-  ED25519,
   findSystemPda,
-  ed25519Identity,
   findVectorPda,
   fetchVectorAccount,
   createInitializeInstruction,
@@ -21,10 +19,10 @@ import {
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   signAdvanceInstructions,
-  signMessageEd25519,
   advanceMessage,
   VectorError,
 } from "../src/index.js";
+import { ED25519, ed25519Identity, signMessageEd25519 } from "../src/schemes/ed25519.js";
 import {
   RPC_URL,
   WS_URL,

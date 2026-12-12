@@ -8,7 +8,7 @@ import {
   falcon512Identity,
   falcon512Keygen,
   signMessageFalcon512,
-} from "../src/index.js";
+} from "../src/schemes/falcon512.js";
 import { describeScheme } from "./helpers.js";
 
 // A fixed keypair (48-byte noble keygen seed), so the account's address is

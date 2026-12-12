@@ -1,17 +1,15 @@
 import { expect, test } from "vitest";
 import { PublicKey } from "@solana/web3.js";
 import {
-  XMSS,
   VECTOR_HEADER_LEN,
   createInitializeInstruction,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
-  xmssIdentity,
-  xmssNextKey,
   findVectorPda,
   createAdvanceInstructions,
   advanceMessage,
 } from "../src/index.js";
+import { XMSS, xmssIdentity, xmssNextKey } from "../src/schemes/xmss.js";
 
 test("XMSS account and rotation message match Rust", () => {
   // Shared with tests/xmss.rs.

@@ -15,13 +15,15 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use vector_core::{
-    advance_message, create_advance_instructions, create_initialize_instruction,
-    eip191_envelope_hash, eip191_eth_address, find_vector_pda, secp256k1_compressed_pubkey, signed,
-    AdvanceSigner, EIP191, SECP256K1,
+use solana_vector_sdk::{
+    advance_message, create_advance_instructions, create_initialize_instruction, find_vector_pda,
+    signed, AdvanceSigner,
 };
 
 use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
+use crate::keys::{
+    eip191_envelope_hash, eip191_eth_address, secp256k1_compressed_pubkey, EIP191, SECP256K1,
+};
 
 /// The order of the group, big-endian.
 const N: [u8; 32] = [

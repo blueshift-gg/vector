@@ -19,16 +19,16 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use solana_program_runtime::solana_sbpf::program::BuiltinFunctionDefinition;
-use vector_core::{
+use solana_vector_sdk::{
     create_initialize_instruction, create_initialize_nonce_instruction,
-    create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
-    find_system_pda, find_vector_pda, vector_seed, PassthroughSigner, VectorAccount, VectorError,
-    ED25519, FALCON512, PROGRAM_ID,
+    create_passthrough_instruction, create_withdraw_subinstruction, find_system_pda,
+    find_vector_pda, vector_seed, PassthroughSigner, VectorAccount, VectorError, ID as PROGRAM_ID,
 };
 
 use crate::common::{
     account_len, build_vector_account, mollusk, process_transaction, sign_ed25519_advance, NONCE,
 };
+use crate::keys::{ed25519_pubkey, ED25519, FALCON512};
 
 const SCHEME: Address = ED25519;
 

@@ -12,7 +12,7 @@ use pinocchio_system::{
     create_program_account_with_minimum_balance_signed, instructions::Transfer,
 };
 use solana_nostd_sha256::hashv;
-use vector_verifier::EXPAND_LEN;
+use solana_vector_verifier::EXPAND_LEN;
 
 use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
 
@@ -22,7 +22,7 @@ use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
 /// can, for any key: only the key's owner can use the account afterwards.
 ///
 /// The identity is the key, then whatever the verifier's `Expand` returns
-/// (see [`vector_verifier`]). Vector checks nothing about either: an identity
+/// (see [`solana_vector_verifier`]). Vector checks nothing about either: an identity
 /// the verifier cannot read only strands the account of whoever created it.
 ///
 /// An account grows [`MAX_PERMITTED_DATA_INCREASE`] bytes an instruction. A
@@ -90,7 +90,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Initialize<'a> {
 }
 
 impl<'a> Initialize<'a> {
-    pub const DISCRIMINATOR: &'a u8 = &2;
+    pub const DISCRIMINATOR: &'a u8 = &(crate::VectorInstruction::Initialize as u8);
 
     pub fn process(&mut self) -> ProgramResult {
         // How far this instruction can grow the account. A new account has no

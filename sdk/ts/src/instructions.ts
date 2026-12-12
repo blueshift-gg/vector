@@ -1,5 +1,5 @@
 /**
- * Instruction builders for every scheme.
+ * Instruction builders, for an account of any verifier.
  */
 import {
   PublicKey,
@@ -13,6 +13,7 @@ import {
   findSystemPda,
   findVectorPda,
   PROGRAM_ID,
+  VECTOR_HEADER_LEN,
   INITIALIZE_DISCRIMINATOR,
   ADVANCE_DISCRIMINATOR,
   CLOSE_DISCRIMINATOR,
@@ -30,8 +31,8 @@ export const MAX_PERMITTED_DATA_INCREASE = 10240;
 /**
  * Build an `initialize` instruction for `identity`: the key the account is
  * created with, as its verifier reads it. The program asks the verifier
- * what follows the key: nothing, for every scheme but ML-DSA-44, which
- * takes several calls (`createInitializeMlDsa44`).
+ * what follows the key: nothing, for most. For one that adds to it, see
+ * {@link createInitializeInstructions}.
  *
  * Accounts: `[payer, vector_pda, system_program, verifier]`.
  * Data: `[INITIALIZE_DISCRIMINATOR, ...identity]`.
@@ -54,11 +55,46 @@ export function createInitializeInstruction(
   });
 }
 
+/** The most a verifier adds to an identity in one answer. */
+const EXPAND_LEN = 1024;
+
+/**
+ * Build the `initialize` instructions of an account whose verifier adds to
+ * its key: the first with the key, then as many without it as the account
+ * takes to hold `identityLen` bytes, the key and all the verifier adds. They
+ * fit one transaction or several, and anyone can send the later ones.
+ */
+export function createInitializeInstructions(
+  payer: PublicKey,
+  scheme: PublicKey,
+  key: Uint8Array,
+  identityLen: number
+): TransactionInstruction[] {
+  const first = createInitializeInstruction(payer, scheme, key);
+  const later = new TransactionInstruction({ ...first, data: first.data.subarray(0, 1) });
+
+  // `Initialize` appends what the verifier returns, a whole `EXPAND_LEN`
+  // at a time, while the account can still grow by one, and an account
+  // grows by `MAX_PERMITTED_DATA_INCREASE` bytes an instruction.
+  const whole = VECTOR_HEADER_LEN + identityLen;
+  let len = VECTOR_HEADER_LEN + key.length;
+  let limit = MAX_PERMITTED_DATA_INCREASE;
+  const instructions = [first];
+  for (;;) {
+    while (len + EXPAND_LEN <= limit) {
+      if (len === whole) return instructions;
+      len = Math.min(whole, len + EXPAND_LEN);
+    }
+    limit = len + MAX_PERMITTED_DATA_INCREASE;
+    instructions.push(later);
+  }
+}
+
 // ── Advance ──────────────────────────────────────────────────────────
 
 /**
  * One signer of an `advance`: its account, the nonce account it signs over if
- * not its own nonce, and for a scheme whose key rotates (Winternitz, XMSS)
+ * not its own nonce, and for a scheme whose key rotates
  * what the account stores next. The expiry is the advance's, not a signer's.
  */
 export type AdvanceSigner = {

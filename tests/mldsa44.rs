@@ -21,17 +21,19 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_ml_dsa::ml_dsa_44::VerifyingKey;
 use solana_program_error::ProgramError;
-use vector_core::{
-    advance_message, create_advance_instructions, create_initialize_mldsa44,
+use solana_vector_sdk::{
+    advance_message, create_advance_instructions, create_initialize_instructions,
     create_initialize_nonce_instruction, create_passthrough_instruction,
-    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, AdvanceSigner,
-    PassthroughSigner, VectorAccount, ED25519, FALCON512, MLDSA44, MLDSA44_IDENTITY_LEN,
-    MLDSA44_PUBLIC_KEY_LEN,
+    create_withdraw_subinstruction, find_vector_pda, AdvanceSigner, PassthroughSigner,
+    VectorAccount,
 };
 
 use crate::common::{
     account_len, build_vector_account, expected_advanced_data, mldsa44_stored, mollusk,
     process_transaction, Key, NONCE,
+};
+use crate::keys::{
+    ed25519_pubkey, ED25519, FALCON512, MLDSA44, MLDSA44_IDENTITY_LEN, MLDSA44_PUBLIC_KEY_LEN,
 };
 
 type PublicKey = [u8; MLDSA44_PUBLIC_KEY_LEN];
@@ -44,7 +46,8 @@ fn keypair() -> (PublicKey, ml_dsa_44::PrivateKey) {
 }
 
 fn sign(message: &[u8; 32], sk: &ml_dsa_44::PrivateKey) -> Signature {
-    sk.try_sign(&vector_core::signed(message), &[]).unwrap()
+    sk.try_sign(&solana_vector_sdk::signed(message), &[])
+        .unwrap()
 }
 
 /// What registration has to fit: the most compute one transaction gets.
@@ -85,7 +88,12 @@ impl Registration {
         let payer = Address::new_unique();
         let (vector, _) = find_vector_pda(&MLDSA44, &pk);
         Self {
-            instructions: create_initialize_mldsa44(&payer, &pk),
+            instructions: create_initialize_instructions(
+                &payer,
+                &MLDSA44,
+                &pk,
+                MLDSA44_IDENTITY_LEN,
+            ),
             accounts: vec![
                 (payer, Account::new(FUNDS, 0, &system_program)),
                 (
@@ -167,7 +175,7 @@ fn register_in_one_transaction_then_advance() {
 
     let registered = registration.vector();
     let rent = registration.rent(registered.data.len());
-    assert_eq!(registered.owner, vector_core::PROGRAM_ID);
+    assert_eq!(registered.owner, solana_vector_sdk::ID);
     assert_eq!(registered.lamports, rent);
     assert_eq!(registered.data[64..96], *MLDSA44.as_ref());
     let prepared = VerifyingKey::<false>::from_bytes(&registration.pk).prepare();
@@ -230,7 +238,7 @@ fn an_account_is_unfinished_until_the_last_initialize() {
             (vector, account),
             (
                 nonce,
-                Account::new(1_000_000_000, 72, &vector_core::PROGRAM_ID),
+                Account::new(1_000_000_000, 72, &solana_vector_sdk::ID),
             ),
         ];
         let result = registration.mollusk.process_instruction(
@@ -497,7 +505,7 @@ fn advance_empty() {
 fn sk_sign_with_context(world: &World, context: &[u8]) -> Signature {
     world
         .sk
-        .try_sign(&vector_core::signed(&world.message), context)
+        .try_sign(&solana_vector_sdk::signed(&world.message), context)
         .unwrap()
 }
 
@@ -510,7 +518,7 @@ fn client_encoding_matches_typescript() {
     let seed = Sha256::digest([MLDSA44.as_ref(), &identity].concat());
     assert_eq!(
         (pda, bump),
-        Address::find_program_address(&[b"vector", &seed], &vector_core::PROGRAM_ID)
+        Address::find_program_address(&[b"vector", &seed], &solana_vector_sdk::ID)
     );
     assert_eq!(
         pda.to_string(),
@@ -700,7 +708,7 @@ fn with_ed25519(world: &World) -> (Accounts, Vec<Instruction>, [u8; 32]) {
         None,
     );
     let mldsa44_signature = sign(&message, &world.sk);
-    let ed25519_signature = key.sign(&vector_core::signed(&message)).to_bytes();
+    let ed25519_signature = key.sign(&solana_vector_sdk::signed(&message)).to_bytes();
     let mut transaction = create_advance_instructions(
         &message,
         &[

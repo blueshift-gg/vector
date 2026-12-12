@@ -3,14 +3,16 @@ resolver = "2"
 members = [
     "programs/vector",
     "programs/ed25519",
+    "programs/ed25519/sdk",
     "programs/mldsa44",
+    "programs/mldsa44/sdk",
     "programs/falcon512",
     "programs/secp256k1",
     "programs/eip191",
     "programs/winternitz",
     "programs/xmss",
     "crates/verifier",
-    "crates/core",
+    "sdk/rust",
     "tests",
 ]
 # Default scope for `cargo build` / `cargo build-sbf` / `cargo check` when no
@@ -22,20 +24,23 @@ members = [
 default-members = [
     "programs/vector",
     "programs/ed25519",
+    "programs/ed25519/sdk",
     "programs/mldsa44",
+    "programs/mldsa44/sdk",
     "programs/falcon512",
     "programs/secp256k1",
     "programs/eip191",
     "programs/winternitz",
     "programs/xmss",
     "crates/verifier",
-    "crates/core",
+    "sdk/rust",
 ]
 
 [workspace.package]
 version = "2.0.0"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/blueshift-gg/vector"
 
 [workspace.dependencies]
 pinocchio = { version = "0.11.0", default-features = false }
@@ -50,7 +55,10 @@ solana-ml-dsa = "0.2.0"
 solana-winternitz = { version = "0.3.0", default-features = false }
 solana-xmss = { version = "0.1.0", default-features = false }
 solana-secp256k1 = "0.2.1"
-vector-verifier = { path = "crates/verifier" }
+solana-vector-verifier = { path = "crates/verifier", version = "2.0.0" }
+solana-vector-sdk = { path = "sdk/rust", version = "2.0.0", default-features = false }
+solana-vector-ed25519-sdk = { path = "programs/ed25519/sdk" }
+solana-vector-mldsa44-sdk = { path = "programs/mldsa44/sdk" }
 solana-secp256k1-ecdsa = { version = "0.2.0", default-features = false, features = ["sha256"] }
 [profile.release]
 overflow-checks = true

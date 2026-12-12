@@ -5,9 +5,9 @@ use pinocchio::{
 };
 
 use crate::{
-    error::VectorError,
     instructions::{check_account_owner, close_account},
     state::VectorAccount,
+    VectorError,
 };
 
 /// # Close
@@ -65,7 +65,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Close<'a> {
 }
 
 impl<'a> Close<'a> {
-    pub const DISCRIMINATOR: &'a u8 = &4;
+    pub const DISCRIMINATOR: &'a u8 = &(crate::VectorInstruction::Close as u8);
 
     pub fn process(&mut self) -> ProgramResult {
         close_account(self.vector, self.receiver)

@@ -17,17 +17,19 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
-use vector_core::{
-    advance_message, create_advance_instructions, ed25519_pubkey, falcon512_identity,
-    find_vector_pda, AdvanceSigner, Signed, ED25519, FALCON512, FALCON512_SIGNATURE_LEN,
+use solana_vector_sdk::{
+    advance_message, create_advance_instructions, find_vector_pda, AdvanceSigner, Signed,
 };
 
 use crate::common::{account_len, build_vector_account, mollusk, process_transaction, Key, NONCE};
+use crate::keys::{
+    ed25519_pubkey, falcon512_identity, ED25519, FALCON512, FALCON512_SIGNATURE_LEN,
+};
 
 /// Sign via PQClean and zero-pad the variable-length detached signature to
 /// the wire-format 666 bytes the verifier expects.
 fn sign(message: &[u8; 32], sk: &falcon512::SecretKey) -> Vec<u8> {
-    let mut signature = falcon512::detached_sign(&vector_core::signed(message), sk)
+    let mut signature = falcon512::detached_sign(&solana_vector_sdk::signed(message), sk)
         .as_bytes()
         .to_vec();
     assert!(signature.len() <= FALCON512_SIGNATURE_LEN);
@@ -429,7 +431,7 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
     let message = advance_message(&signers.map(|s| (s, NONCE)), &[], &[], None, None);
     let signatures = [
         alice
-            .sign(&vector_core::signed(&message))
+            .sign(&solana_vector_sdk::signed(&message))
             .to_bytes()
             .to_vec(),
         sign(&message, &bob),

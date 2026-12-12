@@ -1,8 +1,7 @@
 //! Plain secp256k1 ECDSA tests.
 
-use vector_core::{secp256k1_compressed_pubkey, sign_message_secp256k1, SECP256K1};
-
 use crate::common::{signing_key, Key};
+use crate::keys::{secp256k1_compressed_pubkey, sign_message_secp256k1, SECP256K1};
 
 /// The scenarios every scheme shares, with the suite's secp256k1 key.
 fn with_key(run: impl FnOnce(Key)) {

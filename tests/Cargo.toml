@@ -14,10 +14,12 @@ path = "lib.rs"
 # Every module is a test.
 [dev-dependencies]
 sha2 = "0.10"
-vector = { path = "../programs/vector", features = ["no-entrypoint"] }
-vector-core = { path = "../crates/core" }
-vector-ed25519 = { path = "../programs/ed25519", features = ["no-entrypoint"] }
-vector-mldsa44 = { path = "../programs/mldsa44", features = ["no-entrypoint"] }
+sha3 = "0.10"
+solana-vector-sdk = { workspace = true, features = ["client"] }
+solana-vector-ed25519-sdk = { workspace = true }
+solana-vector-mldsa44-sdk = { workspace = true }
+vector-eip191 = { path = "../programs/eip191", features = ["no-entrypoint"] }
+vector-secp256k1 = { path = "../programs/secp256k1", features = ["no-entrypoint"] }
 vector-falcon512 = { path = "../programs/falcon512", features = ["no-entrypoint"] }
 vector-winternitz = { path = "../programs/winternitz", features = ["no-entrypoint"] }
 vector-xmss = { path = "../programs/xmss", features = ["no-entrypoint"] }

@@ -3,13 +3,13 @@ use pinocchio::{
     ProgramResult,
 };
 
-use crate::{error::VectorError, state::NonceAccount};
+use crate::{state::NonceAccount, VectorError};
 
 pub mod advance;
-pub use advance::{Advance, NEVER_EXPIRES, VALID_UNTIL_LEN};
+pub use advance::{Advance, VALID_UNTIL_LEN};
 
 pub mod passthrough;
-pub use passthrough::{Passthrough, MAX_SIGNERS};
+pub use passthrough::Passthrough;
 
 pub mod initialize;
 pub use initialize::Initialize;

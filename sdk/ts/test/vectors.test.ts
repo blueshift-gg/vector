@@ -9,13 +9,6 @@ import { expect, test } from "vitest";
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { readFileSync } from "fs";
 import {
-  ED25519,
-  EIP191,
-  FALCON512,
-  MLDSA44,
-  SECP256K1,
-  WINTERNITZ,
-  XMSS,
   advanceMessage,
   createAdvanceInstructions,
   createPassthroughInstruction,
@@ -25,6 +18,13 @@ import {
   signedNonce,
   vectorSeed,
 } from "../src/index.js";
+import { ED25519 } from "../src/schemes/ed25519.js";
+import { EIP191 } from "../src/schemes/eip191.js";
+import { FALCON512 } from "../src/schemes/falcon512.js";
+import { MLDSA44 } from "../src/schemes/mldsa44.js";
+import { SECP256K1 } from "../src/schemes/secp256k1.js";
+import { WINTERNITZ } from "../src/schemes/winternitz.js";
+import { XMSS } from "../src/schemes/xmss.js";
 
 const SCHEMES = [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS];
 

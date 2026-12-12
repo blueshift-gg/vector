@@ -10,7 +10,7 @@ use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 use solana_address::declare_id;
 use solana_secp256k1::{CompressedPoint, Secp256k1Point};
 use solana_secp256k1_ecdsa::{hash::sha256::Sha256, Secp256k1EcdsaSignature};
-use vector_verifier::{signed, Entry};
+use solana_vector_verifier::{signed, Entry};
 
 #[cfg(not(feature = "no-entrypoint"))]
 mod entrypoint {
@@ -26,13 +26,13 @@ declare_id!("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
 /// Length of the identity: the compressed public key.
 pub const IDENTITY_LEN: usize = CompressedPoint::SIZE;
 
-/// `Verify`, the program's one instruction: see [`vector_verifier::verify`].
+/// `Verify`, the program's one instruction: see [`solana_vector_verifier::verify`].
 pub fn process_instruction(
     _program_id: &Address,
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    vector_verifier::verify(accounts, instruction_data, verify)
+    solana_vector_verifier::verify(accounts, instruction_data, verify)
 }
 
 /// Check that the key `identity` signed `entry`'s digest.

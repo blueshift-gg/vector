@@ -7,16 +7,17 @@ use mollusk_svm::{
 use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
-use solana_winternitz::{self as winternitz, hazmat};
-use vector_core::{
+use solana_vector_sdk::{
     advance_message, create_advance_instructions, create_close_subinstruction,
     create_initialize_instruction, create_passthrough_instruction, create_withdraw_subinstruction,
-    find_vector_pda, AdvanceSigner, PassthroughSigner, VectorAccount, PROGRAM_ID, WINTERNITZ,
+    find_vector_pda, AdvanceSigner, PassthroughSigner, VectorAccount, ID as PROGRAM_ID,
 };
+use solana_winternitz::{self as winternitz, hazmat};
 
 use crate::common::{
     account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction, NONCE,
 };
+use crate::keys::WINTERNITZ;
 
 /// Where the key starts in the account: after the header.
 const KEY: usize = VectorAccount::HEADER_LEN;
@@ -99,10 +100,10 @@ fn initialize_and_client_encoding() {
         .data;
     assert_eq!(
         &stored[32..64],
-        &vector_core::vector_seed(&WINTERNITZ, &identity)
+        &solana_vector_sdk::vector_seed(&WINTERNITZ, &identity)
     );
     assert_eq!(&stored[64..96], WINTERNITZ.as_ref());
-    let (_, system_bump) = vector_core::find_system_pda(&vector);
+    let (_, system_bump) = solana_vector_sdk::find_system_pda(&vector);
     assert_eq!(stored[104..112], [bump, system_bump, 0, 0, 0, 0, 0, 0]);
     assert_eq!(&stored[KEY..], &identity);
 }

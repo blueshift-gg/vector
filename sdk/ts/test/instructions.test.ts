@@ -4,31 +4,31 @@ import { readFileSync } from "fs";
 import {
   CLOSE_DISCRIMINATOR,
   CLOSE_NONCE_DISCRIMINATOR,
-  FALCON512_IDENTITY_LEN,
-  FALCON512_PUBLIC_KEY_LEN,
-  FALCON512_SIGNATURE_LEN,
   INITIALIZE_DISCRIMINATOR,
   INITIALIZE_NONCE_DISCRIMINATOR,
   MAX_PASSTHROUGH_SIGNERS,
   MAX_PERMITTED_DATA_INCREASE,
-  MLDSA44_IDENTITY_LEN,
-  XMSS_PUBLIC_KEY_LEN,
   createInitializeNonceInstruction,
   createPassthroughInstruction,
   NONCE_ACCOUNT_LEN,
   signedNonce,
   PROGRAM_ID,
-  ED25519,
-  EIP191,
-  FALCON512,
   findVectorPda,
-  MLDSA44,
-  SECP256K1,
   VECTOR_HEADER_LEN,
   VectorError,
-  WINTERNITZ,
-  XMSS,
 } from "../src/index.js";
+import { ED25519 } from "../src/schemes/ed25519.js";
+import { EIP191 } from "../src/schemes/eip191.js";
+import {
+  FALCON512_IDENTITY_LEN,
+  FALCON512_PUBLIC_KEY_LEN,
+  FALCON512_SIGNATURE_LEN,
+  FALCON512,
+} from "../src/schemes/falcon512.js";
+import { MLDSA44_IDENTITY_LEN, MLDSA44 } from "../src/schemes/mldsa44.js";
+import { SECP256K1 } from "../src/schemes/secp256k1.js";
+import { WINTERNITZ } from "../src/schemes/winternitz.js";
+import { XMSS_PUBLIC_KEY_LEN, XMSS } from "../src/schemes/xmss.js";
 
 // The program's numbers, pinned by the Rust test
 // `the_program_fixture_is_the_programs`.

@@ -7,16 +7,16 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use vector_core::{
+use solana_vector_sdk::{
     advance_message, create_advance_instructions, create_passthrough_instruction,
-    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, AdvanceSigner,
-    PassthroughSigner, VectorError, ED25519,
+    create_withdraw_subinstruction, find_vector_pda, AdvanceSigner, PassthroughSigner, VectorError,
 };
 
 use crate::common::{
     build_vector_account, expected_advanced_data, mollusk, process_transaction,
     sign_ed25519_advance, NONCE,
 };
+use crate::keys::{ed25519_pubkey, ED25519};
 
 const FUNDS: u64 = 5_000_000_000;
 
@@ -86,8 +86,14 @@ impl World {
             None,
             Some(valid_until),
         );
-        let alice_signature = self.alice.sign(&vector_core::signed(&message)).to_bytes();
-        let bob_signature = self.bob.sign(&vector_core::signed(&message)).to_bytes();
+        let alice_signature = self
+            .alice
+            .sign(&solana_vector_sdk::signed(&message))
+            .to_bytes();
+        let bob_signature = self
+            .bob
+            .sign(&solana_vector_sdk::signed(&message))
+            .to_bytes();
         let mut transaction = create_advance_instructions(
             &message,
             &[
@@ -120,7 +126,10 @@ impl World {
         let mut accounts = self.accounts.clone();
         for meta in transaction.iter().flat_map(|ix| &ix.accounts) {
             let known = accounts.iter().any(|(key, _)| *key == meta.pubkey);
-            let builtin = [vector_core::INSTRUCTIONS_SYSVAR_ID, vector_core::PROGRAM_ID];
+            let builtin = [
+                solana_vector_sdk::INSTRUCTIONS_SYSVAR_ID,
+                solana_vector_sdk::ID,
+            ];
             if !known && !builtin.contains(&meta.pubkey) {
                 accounts.push((meta.pubkey, Account::default()));
             }
@@ -218,7 +227,12 @@ fn every_change_to_the_transaction_is_rejected() {
             // A transaction has one writable flag per address, not per
             // instruction, and the runtime ignores it for sysvars and programs.
             let key = transaction[i].accounts[account].pubkey;
-            if ![vector_core::INSTRUCTIONS_SYSVAR_ID, vector_core::PROGRAM_ID].contains(&key) {
+            if ![
+                solana_vector_sdk::INSTRUCTIONS_SYSVAR_ID,
+                solana_vector_sdk::ID,
+            ]
+            .contains(&key)
+            {
                 let mut changed = transaction.clone();
                 let writable = changed
                     .iter()

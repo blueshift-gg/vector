@@ -11,23 +11,27 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_option::COption;
 use solana_program_pack::Pack;
+use solana_vector_sdk::{
+    advance_message, create_close_subinstruction, create_initialize_instruction,
+    create_initialize_instructions, create_passthrough_instruction, create_withdraw_subinstruction,
+    find_system_pda, find_vector_pda, sign_advance_instructions, vector_seed, AdvanceSigner,
+    PassthroughSigner, VectorAccount, ID as PROGRAM_ID,
+};
 use spl_token_interface::{
     instruction::{mint_to, set_authority, AuthorityType},
     state::{Account as TokenAccount, AccountState, Mint},
 };
-use vector_core::{
-    advance_message, create_close_subinstruction, create_initialize_instruction,
-    create_initialize_mldsa44, create_passthrough_instruction, create_withdraw_subinstruction,
-    ed25519_pubkey, find_system_pda, find_vector_pda, sign_advance_instructions,
-    sign_message_ed25519, vector_seed, AdvanceSigner, PassthroughSigner, VectorAccount, ED25519,
-    EIP191, FALCON512, MLDSA44, MLDSA44_PUBLIC_KEY_LEN, PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS,
+
+use crate::keys::{
+    ed25519_pubkey, sign_message_ed25519, ED25519, EIP191, FALCON512, MLDSA44,
+    MLDSA44_IDENTITY_LEN, MLDSA44_PUBLIC_KEY_LEN, SECP256K1, WINTERNITZ, XMSS,
 };
 
 /// What a key that signs 32 bytes (Winternitz, XMSS, plain secp256k1) signs
 /// for `message`: the SHA-256 of `"vector:" || message`.
 pub fn signed_hash(message: &[u8; 32]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
-    Sha256::digest(vector_core::signed(message)).into()
+    Sha256::digest(solana_vector_sdk::signed(message)).into()
 }
 
 /// Initial nonce used for advance/close messages across the suite.
@@ -80,7 +84,7 @@ pub fn mldsa44_stored(public_key: &[u8; MLDSA44_PUBLIC_KEY_LEN]) -> Vec<u8> {
     let payer = Address::new_unique();
     let (vector, _) = find_vector_pda(&MLDSA44, public_key);
     let result = mollusk.process_and_validate_transaction_instructions(
-        &create_initialize_mldsa44(&payer, public_key),
+        &create_initialize_instructions(&payer, &MLDSA44, public_key, MLDSA44_IDENTITY_LEN),
         &[
             (payer, Account::new(10_000_000_000, 0, &system_program)),
             (vector, Account::default()),

@@ -9,14 +9,15 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
-use vector_core::{
-    create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
-    find_system_pda, find_vector_pda, PassthroughSigner, VectorError, ED25519,
+use solana_vector_sdk::{
+    create_passthrough_instruction, create_withdraw_subinstruction, find_system_pda,
+    find_vector_pda, PassthroughSigner, VectorError,
 };
 
 use crate::common::{
     account_len, build_vector_account, mollusk, process_transaction, sign_ed25519_advance, NONCE,
 };
+use crate::keys::{ed25519_pubkey, ED25519};
 
 struct World {
     key: SigningKey,

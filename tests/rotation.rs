@@ -5,14 +5,13 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use solana_winternitz::hazmat::{self, OneTime, SigningKey};
-use solana_xmss as xmss;
-use vector_core::{
+use solana_vector_sdk::{
     advance_message, create_advance_instructions, create_close_subinstruction,
     create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda, signed_nonce,
-    xmss_identity, xmss_next_key, AdvanceSigner, PassthroughSigner, VectorAccount, VectorError,
-    PROGRAM_ID, WINTERNITZ, XMSS,
+    AdvanceSigner, PassthroughSigner, VectorAccount, VectorError, ID as PROGRAM_ID,
 };
+use solana_winternitz::hazmat::{self, OneTime, SigningKey};
+use solana_xmss as xmss;
 use vector_winternitz::WinternitzError;
 use vector_xmss::XmssError;
 
@@ -20,6 +19,7 @@ use crate::common::{
     account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction, refs,
     NONCE,
 };
+use crate::keys::{xmss_identity, xmss_next_key, WINTERNITZ, XMSS};
 
 /// The identity of the account whose first key is `key`: what it stores,
 /// and what an advance replaces. The key, and for XMSS its lowest leaf that
@@ -648,7 +648,7 @@ fn closes<K: OneTime>(scheme: &Address, identity: Identity, wire: fn(K::Signatur
     let (system, system_account) = mollusk_svm::program::keyed_account_for_system_program();
     let payer = Address::new_unique();
     let created = mollusk.process_instruction(
-        &vector_core::create_initialize_instruction(&payer, scheme, &identity),
+        &solana_vector_sdk::create_initialize_instruction(&payer, scheme, &identity),
         &[
             (payer, Account::new(1_000_000_000, 0, &system)),
             (vector, Account::default()),

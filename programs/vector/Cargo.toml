@@ -3,6 +3,7 @@ name = "vector"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Vector — the signing program, one binary for every verifier"
 
 [lib]
@@ -16,7 +17,8 @@ pinocchio = { workspace = true, features = ["account-resize", "cpi"] }
 pinocchio-system = { workspace = true, features = ["account-resize"] }
 solana-address = { workspace = true, features = ["copy", "curve25519"] }
 solana-nostd-sha256 = { workspace = true }
-vector-verifier = { workspace = true }
+solana-vector-sdk = { workspace = true }
+solana-vector-verifier = { workspace = true }
 
 [lints]
 workspace = true

@@ -92,7 +92,7 @@ Vector is one program, `vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV`, for every 
 
 A verifier's instruction is `Verify`, with no discriminator (see [What a `Verify` carries](#what-a-verify-carries)). It reads the key at offset 112 of its first account, after the header. Only [ML-DSA-44](#ml-dsa-44) has two more, to prepare its key.
 
-[`crates/verifier`](crates/verifier/) is the contract the two programs share (that offset, the `Verify`'s accounts and data, the `vector:` prefix) and the `Verify` handler every verifier runs: a new verifier program is its ID and one `verify(identity, entry)` function. [`crates/core`](crates/core/) (`vector-core`) is the client side: the builders and the message, and one module per verifier with its address, its identity and its `initialize` builder.
+[`crates/verifier`](crates/verifier/) is the contract the two programs share (that offset, the `Verify`'s accounts and data, the `vector:` prefix) and the `Verify` handler every verifier runs: a new verifier program is its ID and one `verify(identity, entry)` function. [`sdk/rust`](sdk/rust/) (`solana-vector-sdk`) is Vector's client side: its address, its accounts, the builders and the message. It knows no verifier: each has its address and lengths in a crate of its own, which the verifier program takes them from, and that address is all Vector's builders ask for. A verifier of yours is used exactly as these are.
 
 | Verifier | Identity (the stored key) | Signature | Next key | What the key signs |
 |----------|---------------------------|-----------|----------|--------------------|
@@ -103,6 +103,8 @@ A verifier's instruction is `Verify`, with no discriminator (see [What a `Verify
 | [ML-DSA-44](programs/mldsa44/) | 1,312-byte public key, then 20,544 bytes prepared from it | 2,420 bytes | none | `"vector:" \|\| message` |
 | [Winternitz](programs/winternitz/) | 41-byte current key | 849 bytes | the next 41-byte key | its SHA-256 |
 | [XMSS](programs/xmss/) | 41-byte current key + 4 B next leaf | 1,037 bytes | the next key and leaf, 45 bytes | its SHA-256 |
+
+Ed25519 and ML-DSA-44 are in audit, and neither is audited yet. The other five are unaudited.
 
 The verifiers' program IDs in this repository are placeholders until they are deployed. The compute units are those of one signer's `Verify` and `Advance`, measured with Mollusk on local SBPF. They are approximate: the hashing grows with the transaction.
 
@@ -117,7 +119,7 @@ The verifiers' program IDs in this repository are placeholders until they are de
 | XMSS | `DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P` | 38.0K CU |
 
 ### Writing a verifier
-A verifier is any program. Vector keeps no list of them: `Initialize` takes any verifier address but zero, and the seven here get no special treatment. A new one is a program ID and one function, `verify(identity, entry)`, on the [`vector-verifier`](crates/verifier/) crate, which reads the accounts and hands over the key, the message, the next key and the signature. [`programs/winternitz`](programs/winternitz/) is the smallest example.
+A verifier is any program. Vector keeps no list of them: `Initialize` takes any verifier address but zero, and the seven here get no special treatment. A new one is a program ID and one function, `verify(identity, entry)`, on the [`solana-vector-verifier`](crates/verifier/) crate, which reads the accounts and hands over the key, the message, the next key and the signature. [`programs/winternitz`](programs/winternitz/) is the smallest example.
 
 An account trusts its verifier, and whoever can upgrade it: a verifier that accepts a bad signature gives its accounts away. It cannot touch any other account. `Advance` takes a `Verify` only from the verifier the account names, and a verifier writes to no vector account.
 
@@ -127,7 +129,7 @@ What a verifier can do is bounded:
 - **Its own accounts.** A `Verify` may take accounts after those two, such as a table the verifier reads. Vector ignores them and no signature covers them, so the verifier must validate each itself (its owner, its address, its contents) as it would any input from a stranger.
 - **One instruction.** The next key and the signature travel in one instruction of one transaction, about 4 KB with everything else in it, and the check runs there, within the transaction's 1,400,000 compute units.
 - **No state but the key.** A verifier writes nothing. The identity is all an account keeps for it, and only a next key of the same length replaces it.
-- **`Expand`.** A verifier may add to the key an account is created with, once, as it is created. `Initialize` calls it with the vector account alone, read-only and with no data, and appends what it returns, at most 1,024 bytes of return data a call, until it returns nothing. So each answer is computed from the account as it is, and its length says how far along. A verifier that computes from the key checks first that the account was created with exactly that key (`vector_verifier::created_with`): the first `Initialize` stores whatever it carries, so an account could hold the key and then bytes of its creator's choosing, which would read as an expansion under way. A verifier that adds nothing returns nothing, which `vector_verifier::verify` does for it; ML-DSA-44's returns its prepared key (see [Initialization](#initialization)).
+- **`Expand`.** A verifier may add to the key an account is created with, once, as it is created. `Initialize` calls it with the vector account alone, read-only and with no data, and appends what it returns, at most 1,024 bytes of return data a call, until it returns nothing. So each answer is computed from the account as it is, and its length says how far along. A verifier that computes from the key checks first that the account was created with exactly that key (`solana_vector_verifier::created_with`): the first `Initialize` stores whatever it carries, so an account could hold the key and then bytes of its creator's choosing, which would read as an expansion under way. A verifier that adds nothing returns nothing, which `solana_vector_verifier::verify` does for it; ML-DSA-44's returns its prepared key (see [Initialization](#initialization)).
 
 ### Ed25519
 A verifier program, [`programs/ed25519`](programs/ed25519/). The key is the signer's 32-byte Ed25519 public key, stored as given. The 64-byte `(R, s)` signature is verified directly over the 39 bytes `"vector:" || message`, with [`brine-ed25519`](https://github.com/zfedoran/brine-ed25519) and its `fast-sha512` feature. A key that is not a point of large order in its one canonical encoding never verifies: `brine-ed25519` refuses the eight points of small order, and the runtime refuses what does not decompress.
@@ -155,7 +157,7 @@ Vector supports the post-quantum [Falcon-512](https://falcon-sign.info/) lattice
 
 **Reference.** The specification is [Falcon / FN-DSA](https://falcon-sign.info) (round 3, Falcon-512). `solana-falcon512` is a verify-only port; the reference implementation it is checked against is [PQClean](https://github.com/PQClean/PQClean)'s `falcon-512` (through `pqcrypto-falcon`, which signs in this repository's tests). Keys and signatures are made by a reference signer, never by Vector. The crate does not check that a public key came from real key generation, only that it parses, so a key nobody holds the secret to can be registered; that only strands the account of whoever registers it.
 
-The key is the 897-byte wire pubkey. To keep verification cheap the account stores its *prepared* form (1024 bytes, with the forward NTT done), which the client computes and `Initialize` stores as given: `falcon512_identity` / `falcon512Identity` build it from the wire key. Nothing vouches for it at `Initialize`; `Verify` refuses a stored key with a coefficient out of range, every time, so a wrong one only strands the account of whoever registered it. An advance takes about 180K CU (it varies a little with the key and signature): set the transaction's compute limit to cover it and any other signers.
+The key is the 897-byte wire pubkey. To keep verification cheap the account stores its *prepared* form (1024 bytes, with the forward NTT done), which the client computes and `Initialize` stores as given: `vector_falcon512::prepare` / `falcon512Identity` build it from the wire key. Nothing vouches for it at `Initialize`; `Verify` refuses a stored key with a coefficient out of range, every time, so a wrong one only strands the account of whoever registered it. An advance takes about 180K CU (it varies a little with the key and signature): set the transaction's compute limit to cover it and any other signers.
 
 Falcon signatures are variable-length (compressed Huffman); the wire format zero-pads to 666 bytes so the signature length is constant.
 
@@ -171,7 +173,7 @@ Vector.Initialize()             10 more: an account grows 10,240 bytes an instru
 Vector.Initialize()             the last 2, and the 64-byte hash of the public key
 ```
 
-Each `Expand` computes one of the prepared key's twenty polynomials, 1,024 bytes, from the public key in the account, or the hash once all are there, after checking that the account was created with exactly that public key. `create_initialize_mldsa44` / `createInitializeMlDsa44` build the three instructions, for one transaction. They need not share one: until the last the account acts for no one, and anyone can send the rest (see [Initialization](#initialization)).
+Each `Expand` computes one of the prepared key's twenty polynomials, 1,024 bytes, from the public key in the account, or the hash once all are there, after checking that the account was created with exactly that public key. `create_initialize_instructions` / `createInitializeInstructions` build the three instructions from the verifier, the key and the identity's length, for one transaction. They need not share one: until the last the account acts for no one, and anyone can send the rest (see [Initialization](#initialization)).
 
 Nothing off chain computes the prepared key, and no one can store another: every byte after the public key is the verifier's answer about the bytes before it.
 
@@ -187,7 +189,7 @@ What the account stores after its header changes with every advance: a Winternit
 
 The address does not change: `seed = sha256(verifier || first identity)` is in the header and in the address. So the key can change without moving the account or its assets and authorities. This separation also appears in [Winterwallet's account layout](https://github.com/blueshift-gg/winterwallet/blob/672fc6789b1532ee680f24842d235e0be8737b61/program/src/state.rs).
 
-Both SDKs expose `WINTERNITZ` / `XMSS`. A Winternitz account's identity is its first public key, and an XMSS account's is `xmss_identity` / `xmssIdentity` of its first public key (that key at leaf 0): keep using it for every instruction and message after rotation. Signing belongs to a persistent signer that records each leaf as used before it signs, such as the `SigningKey` of `@blueshift-gg/solana-winternitz/signer` or `@blueshift-gg/solana-xmss/signer` (Bun). The TypeScript SDK signs with one: pass `signMessageWinternitz` / `signMessageXmss`, bound to the signer, as the `sign` of `signAdvanceInstructions`, with the next key in the signer's entry. Sync an XMSS signer with the account's counter first (`signer.requireNextLeafAtLeast(nextLeaf)`). An XMSS advance that keeps its key names the leaf after the one that signs it: `xmss_next_key(key, signer.next_leaf() + 1)` / `xmssNextKey`.
+A Winternitz account's identity is its first public key, and an XMSS account's is `vector_xmss::identity` / `xmssIdentity` of its first public key (that key at leaf 0): keep using it for every instruction and message after rotation. Signing belongs to a persistent signer that records each leaf as used before it signs, such as the `SigningKey` of `@blueshift-gg/solana-winternitz/signer` or `@blueshift-gg/solana-xmss/signer` (Bun). The TypeScript SDK signs with one: pass `signMessageWinternitz` / `signMessageXmss`, bound to the signer, as the `sign` of `signAdvanceInstructions`, with the next key in the signer's entry. Sync an XMSS signer with the account's counter first (`signer.requireNextLeafAtLeast(nextLeaf)`). An XMSS advance that keeps its key names the leaf after the one that signs it: `xmss_next_key(key, signer.next_leaf() + 1)` / `xmssNextKey`.
 
 ### Key rotation
 
@@ -443,13 +445,13 @@ Because the signed message commits to the entire transaction, the recipient and 
 
 ## Client SDKs
 
-Both SDKs are the same few functions. They build instructions and the message a key signs; they do not judge a transaction: the programs do. A scheme (`ED25519`, `SECP256K1`, `EIP191`, `FALCON512`, `MLDSA44`, `WINTERNITZ`, `XMSS`) is the address of its verifier program. A signer of an advance is an `AdvanceSigner`: its scheme and identity, a nonce account if it signs over one, and a next key if its key rotates. The message takes each with the nonce it signs over. `valid_until` is optional and the last argument everywhere, and none means no expiry.
+Both SDKs are the same few functions. They build instructions and the message a key signs; they do not judge a transaction: the programs do. A scheme is the address of its verifier program: one of these, or yours. A signer of an advance is an `AdvanceSigner`: its scheme and identity, a nonce account if it signs over one, and a next key if its key rotates. The message takes each with the nonce it signs over. `valid_until` is optional and the last argument everywhere, and none means no expiry.
 
-| | Rust (`vector-core`) | TypeScript (`@blueshift-gg/vector`) |
+| | Rust (`solana-vector-sdk`) | TypeScript (`@blueshift-gg/vector`) |
 |---|---|---|
 | Addresses | `find_vector_pda`, `find_system_pda`, `vector_seed` | `findVectorPda`, `findSystemPda`, `vectorSeed`, `fetchVectorAccount` |
-| Initialize | `create_initialize_instruction`; `create_initialize_mldsa44` for ML-DSA-44's three | `createInitializeInstruction`; `createInitializeMlDsa44` for ML-DSA-44's three |
-| Sign an advance | `sign_advance_instructions`, with `sign_message_ed25519` / `_secp256k1` / `_eip191` or the caller's signer | `signAdvanceInstructions`, with `signMessage<Scheme>`, for all seven |
+| Initialize | `create_initialize_instruction`; `create_initialize_instructions` when the verifier adds to the key (ML-DSA-44) | `createInitializeInstruction`; `createInitializeInstructions` when the verifier adds to the key |
+| Sign an advance | `sign_advance_instructions`, with the caller's signer | `signAdvanceInstructions`, with `signMessage<Scheme>`, for all seven |
 | Several signers | `advance_message`, `create_advance_instructions` | `advanceMessage`, `createAdvanceInstructions` |
 | Act | `create_passthrough_instruction`, `create_withdraw_subinstruction`, `create_close_subinstruction` | `createPassthroughInstruction`, `createWithdrawSubinstruction`, `createCloseSubinstruction` |
 | Nonce accounts | `signed_nonce`, `create_initialize_nonce_instruction`, `create_close_nonce_subinstruction` | `signedNonce`, `createInitializeNonceInstruction`, `createCloseNonceSubinstruction`, `fetchNonceAccount` |
@@ -457,14 +459,16 @@ Both SDKs are the same few functions. They build instructions and the message a 
 
 `advance_message` / `advanceMessage` takes every signer with its nonce and returns the one value there is: what every key signs, what every `Verify` names, and every signer's next nonce. A key signs `"vector:" || message` (`signed`; its SHA-256, `signedHash` in TypeScript, for Winternitz and XMSS). Pass the fee payer when it is also an account of one of the instructions: the runtime then marks it a writable signer there, and the message covers that flag.
 
-### Rust (`vector-core`)
+### Rust (`solana-vector-sdk`)
 
-One crate, one module per verifier. It depends on the program crates, so the program IDs, the account header, the discriminators and the key lengths come from the programs and cannot drift.
+The Vector program takes its address, account header, errors and discriminators from this crate, so the two cannot drift. A verifier's address and lengths come from its own: `solana-vector-ed25519-sdk`, `solana-vector-mldsa44-sdk`.
 
 ```rust
-use vector_core::{
+use ed25519_dalek::Signer;
+use solana_vector_ed25519_sdk::ID as ED25519;
+use solana_vector_sdk::{
     create_passthrough_instruction, create_withdraw_subinstruction, sign_advance_instructions,
-    sign_message_ed25519, AdvanceSigner, PassthroughSigner, ED25519,
+    signed, AdvanceSigner, PassthroughSigner,
 };
 
 let withdraw = create_withdraw_subinstruction(&ED25519, &pubkey, &receiver, lamports);
@@ -474,7 +478,7 @@ let passthrough =
 let mut instructions = sign_advance_instructions(
     AdvanceSigner::new(&ED25519, &pubkey),
     &nonce,
-    |message| sign_message_ed25519(&key, message),
+    |message| key.sign(&signed(message)).to_bytes(),
     &[],
     &[passthrough.clone()],
     None,
@@ -484,15 +488,16 @@ instructions.push(passthrough);
 // Send `instructions` in one transaction, paid by anyone.
 ```
 
-Falcon-512, ML-DSA-44, Winternitz and XMSS signing is left to the caller (the verifier crates only verify): sign `signed(&message)` with an external signer (its SHA-256 for Winternitz and XMSS; ML-DSA-44 with an empty context; Falcon-512 zero-padded to `FALCON512_SIGNATURE_LEN`) in the closure `sign_advance_instructions` takes.
+Signing is the caller's, in the closure `sign_advance_instructions` takes: `signed(&message)` with any signer of the scheme (its SHA-256 for secp256k1, Winternitz and XMSS; its EIP-191 envelope for EIP-191; ML-DSA-44 with an empty context; Falcon-512 zero-padded to 666 bytes).
 
 ### TypeScript (`@blueshift-gg/vector`)
 
 ```ts
 import {
-  ED25519, createPassthroughInstruction, createV1Transaction,
-  createWithdrawSubinstruction, signAdvanceInstructions, signMessageEd25519,
+  createPassthroughInstruction, createV1Transaction,
+  createWithdrawSubinstruction, signAdvanceInstructions,
 } from "@blueshift-gg/vector";
+import { ED25519, signMessageEd25519 } from "@blueshift-gg/vector/ed25519";
 
 const withdraw = createWithdrawSubinstruction(ED25519, identity, receiver, lamports);
 const passthrough = createPassthroughInstruction([{ scheme: ED25519, identity }], [withdraw]);

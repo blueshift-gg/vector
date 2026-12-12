@@ -12,31 +12,33 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 import {
-  MLDSA44,
-  mldsa44Keygen,
-  MlDsa44Keypair,
   findVectorPda,
   fetchVectorAccount,
-  createInitializeMlDsa44,
+  createInitializeInstructions,
   createCloseSubinstruction,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   signAdvanceInstructions,
-  FALCON512,
-  MLDSA44_IDENTITY_LEN,
   MAX_COMPUTE_UNIT_LIMIT,
   VECTOR_HEADER_LEN,
   advanceMessage,
   createInitializeInstruction,
   createAdvanceInstructions,
+} from "../src/index.js";
+import { ED25519, ed25519Identity, signMessageEd25519 } from "../src/schemes/ed25519.js";
+import {
+  FALCON512,
   falcon512Identity,
   falcon512Keygen,
   signMessageFalcon512,
+} from "../src/schemes/falcon512.js";
+import {
+  MLDSA44,
+  mldsa44Keygen,
+  MlDsa44Keypair,
+  MLDSA44_IDENTITY_LEN,
   signMessageMlDsa44,
-  ED25519,
-  ed25519Identity,
-  signMessageEd25519,
-} from "../src/index.js";
+} from "../src/schemes/mldsa44.js";
 import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
 
 // Deterministic, so the PDA is stable against a fresh validator.
@@ -85,7 +87,7 @@ describe("vector-mldsa44", () => {
     const vectorRent = Number(
       await connection.getMinimumBalanceForRentExemption(VECTOR_HEADER_LEN + MLDSA44_IDENTITY_LEN)
     );
-    const initialize = createInitializeMlDsa44(feePayer.publicKey, KP.publicKey);
+    const initialize = createInitializeInstructions(feePayer.publicKey, MLDSA44, KP.publicKey, MLDSA44_IDENTITY_LEN);
     expect(initialize.length).toBe(3);
 
     const sig = await sendTx(connection, initialize, [feePayer], {
@@ -123,7 +125,7 @@ describe("vector-mldsa44", () => {
   test("initialize over two transactions, then advance", async () => {
     const other = mldsa44Keygen(new Uint8Array(32).fill(0x47));
     const [pda] = findVectorPda(MLDSA44, other.publicKey);
-    const [first, ...later] = createInitializeMlDsa44(feePayer.publicKey, other.publicKey);
+    const [first, ...later] = createInitializeInstructions(feePayer.publicKey, MLDSA44, other.publicKey, MLDSA44_IDENTITY_LEN);
     const limits = { computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT };
 
     await sendTx(connection, [first], [feePayer], limits);

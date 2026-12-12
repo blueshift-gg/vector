@@ -1,27 +1,15 @@
-//! What every scheme shares: [`Address`], the program's [`VectorAccount`]
-//! header, and canonical PDA derivation.
+//! The addresses of a vector account and of its system PDA, and the nonce a
+//! signature over a nonce account is over.
 
 use sha2::{Digest as Sha2Digest, Sha256};
 use solana_address::{address, Address};
-use vector::state::VECTOR_SEED;
 
-/// The program's own errors, as `ProgramError::Custom`.
-pub use vector::error::VectorError;
-/// A nonce account, as the program defines it.
-pub use vector::state::NonceAccount;
-/// The account header, as the program defines it.
-pub use vector::state::VectorAccount;
-/// The Vector program: one program for every signing scheme.
-pub use vector::ID as PROGRAM_ID;
-/// Most signers one `Passthrough` takes.
-pub use vector::MAX_SIGNERS as MAX_PASSTHROUGH_SIGNERS;
-/// What a key signs: `"vector:" || message`.
-pub use vector_verifier::{signed, SIGNED_LEN, SIGNED_PREFIX};
+use crate::{ID, VECTOR_SEED};
 
 pub const SYSTEM_PROGRAM_ID: Address = address!("11111111111111111111111111111111");
 pub const INSTRUCTIONS_SYSVAR_ID: Address = address!("Sysvar1nstructions1111111111111111111111111");
 
-/// The PDA seed of the account of `scheme` and `identity`: the SHA-256 of
+/// The PDA seed of the account of `verifier` and `identity`: the SHA-256 of
 /// the verifier and the identity.
 pub fn vector_seed(scheme: &Address, identity: &[u8]) -> [u8; 32] {
     Sha256::new()
@@ -31,11 +19,11 @@ pub fn vector_seed(scheme: &Address, identity: &[u8]) -> [u8; 32] {
         .into()
 }
 
-/// Derive the canonical `(vector_pda, bump)` for a scheme and the identity
+/// Derive the canonical `(vector_pda, bump)` for a verifier and the identity
 /// its account is created with: what the account first stores after its
 /// header. Seeds: `["vector", sha256(verifier || identity)]`.
 pub fn find_vector_pda(scheme: &Address, identity: &[u8]) -> (Address, u8) {
-    Address::find_program_address(&[VECTOR_SEED, &vector_seed(scheme, identity)], &PROGRAM_ID)
+    Address::find_program_address(&[VECTOR_SEED, &vector_seed(scheme, identity)], &ID)
 }
 
 /// The nonce a signer signs over a nonce account, in place of its vector's
@@ -52,5 +40,5 @@ pub fn signed_nonce(nonce_account_nonce: &[u8; 32], vector_nonce: &[u8; 32]) -> 
 /// Derive the vector account's system PDA, `[vector]`, and its bump. It
 /// belongs to the System program; a passthrough can sign as it.
 pub fn find_system_pda(vector: &Address) -> (Address, u8) {
-    Address::find_program_address(&[vector.as_ref()], &PROGRAM_ID)
+    Address::find_program_address(&[vector.as_ref()], &ID)
 }

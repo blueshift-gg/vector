@@ -13,23 +13,24 @@ import { Connection, Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import { SecretKey as WinternitzSecretKey } from "@blueshift-gg/solana-winternitz/hazmat";
 import { SecretKey as XmssSecretKey } from "@blueshift-gg/solana-xmss/hazmat";
 import {
-  WINTERNITZ,
-  XMSS,
   VECTOR_HEADER_LEN,
-  XmssError,
   createInitializeInstruction,
   createCloseSubinstruction,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   fetchVectorAccount,
   findVectorPda,
-  xmssIdentity,
-  xmssNextKey,
   signAdvanceInstructions,
-  signMessageWinternitz,
-  signMessageXmss,
   advanceMessage,
 } from "../src/index.js";
+import { WINTERNITZ, signMessageWinternitz } from "../src/schemes/winternitz.js";
+import {
+  XMSS,
+  XmssError,
+  xmssIdentity,
+  xmssNextKey,
+  signMessageXmss,
+} from "../src/schemes/xmss.js";
 import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
 
 const fill = (bytes: Uint8Array) => {

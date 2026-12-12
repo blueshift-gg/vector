@@ -67,7 +67,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for CloseNonce<'a> {
 }
 
 impl<'a> CloseNonce<'a> {
-    pub const DISCRIMINATOR: &'a u8 = &6;
+    pub const DISCRIMINATOR: &'a u8 = &(crate::VectorInstruction::CloseNonce as u8);
 
     pub fn process(&mut self) -> ProgramResult {
         close_account(self.nonce, self.receiver)

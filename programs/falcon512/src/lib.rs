@@ -1,4 +1,4 @@
-//! The Falcon-512 verifier for Vector accounts. See [`vector_verifier`].
+//! The Falcon-512 verifier for Vector accounts. See [`solana_vector_verifier`].
 //!
 //! The identity is the prepared public key: [`prepare`] of the 897-byte
 //! wire key, so that verifying does not redo its NTT. The account stores it
@@ -13,7 +13,7 @@ use solana_falcon512::{
     Falcon512PreparedPubkey, Falcon512Pubkey, Falcon512Signature, FALCON_512_PREPARED_PUBKEY_LEN,
     FALCON_512_PUBKEY_LEN, FALCON_512_SIGNATURE_LEN,
 };
-use vector_verifier::{signed, Entry};
+use solana_vector_verifier::{signed, Entry};
 
 #[cfg(not(feature = "no-entrypoint"))]
 mod entrypoint {
@@ -43,13 +43,13 @@ pub fn prepare(
     Ok(*key.try_prepare_pubkey()?.as_bytes())
 }
 
-/// `Verify`, the program's one instruction: see [`vector_verifier::verify`].
+/// `Verify`, the program's one instruction: see [`solana_vector_verifier::verify`].
 pub fn process_instruction(
     _program_id: &Address,
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    vector_verifier::verify(accounts, instruction_data, verify)
+    solana_vector_verifier::verify(accounts, instruction_data, verify)
 }
 
 /// Check that the key `identity` signed `entry`'s digest.

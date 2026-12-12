@@ -13,34 +13,34 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 import {
-  ED25519,
-  FALCON512,
-  SECP256K1,
-  EIP191,
   NONCE_ACCOUNT_LEN,
   PROGRAM_ID,
   advanceMessage,
   signedNonce,
   createInitializeInstruction,
-  falcon512Identity,
-  falcon512Keygen,
-  signMessageFalcon512,
   createInitializeNonceInstruction,
   createAdvanceInstructions,
   createPassthroughInstruction,
   createWithdrawSubinstruction,
   createCloseNonceSubinstruction,
   signAdvanceInstructions,
-  ed25519Identity,
-  secp256k1CompressedPubkey,
-  eip191EthAddress,
-  signMessageEd25519,
-  signMessageSecp256k1,
-  signMessageEip191,
   fetchVectorAccount,
   fetchNonceAccount,
   findVectorPda,
 } from "../src/index.js";
+import { ED25519, ed25519Identity, signMessageEd25519 } from "../src/schemes/ed25519.js";
+import { EIP191, eip191EthAddress, signMessageEip191 } from "../src/schemes/eip191.js";
+import {
+  FALCON512,
+  falcon512Identity,
+  falcon512Keygen,
+  signMessageFalcon512,
+} from "../src/schemes/falcon512.js";
+import {
+  SECP256K1,
+  secp256k1CompressedPubkey,
+  signMessageSecp256k1,
+} from "../src/schemes/secp256k1.js";
 import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
 
 // Keys of their own, so these accounts are not the other files'.

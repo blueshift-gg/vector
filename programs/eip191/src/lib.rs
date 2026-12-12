@@ -11,7 +11,7 @@
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 use solana_address::declare_id;
 use solana_nostd_keccak::{hash, hashv};
-use vector_verifier::{signed, Entry};
+use solana_vector_verifier::{signed, Entry};
 
 #[cfg(not(feature = "no-entrypoint"))]
 mod entrypoint {
@@ -27,13 +27,13 @@ declare_id!("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3");
 /// Length of the identity: the Ethereum address.
 pub const IDENTITY_LEN: usize = 20;
 
-/// `Verify`, the program's one instruction: see [`vector_verifier::verify`].
+/// `Verify`, the program's one instruction: see [`solana_vector_verifier::verify`].
 pub fn process_instruction(
     _program_id: &Address,
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    vector_verifier::verify(accounts, instruction_data, verify)
+    solana_vector_verifier::verify(accounts, instruction_data, verify)
 }
 
 /// Check that the key of the address `identity` signed `entry`'s digest.

@@ -11,15 +11,13 @@ use pinocchio::{
     AccountView, Address, ProgramResult,
 };
 
+use solana_vector_sdk::MAX_PASSTHROUGH_SIGNERS;
+
 use crate::{
-    error::VectorError,
     instructions::{check_account_owner, is_account, top_level_only, Advance},
     state::{VectorAccount, VECTOR_SEED},
+    VectorError,
 };
-
-/// Most signers one `Passthrough` takes: the runtime's limit on signers of
-/// one call (`MAX_SIGNERS` in Agave's `cpi.rs`).
-pub const MAX_SIGNERS: usize = 16;
 
 /// # Passthrough
 ///
@@ -98,7 +96,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Passthrough<'a> {
 }
 
 impl<'a> Passthrough<'a> {
-    pub const DISCRIMINATOR: &'a u8 = &1;
+    pub const DISCRIMINATOR: &'a u8 = &(crate::VectorInstruction::Passthrough as u8);
 
     pub fn process(&self) -> ProgramResult {
         // Finds the transaction's first `Advance`.
@@ -115,7 +113,7 @@ impl<'a> Passthrough<'a> {
         // Validates each signer against that `Advance`, and copies its header:
         // the signing seeds then point at bytes no invoked program can change.
 
-        let mut headers = [const { MaybeUninit::uninit() }; MAX_SIGNERS];
+        let mut headers = [const { MaybeUninit::uninit() }; MAX_PASSTHROUGH_SIGNERS];
         let headers = fill(
             &mut headers,
             self.signers.iter().map(|signer| {
@@ -138,7 +136,7 @@ impl<'a> Passthrough<'a> {
 
         // Derives what each signer signs as.
 
-        let mut authorities = [const { MaybeUninit::uninit() }; MAX_SIGNERS];
+        let mut authorities = [const { MaybeUninit::uninit() }; MAX_PASSTHROUGH_SIGNERS];
         let signers = self.signers.iter().zip(self.signs).zip(headers);
         let authorities = fill(
             &mut authorities,
@@ -243,7 +241,7 @@ fn invoke(
     )?;
     // Only the authorities the instruction names sign it: each costs the
     // runtime a derivation.
-    let mut signers = [const { MaybeUninit::uninit() }; MAX_SIGNERS];
+    let mut signers = [const { MaybeUninit::uninit() }; MAX_PASSTHROUGH_SIGNERS];
     let signers = fill(
         &mut signers,
         authorities

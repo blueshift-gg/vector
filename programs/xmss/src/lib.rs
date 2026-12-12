@@ -10,8 +10,8 @@
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 use solana_address::declare_id;
 use solana_nostd_sha256::hash;
+use solana_vector_verifier::{signed, Entry};
 use solana_xmss::{Signature, VerifyingKey, LEAVES, PUBLIC_KEY_LEN};
-use vector_verifier::{signed, Entry};
 
 #[cfg(not(feature = "no-entrypoint"))]
 mod entrypoint {
@@ -26,6 +26,17 @@ declare_id!("DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P");
 
 /// Length of the identity: the key, then the lowest leaf that may sign next.
 pub const IDENTITY_LEN: usize = PUBLIC_KEY_LEN + 4;
+
+/// What an account stores: `public_key`, and `next_leaf`, the lowest leaf of
+/// it that may sign next. An advance signed with leaf `n` carries the same
+/// key with `n + 1`, or another key with 0. An account is created with its
+/// first key at leaf 0.
+pub fn identity(public_key: &[u8; PUBLIC_KEY_LEN], next_leaf: u32) -> [u8; IDENTITY_LEN] {
+    let mut identity = [0; IDENTITY_LEN];
+    identity[..PUBLIC_KEY_LEN].copy_from_slice(public_key);
+    identity[PUBLIC_KEY_LEN..].copy_from_slice(&next_leaf.to_le_bytes());
+    identity
+}
 
 /// The program's own errors, as `ProgramError::Custom(code)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,13 +54,13 @@ impl From<XmssError> for ProgramError {
     }
 }
 
-/// `Verify`, the program's one instruction: see [`vector_verifier::verify`].
+/// `Verify`, the program's one instruction: see [`solana_vector_verifier::verify`].
 pub fn process_instruction(
     _program_id: &Address,
     accounts: &mut [AccountView],
     instruction_data: &[u8],
 ) -> ProgramResult {
-    vector_verifier::verify(accounts, instruction_data, verify)
+    solana_vector_verifier::verify(accounts, instruction_data, verify)
 }
 
 /// Check that the key of `identity` signed `entry`'s digest with a leaf not

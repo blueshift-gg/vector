@@ -18,17 +18,19 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
-use vector_core::{
+use solana_vector_sdk::{
     advance_message, create_advance_instructions, create_close_subinstruction,
     create_initialize_instruction, create_initialize_nonce_instruction,
-    create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
-    eip191_eth_address, find_vector_pda, sign_advance_instructions, sign_message_eip191, signed,
-    AdvanceSigner, NonceAccount, PassthroughSigner, VectorAccount, VectorError, ED25519, EIP191,
-    PROGRAM_ID, SECP256K1,
+    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda,
+    sign_advance_instructions, signed, AdvanceSigner, NonceAccount, PassthroughSigner,
+    VectorAccount, VectorError, ID as PROGRAM_ID,
 };
 
 use crate::common::{
     at, build_vector_account, mollusk, process_transaction, sign_ed25519_advance, NONCE, RENT,
+};
+use crate::keys::{
+    ed25519_pubkey, eip191_eth_address, sign_message_eip191, ED25519, EIP191, SECP256K1,
 };
 
 fn nonce_account(vector: &Address, created: u64) -> Account {

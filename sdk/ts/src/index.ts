@@ -7,11 +7,12 @@
  * its verifier and its identity, the key it was created with: the PDA seeds
  * are `["vector", sha256(verifier || identity)]`.
  *
- * Everything is exported here. Each scheme can also be imported on its own,
- * which pulls in only that scheme's crypto:
+ * This entry point knows no verifier: everything here takes a verifier's
+ * address, and treats them all alike. Each scheme of this repository is an
+ * entry point of its own, which pulls in only that scheme's crypto:
  *
  * ```ts
- * import { ED25519, signMessageEd25519 } from "@blueshift-gg/vector";
+ * import { signAdvanceInstructions } from "@blueshift-gg/vector";
  * import { ED25519, signMessageEd25519 } from "@blueshift-gg/vector/ed25519";
  * ```
  */
@@ -20,12 +21,3 @@ export * from "./scheme.js";
 export * from "./instructions.js";
 export * from "./message.js";
 export * from "./transaction.js";
-
-export * from "./schemes/ed25519.js";
-export * from "./schemes/eip191.js";
-export * from "./schemes/secp256k1.js";
-export * from "./schemes/winternitz.js";
-export * from "./schemes/xmss.js";
-
-export * from "./schemes/falcon512.js";
-export * from "./schemes/mldsa44.js";

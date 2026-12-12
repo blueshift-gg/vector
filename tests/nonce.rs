@@ -8,15 +8,15 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
-use vector_core::{
+use solana_vector_sdk::{
     advance_message, create_advance_instructions, create_close_nonce_subinstruction,
     create_close_subinstruction, create_initialize_nonce_instruction,
-    create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
-    find_vector_pda, signed_nonce, AdvanceSigner, NonceAccount, PassthroughSigner, VectorError,
-    ED25519, PROGRAM_ID,
+    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda, signed_nonce,
+    AdvanceSigner, NonceAccount, PassthroughSigner, VectorError, ID as PROGRAM_ID,
 };
 
 use crate::common::{at, build_vector_account, process_transaction, NONCE, RENT};
+use crate::keys::{ed25519_pubkey, ED25519};
 
 const FUNDS: u64 = 10_000_000_000;
 
@@ -115,7 +115,10 @@ impl World {
             })
             .collect();
         let message = advance_message(&signers, &[], post, None, None);
-        let signature = self.key.sign(&vector_core::signed(&message)).to_bytes();
+        let signature = self
+            .key
+            .sign(&solana_vector_sdk::signed(&message))
+            .to_bytes();
         let advance = create_advance_instructions(
             &message,
             &signers

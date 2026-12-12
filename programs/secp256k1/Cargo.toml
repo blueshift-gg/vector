@@ -3,6 +3,7 @@ name = "vector-secp256k1"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Plain secp256k1 ECDSA verifier for Vector accounts"
 
 [lib]
@@ -16,7 +17,7 @@ pinocchio = { workspace = true }
 solana-address = { workspace = true, features = ["decode"] }
 solana-secp256k1 = { workspace = true }
 solana-secp256k1-ecdsa = { workspace = true }
-vector-verifier = { workspace = true }
+solana-vector-verifier = { workspace = true }
 
 [lints]
 workspace = true

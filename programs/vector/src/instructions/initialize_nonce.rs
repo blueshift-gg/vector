@@ -82,7 +82,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for InitializeNonce<'a> {
 }
 
 impl<'a> InitializeNonce<'a> {
-    pub const DISCRIMINATOR: &'a u8 = &5;
+    pub const DISCRIMINATOR: &'a u8 = &(crate::VectorInstruction::InitializeNonce as u8);
 
     pub fn process(&mut self) -> ProgramResult {
         // Writes the first nonce, the vector and the slot.

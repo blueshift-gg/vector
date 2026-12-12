@@ -5,18 +5,19 @@ use mollusk_svm::{program::keyed_account_for_system_program, result::Check};
 use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
-use solana_xmss::{self as xmss, hazmat};
-use vector_core::{
+use solana_vector_sdk::{
     advance_message, create_advance_instructions, create_initialize_instruction,
-    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda, xmss_identity,
-    xmss_next_key, AdvanceSigner, PassthroughSigner, VectorAccount, PROGRAM_ID, XMSS,
+    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda, AdvanceSigner,
+    PassthroughSigner, VectorAccount, ID as PROGRAM_ID,
 };
+use solana_xmss::{self as xmss, hazmat};
 use vector_xmss::XmssError;
 
 use crate::common::{
     account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction, refs,
     NONCE,
 };
+use crate::keys::{xmss_identity, xmss_next_key, XMSS};
 
 /// Where the key starts in the account: after the header.
 const KEY: usize = VectorAccount::HEADER_LEN;
@@ -94,9 +95,12 @@ fn initialize_checks_pda() {
         .unwrap()
         .1
         .data;
-    assert_eq!(&stored[32..64], &vector_core::vector_seed(&XMSS, &identity));
+    assert_eq!(
+        &stored[32..64],
+        &solana_vector_sdk::vector_seed(&XMSS, &identity)
+    );
     assert_eq!(&stored[64..96], XMSS.as_ref());
-    let (_, system_bump) = vector_core::find_system_pda(&vector);
+    let (_, system_bump) = solana_vector_sdk::find_system_pda(&vector);
     assert_eq!(stored[104..112], [bump, system_bump, 0, 0, 0, 0, 0, 0]);
     assert_eq!(&stored[KEY..], &identity);
 

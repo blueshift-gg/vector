@@ -16,7 +16,7 @@ pub enum VectorError {
     /// `Advance` or `CloseNonce`: the nonce account belongs to another vector.
     ForeignNonce,
     /// `Advance` or `CloseNonce`: the nonce account was created in this slot.
-    /// `NonceAccount::borrow` says why it waits for the next.
+    /// It signs and closes from the next.
     FreshNonce,
     /// `Close`: the vector account was created in this slot. `Close` says why
     /// it waits for the next.

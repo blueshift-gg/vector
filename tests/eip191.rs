@@ -1,8 +1,7 @@
 //! EIP-191 (Ethereum-style secp256k1) tests.
 
-use vector_core::{eip191_eth_address, sign_message_eip191, EIP191};
-
 use crate::common::{signing_key, Key};
+use crate::keys::{eip191_eth_address, sign_message_eip191, EIP191};
 
 /// The scenarios every scheme shares, with the suite's secp256k1 key.
 fn with_key(run: impl FnOnce(Key)) {

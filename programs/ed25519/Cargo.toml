@@ -3,6 +3,7 @@ name = "vector-ed25519"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Ed25519 verifier for Vector accounts"
 
 [lib]
@@ -13,9 +14,9 @@ no-entrypoint = []
 
 [dependencies]
 pinocchio = { workspace = true }
-solana-address = { workspace = true, features = ["decode"] }
 brine-ed25519 = { workspace = true }
-vector-verifier = { workspace = true }
+solana-vector-ed25519-sdk = { workspace = true }
+solana-vector-verifier = { workspace = true }
 
 [lints]
 workspace = true

@@ -5,17 +5,17 @@ use mollusk_svm::{program::keyed_account_for_system_program, result::Check};
 use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
-use vector_core::{
+use solana_vector_sdk::{
     advance_message, create_advance_instructions, create_close_subinstruction,
     create_initialize_instruction, create_passthrough_instruction, create_withdraw_subinstruction,
-    ed25519_pubkey, find_vector_pda, sign_message_ed25519, signed, AdvanceSigner,
-    PassthroughSigner, ED25519, PROGRAM_ID,
+    find_vector_pda, signed, AdvanceSigner, PassthroughSigner, ID as PROGRAM_ID,
 };
 
 use crate::common::{
     account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction, refs,
     sign_ed25519_advance, Key, NONCE,
 };
+use crate::keys::{ed25519_pubkey, sign_message_ed25519, ED25519};
 
 const SIGNER_PRIVKEY: [u8; 32] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,

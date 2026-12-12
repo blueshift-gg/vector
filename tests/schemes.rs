@@ -9,15 +9,18 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
-use vector_core::{
+use solana_vector_sdk::{
     create_advance_instructions, create_initialize_instruction, create_passthrough_instruction,
     find_system_pda, find_vector_pda, vector_seed, AdvanceSigner, NonceAccount, PassthroughSigner,
-    VectorAccount, VectorError, ED25519, EIP191, FALCON512, FALCON512_PUBLIC_KEY_LEN,
-    FALCON512_SIGNATURE_LEN, MAX_PASSTHROUGH_SIGNERS, MAX_PERMITTED_DATA_INCREASE, MLDSA44,
-    MLDSA44_IDENTITY_LEN, PROGRAM_ID, SECP256K1, WINTERNITZ, XMSS, XMSS_PUBLIC_KEY_LEN,
+    VectorAccount, VectorError, VectorInstruction, ID as PROGRAM_ID, MAX_PASSTHROUGH_SIGNERS,
+    MAX_PERMITTED_DATA_INCREASE,
 };
 
 use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
+use crate::keys::{
+    ED25519, EIP191, FALCON512, FALCON512_PUBLIC_KEY_LEN, FALCON512_SIGNATURE_LEN, MLDSA44,
+    MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS, XMSS_PUBLIC_KEY_LEN,
+};
 
 const KEY: [u8; 32] = [7; 32];
 
@@ -201,16 +204,16 @@ fn the_program_fixture_is_the_programs() {
         ("maxPassthroughSigners", MAX_PASSTHROUGH_SIGNERS),
         (
             "initializeDiscriminator",
-            *vector::Initialize::DISCRIMINATOR as usize,
+            VectorInstruction::Initialize as usize,
         ),
-        ("closeDiscriminator", *vector::Close::DISCRIMINATOR as usize),
+        ("closeDiscriminator", VectorInstruction::Close as usize),
         (
             "closeNonceDiscriminator",
-            *vector::CloseNonce::DISCRIMINATOR as usize,
+            VectorInstruction::CloseNonce as usize,
         ),
         (
             "initializeNonceDiscriminator",
-            *vector::InitializeNonce::DISCRIMINATOR as usize,
+            VectorInstruction::InitializeNonce as usize,
         ),
         ("mldsa44IdentityLen", MLDSA44_IDENTITY_LEN),
         ("falcon512PublicKeyLen", FALCON512_PUBLIC_KEY_LEN),

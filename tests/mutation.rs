@@ -11,14 +11,15 @@ use mollusk_svm::result::types::TransactionProgramResult;
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
-use solana_xmss::hazmat::SecretKey;
-use vector_core::{
+use solana_vector_sdk::{
     advance_message, create_advance_instructions, create_passthrough_instruction,
-    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, signed, signed_nonce,
-    xmss_identity, xmss_next_key, AdvanceSigner, PassthroughSigner, ED25519, PROGRAM_ID, XMSS,
+    create_withdraw_subinstruction, find_vector_pda, signed, signed_nonce, AdvanceSigner,
+    PassthroughSigner, ID as PROGRAM_ID,
 };
+use solana_xmss::hazmat::SecretKey;
 
 use crate::common::{at, build_vector_account, process_transaction, NONCE};
+use crate::keys::{ed25519_pubkey, xmss_identity, xmss_next_key, ED25519, XMSS};
 use crate::rotation::fill;
 
 const ITERATIONS: usize = 1_500;
