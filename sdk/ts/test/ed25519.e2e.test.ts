@@ -1,225 +1,88 @@
 /**
- * Ed25519 integration tests. See `helpers.ts` for the shared scaffolding,
- * `vitest.config.ts` for the per-file parallelism setting.
+ * Ed25519 integration tests: the tests every scheme shares (`helpers.ts`),
+ * and what the Vector program does for any scheme: the system account, and
+ * the expiry.
  */
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
+import { Connection, Keypair, SystemProgram } from "@solana/web3.js";
 import {
-  PublicKey,
-  Connection,
-  Keypair,
-  SystemProgram,
-  TransactionInstruction,
-} from "@solana/web3.js";
-import {
-  ED25519,
-  findSystemPda,
-  ed25519Identity,
-  findVectorPda,
-  fetchVectorAccount,
-  createInitializeInstruction,
-  createCloseSubinstruction,
-  createPassthroughInstruction,
-  createWithdrawSubinstruction,
-  signAdvanceInstructions,
-  signMessageEd25519,
-  advanceMessage,
   VectorError,
+  createWithdrawInstruction,
+  execute,
+  fetchVectorAccount,
+  initialize,
 } from "../src/index.js";
 import {
   RPC_URL,
   WS_URL,
   FEE_PAYER_SEED,
+  describeScheme,
+  ed25519Key,
+  lamports,
   sendTx,
-  splMintAuthorityRoundTrip,
 } from "./helpers.js";
 
-const SIGNER_KEY = new Uint8Array(32);
-SIGNER_KEY[31] = 0x01;
-const ED25519_IDENTITY = ed25519Identity(SIGNER_KEY);
+describeScheme("ed25519", ed25519Key(new Uint8Array(32).fill(0x01)));
 
-/** A signed advance of the account: its `Verify`, then the advance. */
-const signAdvance = (
-  nonce: Uint8Array,
-  pre: TransactionInstruction[],
-  post: TransactionInstruction[],
-  feePayer: PublicKey,
-  validUntil?: bigint | number
-) =>
-  signAdvanceInstructions(
-    { scheme: ED25519, identity: ED25519_IDENTITY, nonce },
-    (message) => signMessageEd25519(SIGNER_KEY, message),
-    pre,
-    post,
-    feePayer,
-    validUntil
-  );
-
-describe("vector-ed25519", () => {
+describe("vector program", () => {
+  const signer = ed25519Key(new Uint8Array(32).fill(0x02));
+  const [vector, system] = [signer.address, signer.systemAddress];
   let connection: Connection;
   let feePayer: Keypair;
-  let vectorPda: PublicKey;
-  let vectorBump: number;
-  let currentNonce: Uint8Array;
 
   beforeAll(async () => {
-    connection = new Connection(RPC_URL, {
-      commitment: "confirmed",
-      wsEndpoint: WS_URL,
-    });
+    connection = new Connection(RPC_URL, { commitment: "confirmed", wsEndpoint: WS_URL });
     feePayer = await Keypair.fromSeed(FEE_PAYER_SEED);
-
-    [vectorPda, vectorBump] = findVectorPda(ED25519, ED25519_IDENTITY);
+    const fund = (toPubkey: typeof vector) =>
+      SystemProgram.transfer({ fromPubkey: feePayer.publicKey, toPubkey, lamports: 5_000_000 });
+    await sendTx(
+      connection,
+      [...initialize(feePayer.publicKey, signer), fund(vector), fund(system)],
+      [feePayer]
+    );
   });
 
   afterAll(() => {
     (connection as any)._rpcWebSocket?.close();
   });
 
-  test("initialize vector account", async () => {
-    const ix = createInitializeInstruction(feePayer.publicKey, ED25519, ED25519_IDENTITY);
-    const tx = [ix];
-    await sendTx(connection, tx, [feePayer]);
-
-    const account = await fetchVectorAccount(
-      connection,
-      ED25519,
-      ED25519_IDENTITY
-    );
-    expect(account.bump).toBe(vectorBump);
-    expect(account.systemBump).toBe(findSystemPda(vectorPda)[1]);
-
-    currentNonce = new Uint8Array(account.nonce);
-  });
-
-  test("advance round-trips SPL mint authority", async () => {
-    currentNonce = await splMintAuthorityRoundTrip(
-      connection,
-      feePayer,
-      ED25519,
-      ED25519_IDENTITY,
-      vectorPda,
-      currentNonce,
-      (nonce, pre, post) =>
-        signAdvance(nonce, pre, post, feePayer.publicKey)
-    );
-  });
-
-  test("withdraw lamports via advance", async () => {
-    // A freshly-initialized account holds exactly its rent-exempt minimum,
-    // and on-chain `withdraw` refuses to drop below that floor. Top the PDA
-    // up first so there are withdrawable lamports above rent-exemption.
-    const topUp = [
-      SystemProgram.transfer({
-        fromPubkey: feePayer.publicKey,
-        toPubkey: vectorPda,
-        lamports: 5_000_000,
-      })
-    ];
-    await sendTx(connection, topUp, [feePayer]);
-
-    const before = await connection.getAccountInfo(vectorPda);
-    expect(before).not.toBeNull();
-    const startingLamports = before!.lamports;
-    const withdrawAmount = 1_000n;
-
-    const withdrawSub = createWithdrawSubinstruction(
-      ED25519,
-      ED25519_IDENTITY,
-      feePayer.publicKey,
-      withdrawAmount
-    );
-    const passthroughIx = createPassthroughInstruction([{ scheme: ED25519, identity: ED25519_IDENTITY }], [withdrawSub]);
-    const advanceIx = signAdvance(currentNonce,
-      [],
-      [passthroughIx],
-      feePayer.publicKey
-    );
-    const tx = [...advanceIx, passthroughIx];
-    await sendTx(connection, tx, [feePayer]);
-
-    currentNonce = advanceMessage([{ scheme: ED25519, identity: ED25519_IDENTITY, nonce: currentNonce }], [], [passthroughIx], feePayer.publicKey);
-
-    const after = await connection.getAccountInfo(vectorPda);
-    expect(after).not.toBeNull();
-    expect(Number(after!.lamports)).toBe(
-      Number(startingLamports) - Number(withdrawAmount)
-    );
-  });
-
-  test("system passthrough transfers from the system PDA", async () => {
-    const [systemPda] = findSystemPda(vectorPda);
-    await sendTx(
-      connection,
-      [
-        SystemProgram.transfer({
-          fromPubkey: feePayer.publicKey,
-          toPubkey: systemPda,
-          lamports: 5_000_000,
-        })
-      ],
-      [feePayer]
-    );
+  test("an account acts by both its addresses in one transaction", async () => {
     const receiver = (await Keypair.generate()).publicKey;
-
-    const pay = SystemProgram.transfer({
-      fromPubkey: systemPda,
-      toPubkey: receiver,
-      lamports: 2_000_000,
+    const before = await lamports(connection, vector);
+    const { nonce } = await fetchVectorAccount(connection, vector);
+    const { instructions } = await execute({
+      signers: [{ signer, nonce }],
+      feePayer: feePayer.publicKey,
+      instructions: [
+        SystemProgram.transfer({ fromPubkey: system, toPubkey: receiver, lamports: 2_000_000 }),
+        createWithdrawInstruction(vector, receiver, 1_000n),
+      ],
     });
-    const passthroughIx = createPassthroughInstruction([{ scheme: ED25519, identity: ED25519_IDENTITY, system: true }], [pay]);
-    const advanceIx = signAdvance(currentNonce,
-      [],
-      [passthroughIx],
-      feePayer.publicKey
-    );
-    await sendTx(connection, [...advanceIx, passthroughIx], [feePayer]);
-    currentNonce = advanceMessage([{ scheme: ED25519, identity: ED25519_IDENTITY, nonce: currentNonce }], [], [passthroughIx], feePayer.publicKey);
+    await sendTx(connection, instructions, [feePayer]);
 
-    expect(Number(await connection.getBalance(systemPda))).toBe(3_000_000);
-    expect(Number(await connection.getBalance(receiver))).toBe(2_000_000);
+    expect(await lamports(connection, system)).toBe(3_000_000);
+    expect(await lamports(connection, vector)).toBe(before - 1_000);
+    expect(await lamports(connection, receiver)).toBe(2_001_000);
   });
 
   test("a signature lands through its validUntil slot, and is refused past it", async () => {
     const slot = BigInt(await connection.getSlot());
-    const passthroughIx = createPassthroughInstruction([{ scheme: ED25519, identity: ED25519_IDENTITY }], [
-      createWithdrawSubinstruction(ED25519, ED25519_IDENTITY, feePayer.publicKey, 1n),
-    ]);
-    const advanceIx = signAdvance(currentNonce,
-      [],
-      [passthroughIx],
-      feePayer.publicKey,
-      slot - 1n
-    );
-    await expect(
-      sendTx(connection, [...advanceIx, passthroughIx], [feePayer])
-    ).rejects.toThrow(new RegExp(`custom program error: 0x${VectorError.Expired.toString(16)}`));
+    const { nonce } = await fetchVectorAccount(connection, vector);
+    const until = (validUntil: bigint) =>
+      execute({
+        signers: [{ signer, nonce }],
+        feePayer: feePayer.publicKey,
+        instructions: [createWithdrawInstruction(vector, feePayer.publicKey, 1n)],
+        validUntil,
+      });
 
-    const live = signAdvance(currentNonce,
-      [],
-      [passthroughIx],
-      feePayer.publicKey,
-      slot + 1000n
+    const expired = await until(slot - 1n);
+    await expect(sendTx(connection, expired.instructions, [feePayer])).rejects.toThrow(
+      new RegExp(`custom program error: 0x${VectorError.Expired.toString(16)}`)
     );
-    await sendTx(connection, [...live, passthroughIx], [feePayer]);
-    currentNonce = new Uint8Array((await fetchVectorAccount(connection, ED25519, ED25519_IDENTITY)).nonce);
-  });
 
-  test("close vector account via advance", async () => {
-    const closeSub = createCloseSubinstruction(
-      ED25519,
-      ED25519_IDENTITY,
-      feePayer.publicKey
-    );
-    const passthroughIx = createPassthroughInstruction([{ scheme: ED25519, identity: ED25519_IDENTITY }], [closeSub]);
-    const advanceIx = signAdvance(currentNonce,
-      [],
-      [passthroughIx],
-      feePayer.publicKey
-    );
-    const tx = [...advanceIx, passthroughIx];
-    await sendTx(connection, tx, [feePayer]);
-
-    const info = await connection.getAccountInfo(vectorPda);
-    expect(info).toBeNull();
+    const live = await until(slot + 1000n);
+    await sendTx(connection, live.instructions, [feePayer]);
+    expect((await fetchVectorAccount(connection, vector)).nonce).toEqual(live.nextNonce);
   });
 });

@@ -67,7 +67,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Withdraw<'a> {
 }
 
 impl<'a> Withdraw<'a> {
-    pub const DISCRIMINATOR: &'a u8 = &3;
+    pub const DISCRIMINATOR: &'a u8 = &(crate::VectorInstruction::Withdraw as u8);
 
     pub fn process(&mut self) -> ProgramResult {
         // Validates the amount: only what the account holds above its rent.

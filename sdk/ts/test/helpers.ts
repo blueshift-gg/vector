@@ -8,6 +8,11 @@
  * `bun run validator`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { ed25519 } from "@noble/curves/ed25519";
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { keccak_256 } from "@noble/hashes/sha3";
+import { falcon512 } from "@noble/post-quantum/falcon.js";
+import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import {
   PublicKey,
   Connection,
@@ -30,16 +35,20 @@ import {
 
 import {
   V1Limits,
-  advanceMessage,
-  createCloseSubinstruction,
-  createInitializeInstruction,
+  VectorSigner,
+  createCloseInstruction,
   createV1Transaction,
-  createWithdrawSubinstruction,
+  createWithdrawInstruction,
+  execute,
   fetchVectorAccount,
-  findVectorPda,
-  createPassthroughInstruction,
-  signAdvanceInstructions,
+  initialize,
 } from "../src/index.js";
+import { findSystemPda, findVectorPda } from "../src/address.js";
+import { ed25519Signer } from "../src/schemes/ed25519.js";
+import { eip191Signer } from "../src/schemes/eip191.js";
+import { falcon512Signer } from "../src/schemes/falcon512.js";
+import { mldsa44Signer } from "../src/schemes/mldsa44.js";
+import { secp256k1Signer } from "../src/schemes/secp256k1.js";
 
 // ── PublicKey shims (spl-token@0.4 expects v1 API) ─────────────────────
 
@@ -126,152 +135,36 @@ export async function sendTx(
   return sig;
 }
 
-/**
- * SPL mint-authority round-trip: temporarily hands a mint's authority from
- * the vector PDA to an EOA, mints, and hands it back — all authorised by a
- * single signed `advance` whose message commits to a sibling `passthrough`
- * (running the PDA→EOA `set_authority` CPI) plus the `mint_to` + EOA→PDA
- * `set_authority` post-instructions. Mirrors the Rust `Key::round_trip_spl`.
- * Returns the advanced nonce.
- *
- * `signAdvance` is the scheme's signer closure already bound to its key and
- * the fee payer: `(nonce, pre, post) => [verify, advance]`. The
- * passthrough is built here and threaded through `post`, so the closure
- * stays signer-only.
- */
-export async function splMintAuthorityRoundTrip(
-  connection: Connection,
-  feePayer: Keypair,
-  scheme: PublicKey,
-  identity: Uint8Array,
-  vectorPda: PublicKey,
-  currentNonce: Uint8Array,
-  signAdvance: (
-    nonce: Uint8Array,
-    pre: TransactionInstruction[],
-    post: TransactionInstruction[]
-  ) => TransactionInstruction[],
-  // Top-level instructions placed BEFORE `advance`. Committed to by the
-  // message, so threaded through both the signer closure and the nextNonce
-  // recompute.
-  extraPreInstructions: TransactionInstruction[] = []
-): Promise<Uint8Array> {
-  // 1. Create a mint with authority = vectorPda.
-  const mint = await Keypair.generate();
-  const rentExempt = await connection.getMinimumBalanceForRentExemption(
-    MINT_SIZE
-  );
-  const createMintTx = [
-    SystemProgram.createAccount({
-      fromPubkey: feePayer.publicKey,
-      newAccountPubkey: mint.publicKey,
-      space: MINT_SIZE,
-      lamports: rentExempt,
-      programId: TOKEN_PROGRAM_ID,
-    }),
-    createInitializeMint2Instruction(mint.publicKey, 6, vectorPda, null)
-  ];
-  await sendTx(connection, createMintTx, [feePayer, mint]);
-
-  // 2. Create an associated token account for the fee payer.
-  const destination = getAssociatedTokenAddressSync(
-    mint.publicKey,
-    feePayer.publicKey
-  );
-  await sendTx(
-    connection,
-    [
-      createAssociatedTokenAccountInstruction(
-        feePayer.publicKey,
-        destination,
-        feePayer.publicKey,
-        mint.publicKey
-      )
-    ],
-    [feePayer]
-  );
-
-  // 3. Tx layout: [verify, advance, passthrough(set_authority PDA→EOA), mint_to,
-  //    set_authority EOA→PDA]
-  const pdaToEoa = createSetAuthorityInstruction(
-    mint.publicKey,
-    vectorPda,
-    AuthorityType.MintTokens,
-    feePayer.publicKey
-  );
-  const mintToIx = createMintToInstruction(
-    mint.publicKey,
-    destination,
-    feePayer.publicKey,
-    10_000
-  );
-  const eoaToPda = createSetAuthorityInstruction(
-    mint.publicKey,
-    feePayer.publicKey,
-    AuthorityType.MintTokens,
-    vectorPda
-  );
-
-  // 4. Sign + submit. The PDA→EOA CPI lives in a `passthrough` ix that
-  //    follows `advance`; advance's message commits to the passthrough's
-  //    bytes (plus mint_to + EOA→PDA) via post-instructions. Any
-  //    `extraPreInstructions` are committed to as pre-instructions and
-  //    must appear before `advance` in the actual transaction in the
-  //    same order.
-  const passthroughIx = createPassthroughInstruction([{ scheme: scheme, identity }], [pdaToEoa]);
-  const postIxs = [passthroughIx, mintToIx, eoaToPda];
-  const advanceIxs = signAdvance(currentNonce, extraPreInstructions, postIxs);
-  await sendTx(
-    connection,
-    [...extraPreInstructions, ...advanceIxs, ...postIxs],
-    [feePayer]
-  );
-
-  // 5. Verify: nonce advanced to the message, tokens minted, authority back.
-  const nextNonce = advanceMessage([{ scheme: scheme, identity, nonce: currentNonce }], extraPreInstructions, postIxs, feePayer.publicKey);
-
-  const account = await fetchVectorAccount(connection, scheme, identity);
-  expect(Buffer.from(account.nonce)).toEqual(Buffer.from(nextNonce));
-
-  const tokenInfo = await getAccount(connection, destination);
-  expect(tokenInfo.amount).toBe(BigInt(10_000));
-
-  const mintInfo = await getMint(connection, mint.publicKey);
-  // `getMint` returns `mintAuthority` as a v1-compat `PublicKey` whose
-  // `.equals` reaches into `_bn`; the v3 `PublicKey` has no `_bn`, so compare
-  // base58 strings instead.
-  expect(mintInfo.mintAuthority!.toBase58()).toBe(vectorPda.toBase58());
-
-  return nextNonce;
-}
+/** What a vector account's balance is. */
+export const lamports = async (connection: Connection, address: PublicKey) =>
+  Number((await connection.getAccountInfo(address))!.lamports);
 
 /**
  * The tests every scheme with one fixed key shares, as `vector-<name>`:
- * initialize, an empty advance, the SPL round trip, a withdrawal and a close,
- * in that order on one account. `sign` signs an advance's message with the
- * key of `identity`.
+ * initialize, an empty advance, a mint authority handed over and back, a
+ * withdrawal and a close, in that order on one account.
  */
-export function describeScheme(
-  name: string,
-  scheme: PublicKey,
-  identity: Uint8Array,
-  sign: (message: Uint8Array) => Uint8Array
-): void {
+export function describeScheme(name: string, signer: VectorSigner): void {
   describe(`vector-${name}`, () => {
     let connection: Connection;
     let feePayer: Keypair;
-    let currentNonce: Uint8Array;
-    const [vectorPda, vectorBump] = findVectorPda(scheme, identity);
+    let nonce: Uint8Array;
+    const vector = signer.address;
 
-    /** A signed advance at the current nonce, and the nonce it moves to. */
-    const signAdvance = (
-      pre: TransactionInstruction[],
-      post: TransactionInstruction[],
-      nonce = currentNonce
-    ) =>
-      signAdvanceInstructions({ scheme, identity, nonce }, sign, pre, post, feePayer.publicKey);
-    const nextNonce = (post: TransactionInstruction[]) =>
-      advanceMessage([{ scheme, identity, nonce: currentNonce }], [], post, feePayer.publicKey);
+    /** Land a transaction of the account, and follow its nonce. */
+    const run = async (
+      instructions: TransactionInstruction[],
+      more: { before?: TransactionInstruction[]; after?: TransactionInstruction[] } = {}
+    ) => {
+      const { instructions: all, nextNonce } = await execute({
+        signers: [{ signer, nonce }],
+        feePayer: feePayer.publicKey,
+        instructions,
+        ...more,
+      });
+      await sendTx(connection, all, [feePayer]);
+      nonce = nextNonce;
+    };
 
     beforeAll(async () => {
       connection = new Connection(RPC_URL, { commitment: "confirmed", wsEndpoint: WS_URL });
@@ -283,40 +176,66 @@ export function describeScheme(
     });
 
     test(`initialize ${name} vector account`, async () => {
-      await sendTx(
-        connection,
-        [createInitializeInstruction(feePayer.publicKey, scheme, identity)],
-        [feePayer]
-      );
+      await sendTx(connection, initialize(feePayer.publicKey, signer), [feePayer]);
 
-      const account = await fetchVectorAccount(connection, scheme, identity);
-      expect(account.bump).toBe(vectorBump);
-      currentNonce = new Uint8Array(account.nonce);
+      const account = await fetchVectorAccount(connection, vector);
+      expect(account.bump).toBe(findVectorPda(signer.verifier, signer.identity)[1]);
+      expect(account.systemBump).toBe(findSystemPda(vector)[1]);
+      nonce = account.nonce;
     });
 
     // The verifier program checks the signature in `Verify`; the advance
     // checks that it did.
-    test("advance with empty payload", async () => {
-      await sendTx(connection, signAdvance([], []), [feePayer]);
-      currentNonce = nextNonce([]);
-
-      const account = await fetchVectorAccount(connection, scheme, identity);
-      expect(account.nonce).toEqual(currentNonce);
+    test("advance with nothing to run", async () => {
+      await run([]);
+      expect((await fetchVectorAccount(connection, vector)).nonce).toEqual(nonce);
     });
 
-    test("advance round-trips SPL mint authority", async () => {
-      currentNonce = await splMintAuthorityRoundTrip(
+    // The account signs for the Token program, beside instructions that only
+    // the fee payer signs.
+    test("a mint authority is handed over, used and handed back", async () => {
+      const mint = await Keypair.generate();
+      const destination = getAssociatedTokenAddressSync(mint.publicKey, feePayer.publicKey);
+      await sendTx(
         connection,
-        feePayer,
-        scheme,
-        identity,
-        vectorPda,
-        currentNonce,
-        (nonce, pre, post) => signAdvance(pre, post, nonce)
+        [
+          SystemProgram.createAccount({
+            fromPubkey: feePayer.publicKey,
+            newAccountPubkey: mint.publicKey,
+            space: MINT_SIZE,
+            lamports: await connection.getMinimumBalanceForRentExemption(MINT_SIZE),
+            programId: TOKEN_PROGRAM_ID,
+          }),
+          createInitializeMint2Instruction(mint.publicKey, 6, vector, null),
+        ],
+        [feePayer, mint]
       );
+
+      const handOver = (from: PublicKey, to: PublicKey) =>
+        createSetAuthorityInstruction(mint.publicKey, from, AuthorityType.MintTokens, to);
+      await run([handOver(vector, feePayer.publicKey)], {
+        before: [
+          createAssociatedTokenAccountInstruction(
+            feePayer.publicKey,
+            destination,
+            feePayer.publicKey,
+            mint.publicKey
+          ),
+        ],
+        after: [
+          createMintToInstruction(mint.publicKey, destination, feePayer.publicKey, 10_000),
+          handOver(feePayer.publicKey, vector),
+        ],
+      });
+
+      expect((await getAccount(connection, destination)).amount).toBe(10_000n);
+      // `getMint` returns a v1-compat `PublicKey` whose `.equals` reaches into
+      // `_bn`, which the v3 one has not: compare base58.
+      const { mintAuthority } = await getMint(connection, mint.publicKey);
+      expect(mintAuthority!.toBase58()).toBe(vector.toBase58());
     });
 
-    test("withdraw lamports via advance", async () => {
+    test("withdraw", async () => {
       // A new account holds exactly its rent, and `withdraw` takes only what
       // is above it. So top the account up first.
       await sendTx(
@@ -324,34 +243,51 @@ export function describeScheme(
         [
           SystemProgram.transfer({
             fromPubkey: feePayer.publicKey,
-            toPubkey: vectorPda,
+            toPubkey: vector,
             lamports: 5_000_000,
           }),
         ],
         [feePayer]
       );
-      const before = (await connection.getAccountInfo(vectorPda))!.lamports;
-      const amount = 1_000n;
-
-      const passthrough = createPassthroughInstruction(
-        [{ scheme, identity }],
-        [createWithdrawSubinstruction(scheme, identity, feePayer.publicKey, amount)]
-      );
-      await sendTx(connection, [...signAdvance([], [passthrough]), passthrough], [feePayer]);
-      currentNonce = nextNonce([passthrough]);
-
-      const after = (await connection.getAccountInfo(vectorPda))!.lamports;
-      expect(Number(after)).toBe(Number(before) - Number(amount));
+      const before = await lamports(connection, vector);
+      await run([createWithdrawInstruction(vector, feePayer.publicKey, 1_000n)]);
+      expect(await lamports(connection, vector)).toBe(before - 1_000);
     });
 
-    test(`close ${name} vector account via advance`, async () => {
-      const passthrough = createPassthroughInstruction(
-        [{ scheme, identity }],
-        [createCloseSubinstruction(scheme, identity, feePayer.publicKey)]
-      );
-      await sendTx(connection, [...signAdvance([], [passthrough]), passthrough], [feePayer]);
-
-      expect(await connection.getAccountInfo(vectorPda)).toBeNull();
+    test(`close ${name} vector account`, async () => {
+      await run([createCloseInstruction(vector, feePayer.publicKey)]);
+      expect(await connection.getAccountInfo(vector)).toBeNull();
     });
   });
 }
+
+// ── Keys ─────────────────────────────────────────────────────────────
+
+/** A scheme's signer of a fixed key, as a wallet would sign: the tests' own. */
+export const ed25519Key = (seed: Uint8Array) =>
+  ed25519Signer(ed25519.getPublicKey(seed), (bytes) => ed25519.sign(bytes, seed));
+
+export const secp256k1Key = (seed: Uint8Array) =>
+  secp256k1Signer(secp256k1.getPublicKey(seed, true), (digest) =>
+    secp256k1.sign(digest, seed).toBytes("compact")
+  );
+
+/** `personal_sign`: the wallet's own prefix and hash, and `v` from 27. */
+export const ethereumKey = (seed: Uint8Array) => {
+  const address = keccak_256(secp256k1.getPublicKey(seed, false).slice(1)).slice(12);
+  return eip191Signer(address, (bytes) => {
+    const prefix = new TextEncoder().encode(`\x19Ethereum Signed Message:\n${bytes.length}`);
+    const signature = secp256k1.sign(keccak_256(Uint8Array.of(...prefix, ...bytes)), seed);
+    return Uint8Array.of(...signature.toCompactRawBytes(), 27 + signature.recovery);
+  });
+};
+
+export const falcon512Key = (seed: Uint8Array) => {
+  const { publicKey, secretKey } = falcon512.keygen(seed);
+  return falcon512Signer(publicKey, (bytes) => falcon512.sign(bytes, secretKey));
+};
+
+export const mldsa44Key = (seed: Uint8Array) => {
+  const { publicKey, secretKey } = ml_dsa44.keygen(seed);
+  return mldsa44Signer(publicKey, (bytes) => ml_dsa44.sign(bytes, secretKey));
+};

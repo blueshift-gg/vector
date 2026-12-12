@@ -1,86 +1,23 @@
-/**
- * ML-DSA-44 with an empty FIPS 204 context, through its verifier program.
- *
- * The account is the public key's. It also stores the key expanded, which
- * the verifier adds as the account is created
- * ({@link createInitializeMlDsa44}): {@link MLDSA44_IDENTITY_LEN} bytes in
- * all.
- */
-import { PublicKey, TransactionInstruction } from "@solana/web3.js";
-import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
+import { PublicKey } from "@solana/web3.js";
 
-import { createInitializeInstruction, MAX_PERMITTED_DATA_INCREASE } from "../instructions.js";
-import { signed } from "../message.js";
-import { VECTOR_HEADER_LEN } from "../scheme.js";
+import { exactly } from "../bytes.js";
+import { signed, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
 
-/** ML-DSA-44 public key length. */
-export const MLDSA44_PUBLIC_KEY_LEN = 1312;
-/** Length of what the account stores: the public key and its expansion. */
+/** Length of what the account stores: the public key, and the expansion its verifier adds. */
 export const MLDSA44_IDENTITY_LEN = 21856;
-/** Length of a signature. */
-export const MLDSA44_SIGNATURE_LEN = 2420;
 
-/** ML-DSA-44. The identity is the public key. */
-export const MLDSA44 = new PublicKey("8pDjwAqThtE93dqcF4oa9ijsnQyiZV7qBcTuqJ6Hh59x");
-
-/** The most a verifier adds to an identity in one answer. */
-const EXPAND_LEN = 1024;
-
-// ── Keys and signing ─────────────────────────────────────────────────
-
-/** ML-DSA-44 keypair: 2,560-byte secret + 1,312-byte public key. */
-export interface MlDsa44Keypair {
-  secretKey: Uint8Array;
-  publicKey: Uint8Array;
-}
-
-/** Generate an ML-DSA-44 keypair (FIPS 204 Algorithm 1; 32-byte seed). */
-export function mldsa44Keygen(seed?: Uint8Array): MlDsa44Keypair {
-  const kp = seed ? ml_dsa44.keygen(seed) : ml_dsa44.keygen();
-  return {
-    secretKey: Uint8Array.from(kp.secretKey),
-    publicKey: Uint8Array.from(kp.publicKey),
-  };
-}
+/** The ML-DSA-44 (FIPS 204) verifier. */
+export const MLDSA44 = new PublicKey("MLDSA44TaUaTDm3hyxNPM5JTq4ZnjVLeRKicWeXuWzA");
 
 /**
- * Initialize an ML-DSA-44 vector account: `initialize` with the public key,
- * then again without, as many times as the account takes to hold the key
- * expanded. For one transaction, of about 1.2M compute units; anyone can
- * send the later ones, in any transaction.
+ * The signer of a 1,312-byte public key. `sign` signs the bytes it is given
+ * with an empty context.
  */
-export function createInitializeMlDsa44(
-  payer: PublicKey,
-  publicKey: Uint8Array
-): TransactionInstruction[] {
-  if (publicKey.length !== MLDSA44_PUBLIC_KEY_LEN) {
-    throw new Error(`ML-DSA-44 public key must be ${MLDSA44_PUBLIC_KEY_LEN} bytes`);
-  }
-  const first = createInitializeInstruction(payer, MLDSA44, publicKey);
-  const later = new TransactionInstruction({ ...first, data: first.data.subarray(0, 1) });
-
-  // `Initialize` appends what the verifier returns, a whole `EXPAND_LEN`
-  // at a time, while the account can still grow by one, and an account
-  // grows by `MAX_PERMITTED_DATA_INCREASE` bytes an instruction.
-  const whole = VECTOR_HEADER_LEN + MLDSA44_IDENTITY_LEN;
-  let len = VECTOR_HEADER_LEN + MLDSA44_PUBLIC_KEY_LEN;
-  let limit = MAX_PERMITTED_DATA_INCREASE;
-  const instructions = [first];
-  for (;;) {
-    while (len + EXPAND_LEN <= limit) {
-      if (len === whole) return instructions;
-      len = Math.min(whole, len + EXPAND_LEN);
-    }
-    limit = len + MAX_PERMITTED_DATA_INCREASE;
-    instructions.push(later);
-  }
-}
-
-/**
- * Sign an advance's message (`advanceMessage`) with an ML-DSA-44 keypair:
- * `"vector:" || message`, empty context. The 2,420-byte signature needs a V1
- * transaction.
- */
-export function signMessageMlDsa44(keypair: MlDsa44Keypair, message: Uint8Array): Uint8Array {
-  return Uint8Array.from(ml_dsa44.sign(signed(message), keypair.secretKey));
+export function mldsa44Signer(publicKey: Uint8Array, sign: SignBytes): VectorSigner {
+  return vectorSigner({
+    verifier: MLDSA44,
+    identity: exactly(1312, publicKey, "An ML-DSA-44 public key"),
+    identityLength: MLDSA44_IDENTITY_LEN,
+    sign: (message) => sign(signed(message)),
+  });
 }

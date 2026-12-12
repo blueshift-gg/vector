@@ -1,31 +1,50 @@
 /**
- * Client helpers for the Vector program: build its instructions and compute
- * the messages it checks.
+ * Client of the Vector program. A signer names a key and its account;
+ * `initialize` creates the account, and `execute` runs instructions as it.
  *
- * One program serves every signing scheme, and checks no signature: an
- * account names the verifier program of its scheme. An account is named by
- * its verifier and its identity, the key it was created with: the PDA seeds
- * are `["vector", sha256(verifier || identity)]`.
- *
- * Everything is exported here. Each scheme can also be imported on its own,
- * which pulls in only that scheme's crypto:
+ * This entry point knows no verifier, and treats them all alike. Each scheme
+ * with a client here is an entry point of its own. No private key enters any
+ * of them: a scheme's signer takes a function that signs bytes.
  *
  * ```ts
- * import { ED25519, signMessageEd25519 } from "@blueshift-gg/vector";
- * import { ED25519, signMessageEd25519 } from "@blueshift-gg/vector/ed25519";
+ * import { execute } from "@blueshift-gg/vector";
+ * import { ed25519Signer } from "@blueshift-gg/vector/ed25519";
  * ```
  */
 
-export * from "./scheme.js";
-export * from "./instructions.js";
-export * from "./message.js";
-export * from "./transaction.js";
-
-export * from "./schemes/ed25519.js";
-export * from "./schemes/eip191.js";
-export * from "./schemes/secp256k1.js";
-export * from "./schemes/winternitz.js";
-export * from "./schemes/xmss.js";
-
-export * from "./schemes/falcon512.js";
-export * from "./schemes/mldsa44.js";
+export {
+  NONCE_ACCOUNT_LEN,
+  PROGRAM_ID,
+  VECTOR_HEADER_LEN,
+  VectorError,
+  VectorInstruction,
+  deserializeNonceAccount,
+  deserializeVectorAccount,
+  fetchNonceAccount,
+  fetchVectorAccount,
+  type NonceAccount,
+  type VectorAccount,
+} from "./account.js";
+export {
+  execute,
+  prepare,
+  type Approval,
+  type Executed,
+  type ExecuteParams,
+  type Prepared,
+} from "./execute.js";
+export {
+  createCloseInstruction,
+  createCloseNonceInstruction,
+  createInitializeNonceInstruction,
+  createWithdrawInstruction,
+} from "./instructions.js";
+export {
+  initialize,
+  signed,
+  signedHash,
+  vectorSigner,
+  type SignBytes,
+  type VectorSigner,
+} from "./signer.js";
+export { createV1Transaction, type V1Limits } from "./transaction.js";

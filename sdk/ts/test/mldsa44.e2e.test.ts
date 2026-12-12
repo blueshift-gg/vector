@@ -4,75 +4,49 @@
  * one transaction that creates the account. See `helpers.ts`.
  */
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
+import { Connection, Keypair, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import {
-  PublicKey,
-  Connection,
-  Keypair,
-  SystemProgram,
-  TransactionInstruction,
-} from "@solana/web3.js";
-import {
-  MLDSA44,
-  mldsa44Keygen,
-  MlDsa44Keypair,
-  findVectorPda,
-  fetchVectorAccount,
-  createInitializeMlDsa44,
-  createCloseSubinstruction,
-  createPassthroughInstruction,
-  createWithdrawSubinstruction,
-  signAdvanceInstructions,
-  FALCON512,
-  MLDSA44_IDENTITY_LEN,
-  MAX_COMPUTE_UNIT_LIMIT,
+  Approval,
   VECTOR_HEADER_LEN,
-  advanceMessage,
-  createInitializeInstruction,
-  createAdvanceInstructions,
-  falcon512Identity,
-  falcon512Keygen,
-  signMessageFalcon512,
-  signMessageMlDsa44,
-  ED25519,
-  ed25519Identity,
-  signMessageEd25519,
+  VectorSigner,
+  createCloseInstruction,
+  createWithdrawInstruction,
+  execute,
+  fetchVectorAccount,
+  initialize,
 } from "../src/index.js";
-import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
+import { MLDSA44, MLDSA44_IDENTITY_LEN } from "../src/schemes/mldsa44.js";
+import {
+  RPC_URL,
+  WS_URL,
+  FEE_PAYER_SEED,
+  ed25519Key,
+  falcon512Key,
+  lamports,
+  mldsa44Key,
+  sendTx,
+} from "./helpers.js";
 
-// Deterministic, so the PDA is stable against a fresh validator.
-const KP = mldsa44Keygen(new Uint8Array(32).fill(0x44));
-const IDENTITY = KP.publicKey;
-const FALCON_KP = falcon512Keygen(new Uint8Array(48).fill(0x45));
-const FALCON_IDENTITY = falcon512Identity(FALCON_KP.publicKey);
-const ED_KEY = new Uint8Array(32).fill(0x46);
-const ED_IDENTITY = ed25519Identity(ED_KEY);
-
-/** A signed advance of `keypair`'s account: its `Verify`, then the advance. */
-const signAdvance = (
-  keypair: MlDsa44Keypair,
-  nonce: Uint8Array,
-  pre: TransactionInstruction[],
-  post: TransactionInstruction[],
-  feePayer: PublicKey
-) =>
-  signAdvanceInstructions(
-    { scheme: MLDSA44, identity: keypair.publicKey, nonce },
-    (message) => signMessageMlDsa44(keypair, message),
-    pre,
-    post,
-    feePayer
-  );
+// Deterministic, so the addresses are stable against a fresh validator.
+const KEY = mldsa44Key(new Uint8Array(32).fill(0x44));
+const OTHER = mldsa44Key(new Uint8Array(32).fill(0x47));
+const FALCON = falcon512Key(new Uint8Array(48).fill(0x45));
+const ED = ed25519Key(new Uint8Array(32).fill(0x46));
+const IDENTITY = KEY.identity;
 
 describe("vector-mldsa44", () => {
   let connection: Connection;
   let feePayer: Keypair;
-  let vectorPda: PublicKey;
   let currentNonce: Uint8Array;
+  const vectorPda = KEY.address;
+  const nonceOf = async (signer: VectorSigner) =>
+    (await fetchVectorAccount(connection, signer.address)).nonce;
+  const signed = (signers: Approval[], instructions: TransactionInstruction[] = []) =>
+    execute({ signers, feePayer: feePayer.publicKey, instructions });
 
   beforeAll(async () => {
     connection = new Connection(RPC_URL, { commitment: "confirmed", wsEndpoint: WS_URL });
     feePayer = await Keypair.fromSeed(FEE_PAYER_SEED);
-    [vectorPda] = findVectorPda(MLDSA44, IDENTITY);
   });
 
   afterAll(() => {
@@ -85,12 +59,10 @@ describe("vector-mldsa44", () => {
     const vectorRent = Number(
       await connection.getMinimumBalanceForRentExemption(VECTOR_HEADER_LEN + MLDSA44_IDENTITY_LEN)
     );
-    const initialize = createInitializeMlDsa44(feePayer.publicKey, KP.publicKey);
-    expect(initialize.length).toBe(3);
+    const create = initialize(feePayer.publicKey, KEY);
+    expect(create.length).toBe(3);
 
-    const sig = await sendTx(connection, initialize, [feePayer], {
-      computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT,
-    });
+    const sig = await sendTx(connection, create, [feePayer]);
     const tx = await connection.getTransaction(sig, {
       commitment: "confirmed",
       maxSupportedTransactionVersion: 1,
@@ -106,13 +78,13 @@ describe("vector-mldsa44", () => {
       new Uint8Array(info!.data.subarray(VECTOR_HEADER_LEN, VECTOR_HEADER_LEN + IDENTITY.length))
     ).toEqual(IDENTITY);
     expect(Number(info!.lamports)).toBe(vectorRent);
-    const account = await fetchVectorAccount(connection, MLDSA44, IDENTITY);
+    const account = await fetchVectorAccount(connection, vectorPda);
     expect(account.verifier.equals(MLDSA44)).toBe(true);
     currentNonce = new Uint8Array(account.nonce);
 
     // The account is whole: the same registration again lands and changes
     // nothing, so a client need not know whether someone else sent it.
-    await sendTx(connection, initialize, [feePayer], { computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT });
+    await sendTx(connection, create, [feePayer]);
     const again = await connection.getAccountInfo(vectorPda);
     expect(again!.data).toEqual(info!.data);
     expect(again!.lamports).toBe(info!.lamports);
@@ -121,32 +93,23 @@ describe("vector-mldsa44", () => {
   // The same calls over two transactions make the same account: it is no
   // one's until the last, and then its key signs.
   test("initialize over two transactions, then advance", async () => {
-    const other = mldsa44Keygen(new Uint8Array(32).fill(0x47));
-    const [pda] = findVectorPda(MLDSA44, other.publicKey);
-    const [first, ...later] = createInitializeMlDsa44(feePayer.publicKey, other.publicKey);
-    const limits = { computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT };
+    const pda = OTHER.address;
+    const [first, ...later] = initialize(feePayer.publicKey, OTHER);
 
-    await sendTx(connection, [first], [feePayer], limits);
+    await sendTx(connection, [first], [feePayer]);
     const unfinished = await connection.getAccountInfo(pda);
     expect(new Uint8Array(unfinished!.data.subarray(0, 32))).toEqual(new Uint8Array(32));
-    await expect(
-      sendTx(
-        connection,
-        signAdvance(other, new Uint8Array(32), [], [], feePayer.publicKey),
-        [feePayer]
-      )
-    ).rejects.toThrow();
+    await expect(nonceOf(OTHER)).rejects.toThrow("not finished");
 
-    await sendTx(connection, later, [feePayer], limits);
+    await sendTx(connection, later, [feePayer]);
     const [whole, single] = await Promise.all(
       [pda, vectorPda].map((address) => connection.getAccountInfo(address))
     );
     expect(whole!.data.length).toBe(single!.data.length);
     expect(whole!.lamports).toBe(single!.lamports);
 
-    const { nonce } = await fetchVectorAccount(connection, MLDSA44, other.publicKey);
-    const advance = signAdvance(other, nonce, [], [], feePayer.publicKey);
-    const sig = await sendTx(connection, advance, [feePayer]);
+    const { instructions } = await signed([{ signer: OTHER, nonce: await nonceOf(OTHER) }]);
+    const sig = await sendTx(connection, instructions, [feePayer]);
     const tx = await connection.getTransaction(sig, {
       commitment: "confirmed",
       maxSupportedTransactionVersion: 1,
@@ -154,150 +117,87 @@ describe("vector-mldsa44", () => {
     console.log(`mldsa44 advance: ${tx!.meta!.computeUnitsConsumed} CUs`);
   });
 
-  test("advance with empty payload", async () => {
-    const advance = signAdvance(KP, currentNonce, [], [], feePayer.publicKey);
-    await sendTx(connection, advance, [feePayer]);
-    currentNonce = advanceMessage([{ scheme: MLDSA44, identity: IDENTITY, nonce: currentNonce }], [], [], feePayer.publicKey);
-    const account = await fetchVectorAccount(connection, MLDSA44, IDENTITY);
-    expect(account.nonce).toEqual(currentNonce);
+  test("advance with nothing to run", async () => {
+    const { instructions, nextNonce } = await signed([{ signer: KEY, nonce: currentNonce }]);
+    await sendTx(connection, instructions, [feePayer]);
+    expect(await nonceOf(KEY)).toEqual(nextNonce);
+    currentNonce = nextNonce;
   });
 
   test("a signature over another nonce is refused", async () => {
-    const stale = signAdvance(
-      KP,
-      new Uint8Array(32),
-      [],
-      [],
-      feePayer.publicKey
-    );
-    await expect(sendTx(connection, stale, [feePayer])).rejects.toThrow();
-    const account = await fetchVectorAccount(connection, MLDSA44, IDENTITY);
-    expect(account.nonce).toEqual(currentNonce);
+    const stale = await signed([{ signer: KEY, nonce: new Uint8Array(32).fill(1) }]);
+    await expect(sendTx(connection, stale.instructions, [feePayer])).rejects.toThrow();
+    expect(await nonceOf(KEY)).toEqual(currentNonce);
   });
 
-  test("withdraw lamports via advance", async () => {
-    await sendTx(
-      connection,
+  test("Falcon-512 and ML-DSA-44 sign one transaction", async () => {
+    await sendTx(connection, initialize(feePayer.publicKey, FALCON), [feePayer]);
+    const { instructions, nextNonce } = await signed([
+      { signer: FALCON, nonce: await nonceOf(FALCON) },
+      { signer: KEY, nonce: currentNonce },
+    ]);
+    await sendTx(connection, instructions, [feePayer]);
+    expect(await nonceOf(FALCON)).toEqual(nextNonce);
+    expect(await nonceOf(KEY)).toEqual(nextNonce);
+    currentNonce = nextNonce;
+  });
+
+  // Two verifier programs, one message, and one transaction that spends from
+  // both accounts.
+  const withEd25519 = (nonce: Uint8Array) =>
+    signed(
       [
-        SystemProgram.transfer({
-          fromPubkey: feePayer.publicKey,
-          toPubkey: vectorPda,
-          lamports: 5_000_000,
-        })
+        { signer: KEY, nonce: currentNonce },
+        { signer: ED, nonce },
       ],
-      [feePayer]
+      [
+        createWithdrawInstruction(vectorPda, feePayer.publicKey, 1_000n),
+        createWithdrawInstruction(ED.address, feePayer.publicKey, 2_000n),
+      ]
     );
-    const before = (await connection.getAccountInfo(vectorPda))!.lamports;
-    const passthrough = createPassthroughInstruction([{ scheme: MLDSA44, identity: IDENTITY }], [
-      createWithdrawSubinstruction(MLDSA44, IDENTITY, feePayer.publicKey, 1_000n),
-    ]);
-    const advance = signAdvance(
-      KP,
-      currentNonce,
-      [],
-      [passthrough],
-      feePayer.publicKey
-    );
-    await sendTx(connection, [...advance, passthrough], [feePayer]);
-    currentNonce = advanceMessage([{ scheme: MLDSA44, identity: IDENTITY, nonce: currentNonce }], [], [passthrough], feePayer.publicKey);
-    const after = (await connection.getAccountInfo(vectorPda))!.lamports;
-    expect(Number(after)).toBe(Number(before) - 1_000);
-  });
-
-  test("Falcon-512 and ML-DSA-44 sign one advance", async () => {
-    await sendTx(
-      connection,
-      [createInitializeInstruction(feePayer.publicKey, FALCON512, FALCON_IDENTITY)],
-      [feePayer]
-    );
-    const falcon = await fetchVectorAccount(connection, FALCON512, FALCON_IDENTITY);
-    const signers = [
-      { scheme: FALCON512, identity: FALCON_IDENTITY, nonce: falcon.nonce },
-      { scheme: MLDSA44, identity: IDENTITY, nonce: currentNonce },
-    ];
-    const message = advanceMessage(signers, [], [], feePayer.publicKey);
-    await sendTx(
-      connection,
-      createAdvanceInstructions(message, [
-        { ...signers[0], signature: signMessageFalcon512(FALCON_KP, message) },
-        { ...signers[1], signature: signMessageMlDsa44(KP, message) },
-      ]),
-      [feePayer]
-    );
-    expect((await fetchVectorAccount(connection, FALCON512, FALCON_IDENTITY)).nonce).toEqual(message);
-    currentNonce = message;
-    expect((await fetchVectorAccount(connection, MLDSA44, IDENTITY)).nonce).toEqual(currentNonce);
-  });
-
-  // Two verifier programs, one message: each Verify names it, and one
-  // passthrough spends from both accounts. Returns the transaction and its
-  // message, which both keys sign.
-  const withEd25519 = (edNonce: Uint8Array) => {
-    const signers = [
-      { scheme: MLDSA44, identity: IDENTITY, nonce: currentNonce },
-      { scheme: ED25519, identity: ED_IDENTITY, nonce: edNonce },
-    ];
-    const passthrough = createPassthroughInstruction(signers, [
-      createWithdrawSubinstruction(MLDSA44, IDENTITY, feePayer.publicKey, 1_000n),
-      createWithdrawSubinstruction(ED25519, ED_IDENTITY, feePayer.publicKey, 2_000n),
-    ]);
-    const message = advanceMessage(signers, [], [passthrough], feePayer.publicKey);
-    const advance = createAdvanceInstructions(message, [
-      { ...signers[0], signature: signMessageMlDsa44(KP, message) },
-      { ...signers[1], signature: signMessageEd25519(ED_KEY, message) },
-    ]);
-    return { transaction: [...advance, passthrough], message };
-  };
 
   test("ML-DSA-44 without the Ed25519 signature is refused", async () => {
-    const [edPda] = findVectorPda(ED25519, ED_IDENTITY);
     await sendTx(
       connection,
       [
-        createInitializeInstruction(feePayer.publicKey, ED25519, ED_IDENTITY),
-        SystemProgram.transfer({ fromPubkey: feePayer.publicKey, toPubkey: edPda, lamports: 5_000_000 }),
+        ...initialize(feePayer.publicKey, ED),
+        ...[vectorPda, ED.address].map((toPubkey) =>
+          SystemProgram.transfer({ fromPubkey: feePayer.publicKey, toPubkey, lamports: 5_000_000 })
+        ),
       ],
       [feePayer]
     );
-    const ed = await fetchVectorAccount(connection, ED25519, ED_IDENTITY);
-    const { transaction } = withEd25519(ed.nonce);
+    const nonce = await nonceOf(ED);
+    const { instructions } = await withEd25519(nonce);
     // The Ed25519 Verify, with a signature that is not the key's.
-    transaction[1].data[transaction[1].data.length - 1] ^= 1;
-    await expect(sendTx(connection, transaction, [feePayer])).rejects.toThrow();
-    expect((await fetchVectorAccount(connection, MLDSA44, IDENTITY)).nonce).toEqual(currentNonce);
-    expect((await fetchVectorAccount(connection, ED25519, ED_IDENTITY)).nonce).toEqual(ed.nonce);
+    instructions[1].data[instructions[1].data.length - 1] ^= 1;
+    await expect(sendTx(connection, instructions, [feePayer])).rejects.toThrow();
+    expect(await nonceOf(KEY)).toEqual(currentNonce);
+    expect(await nonceOf(ED)).toEqual(nonce);
   });
 
-  test("ML-DSA-44 and Ed25519 sign one advance", async () => {
-    const [edPda] = findVectorPda(ED25519, ED_IDENTITY);
-    const ed = await fetchVectorAccount(connection, ED25519, ED_IDENTITY);
-    const lamports = async (pda: PublicKey) => Number((await connection.getAccountInfo(pda))!.lamports);
-    const [mldsaBefore, edBefore] = [await lamports(vectorPda), await lamports(edPda)];
-    const { transaction, message } = withEd25519(ed.nonce);
-    await sendTx(connection, transaction, [feePayer]);
+  test("ML-DSA-44 and Ed25519 sign one transaction, which spends both accounts", async () => {
+    const vectors = [vectorPda, ED.address];
+    const [mldsa, ed] = await Promise.all(vectors.map((v) => lamports(connection, v)));
+    const { instructions, nextNonce } = await withEd25519(await nonceOf(ED));
+    await sendTx(connection, instructions, [feePayer]);
     // Both accounts move to the one message.
-    currentNonce = message;
-    expect((await fetchVectorAccount(connection, MLDSA44, IDENTITY)).nonce).toEqual(message);
-    expect((await fetchVectorAccount(connection, ED25519, ED_IDENTITY)).nonce).toEqual(message);
-    expect(await lamports(vectorPda)).toBe(mldsaBefore - 1_000);
-    expect(await lamports(edPda)).toBe(edBefore - 2_000);
+    currentNonce = nextNonce;
+    expect(await nonceOf(KEY)).toEqual(nextNonce);
+    expect(await nonceOf(ED)).toEqual(nextNonce);
+    expect(await lamports(connection, vectors[0])).toBe(mldsa - 1_000);
+    expect(await lamports(connection, vectors[1])).toBe(ed - 2_000);
   });
 
-  test("close mldsa44 vector account via advance", async () => {
-    const passthrough = createPassthroughInstruction([{ scheme: MLDSA44, identity: IDENTITY }], [
-      createCloseSubinstruction(MLDSA44, IDENTITY, feePayer.publicKey),
-    ]);
-    const advance = signAdvance(
-      KP,
-      currentNonce,
-      [],
-      [passthrough],
-      feePayer.publicKey
+  test("close mldsa44 vector account", async () => {
+    const { instructions } = await signed(
+      [{ signer: KEY, nonce: currentNonce }],
+      [createCloseInstruction(vectorPda, feePayer.publicKey)]
     );
     // All the rent comes back, less the transaction's fee: read from the
     // transaction itself, as other test files spend from the same fee payer.
-    const rent = Number((await connection.getAccountInfo(vectorPda))!.lamports);
-    const sig = await sendTx(connection, [...advance, passthrough], [feePayer]);
+    const rent = await lamports(connection, vectorPda);
+    const sig = await sendTx(connection, instructions, [feePayer]);
     expect(await connection.getAccountInfo(vectorPda)).toBeNull();
     const { meta } = (await connection.getTransaction(sig, {
       commitment: "confirmed",

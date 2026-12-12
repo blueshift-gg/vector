@@ -2,90 +2,46 @@
 resolver = "2"
 members = [
     "programs/vector",
-    "programs/ed25519",
-    "programs/mldsa44",
-    "programs/falcon512",
-    "programs/secp256k1",
-    "programs/eip191",
-    "programs/winternitz",
-    "programs/xmss",
     "crates/verifier",
-    "crates/core",
+    "crates/testing",
+    "sdk/rust",
     "tests",
 ]
-# Default scope for `cargo build` / `cargo build-sbf` / `cargo check` when no
-# package or `--workspace` flag is given. Excludes `tests` so a plain
-# `cargo build-sbf` doesn't try to compile mollusk/pqcrypto for the SBF
-# target. Run the test suite explicitly with `cargo test -p vector-tests`.
-# Build each program with `cargo build-sbf --manifest-path
-# programs/<name>/Cargo.toml`.
+# What a plain `cargo build` covers: not the test crates, whose dependencies
+# do not build for the on-chain target.
 default-members = [
     "programs/vector",
-    "programs/ed25519",
-    "programs/mldsa44",
-    "programs/falcon512",
-    "programs/secp256k1",
-    "programs/eip191",
-    "programs/winternitz",
-    "programs/xmss",
     "crates/verifier",
-    "crates/core",
+    "sdk/rust",
 ]
 
 [workspace.package]
 version = "2.0.0"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/blueshift-gg/vector"
 
 [workspace.dependencies]
 pinocchio = { version = "0.11.0", default-features = false }
 solana-address = "2.6.0"
 solana-instruction = "3.4.0"
 solana-nostd-sha256 = "0.2.0"
-solana-nostd-keccak = "0.2.0"
 pinocchio-system = "0.6.1"
-brine-ed25519 = { version = "0.7.0", features = ["fast-sha512"] }
-solana-falcon512 = "0.2.1"
-solana-ml-dsa = "0.2.0"
-solana-winternitz = { version = "0.3.0", default-features = false }
-solana-xmss = { version = "0.1.0", default-features = false }
-solana-secp256k1 = "0.2.1"
-vector-verifier = { path = "crates/verifier" }
-solana-secp256k1-ecdsa = { version = "0.2.0", default-features = false, features = ["sha256"] }
+solana-vector-verifier = { path = "crates/verifier", version = "2.0.0" }
+solana-vector-sdk = { path = "sdk/rust", version = "2.0.0", default-features = false }
+solana-vector-testing = { path = "crates/testing" }
+
+# What `solana-verify` builds with.
+[workspace.metadata.cli]
+solana = "4.3.0"
+
 [profile.release]
 overflow-checks = true
 lto = "fat"
 codegen-units = 1
 
-# Heavy modular-arithmetic crypto crates are correctness-checked upstream
-# and don't benefit from runtime overflow checks — disabling here recovers
-# ~120k CUs on Falcon advance and ~30-40k on the other schemes.
-[profile.release.package.solana-falcon512]
-overflow-checks = false
-
-[profile.release.package.solana-ml-dsa]
-overflow-checks = false
-
-[profile.release.package.solana-shake]
-overflow-checks = false
-
-[profile.release.package.solana-secp256k1]
-overflow-checks = false
-
-[profile.release.package.solana-secp256k1-ecdsa]
-overflow-checks = false
-
-[profile.release.package.crypto-bigint]
-overflow-checks = false
-
-[profile.release.package.brine-ed25519]
-overflow-checks = false
-
 [workspace.lints.rust]
-# Code for the on-chain build is behind `target_os = "solana"`.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
+# Code for the on-chain build is behind `target_os = "solana"`. No crate has
+# an `idl` feature: Codama reads what is behind it from the source, to write `idl.json`.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))', 'cfg(feature, values("idl"))'] }
 
-
-# Temporary: until solana-ml-dsa 0.2.0 is published (blueshift-gg/solana-ml-dsa#6).
-[patch.crates-io]
-solana-ml-dsa = { git = "https://github.com/blueshift-gg/solana-ml-dsa", rev = "5a9aec2" }

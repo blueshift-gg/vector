@@ -2,21 +2,22 @@
 //! vector's transactions land in any order and its key still signs. Moving
 //! the vector's own nonce cancels them all.
 
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 use mollusk_svm::result::types::TransactionProgramResult;
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
-use vector_core::{
-    advance_message, create_advance_instructions, create_close_nonce_subinstruction,
-    create_close_subinstruction, create_initialize_nonce_instruction,
-    create_passthrough_instruction, create_withdraw_subinstruction, ed25519_pubkey,
-    find_vector_pda, signed_nonce, AdvanceSigner, NonceAccount, PassthroughSigner, VectorError,
-    ED25519, PROGRAM_ID,
+use solana_vector_sdk::{
+    create_close_instruction, create_close_nonce_instruction, create_initialize_nonce_instruction,
+    create_withdraw_instruction, Approval, Executed, NonceAccount, VectorError, VectorSigner,
+    ID as PROGRAM_ID,
 };
 
-use crate::common::{at, build_vector_account, process_transaction, NONCE, RENT};
+use crate::common::{
+    advance, at, build_vector_account, passthrough, process_transaction, NONCE, RENT,
+};
+use crate::keys::{ed25519, ed25519_pubkey, ED25519};
 
 const FUNDS: u64 = 10_000_000_000;
 
@@ -45,7 +46,6 @@ fn account<'a>(accounts: &'a [(Address, Account)], address: &Address) -> &'a Acc
 
 struct World {
     key: SigningKey,
-    identity: [u8; 32],
     vector: Address,
     receiver: Address,
     nonces: [Address; 2],
@@ -57,7 +57,7 @@ impl World {
     fn new() -> Self {
         let key = SigningKey::from_bytes(&[5; 32]);
         let identity = ed25519_pubkey(&key);
-        let (vector, _) = find_vector_pda(&ED25519, &identity);
+        let vector = ed25519(&key).address();
         let receiver = Address::new_unique();
         let nonces = [0x40, 0x41].map(|byte| Address::new_from_array([byte; 32]));
         let mut accounts = vec![
@@ -70,7 +70,6 @@ impl World {
         accounts.extend(nonces.map(|nonce| (nonce, nonce_account(&vector, FIRST))));
         Self {
             key,
-            identity,
             vector,
             receiver,
             nonces,
@@ -78,59 +77,33 @@ impl World {
         }
     }
 
+    fn signer(&self) -> VectorSigner<'static> {
+        ed25519(&self.key)
+    }
+
     /// A `Passthrough` running `instruction` as the vector.
     fn passthrough(&self, instruction: Instruction) -> Instruction {
-        create_passthrough_instruction(
-            &[PassthroughSigner::vector(&ED25519, &self.identity)],
-            &[instruction],
-        )
+        passthrough(&[self.signer().at(NONCE)], &[instruction])
     }
 
     /// A `Passthrough` withdrawing `lamports` to the receiver.
     fn withdraw(&self, lamports: u64) -> Instruction {
-        self.passthrough(create_withdraw_subinstruction(
-            &ED25519,
-            &self.identity,
+        self.passthrough(create_withdraw_instruction(
+            &self.vector,
             &self.receiver,
             lamports,
         ))
     }
 
-    /// One advance, a `Verify` per `(nonce account, what it signs over)`
-    /// and then the `Advance`, then `post`. Returns the transaction and its
-    /// message.
-    fn sign(
-        &self,
-        entries: &[(Option<Address>, [u8; 32])],
-        post: &[Instruction],
-    ) -> (Vec<Instruction>, [u8; 32]) {
-        let signers: Vec<_> = entries
-            .iter()
-            .map(|&(nonce_account, nonce)| {
-                let signer = AdvanceSigner {
-                    nonce_account,
-                    ..AdvanceSigner::new(&ED25519, &self.identity)
-                };
-                (signer, nonce)
-            })
-            .collect();
-        let message = advance_message(&signers, &[], post, None, None);
-        let signature = self.key.sign(&vector_core::signed(&message)).to_bytes();
-        let advance = create_advance_instructions(
-            &message,
-            &signers
-                .iter()
-                .map(|&(signer, _)| (signer, &signature[..]))
-                .collect::<Vec<_>>(),
-            None,
-        );
-        ([advance, post.to_vec()].concat(), message)
-    }
-
-    /// What a signature over a nonce account at `FIRST` is over, while the
-    /// vector's own nonce is `NONCE`.
-    fn over(nonce: Address) -> (Option<Address>, [u8; 32]) {
-        (Some(nonce), signed_nonce(&FIRST, &NONCE))
+    /// `after`, signed over the vector's own nonce, or over `nonce_account`
+    /// and what it holds.
+    fn sign(&self, nonce_account: Option<(Address, [u8; 32])>, after: &[Instruction]) -> Executed {
+        let mut signer = self.signer();
+        let approval = Approval {
+            nonce_account,
+            ..signer.at(NONCE)
+        };
+        advance(&mut [approval], after)
     }
 
     /// Run `transaction` in slot 1, after the nonce accounts' creation.
@@ -139,12 +112,7 @@ impl World {
         transaction: &[Instruction],
         accounts: &[(Address, Account)],
     ) -> (TransactionProgramResult, Vec<(Address, Account)>) {
-        let result = process_transaction(
-            &at(1),
-            &transaction.iter().collect::<Vec<_>>(),
-            accounts,
-            &[],
-        );
+        let result = process_transaction(&at(1), transaction, accounts, &[]);
         (result.program_result, result.resulting_accounts)
     }
 
@@ -218,22 +186,16 @@ fn initialize_nonce_makes_a_created_account_a_nonce_account() {
 fn a_nonce_account_waits_out_its_creation_slot() {
     let world = World::new();
     let [zero, _] = world.nonces;
-    let (advance, _) = world.sign(&[World::over(zero)], &[]);
-    let close = world.passthrough(create_close_nonce_subinstruction(
-        &ED25519,
-        &world.identity,
+    let advance = world.sign(Some((zero, FIRST)), &[]).instructions;
+    let close = world.passthrough(create_close_nonce_instruction(
+        &world.vector,
         &zero,
         &world.receiver,
     ));
-    let (close, _) = world.sign(&[(None, NONCE)], &[close]);
+    let close = world.sign(None, &[close]).instructions;
 
     for (transaction, index) in [(&advance, 1), (&close, 2)] {
-        let result = process_transaction(
-            &at(0),
-            &transaction.iter().collect::<Vec<_>>(),
-            &world.accounts,
-            &[],
-        );
+        let result = process_transaction(&at(0), transaction, &world.accounts, &[]);
         assert_eq!(
             result.program_result,
             TransactionProgramResult::Failure(index, VectorError::FreshNonce.into())
@@ -247,22 +209,14 @@ fn a_nonce_account_waits_out_its_creation_slot() {
 fn transactions_over_different_nonce_accounts_land_in_any_order() {
     let world = World::new();
     let [zero, one] = world.nonces;
-    let (over_zero, zero_message) =
-        world.sign(&[World::over(zero)], &[world.withdraw(1_000_000_000)]);
-    let (over_one, one_message) = world.sign(&[World::over(one)], &[world.withdraw(2_000_000_000)]);
+    let over_zero = world.sign(Some((zero, FIRST)), &[world.withdraw(1_000_000_000)]);
+    let over_one = world.sign(Some((one, FIRST)), &[world.withdraw(2_000_000_000)]);
 
     let mut accounts = world.accounts.clone();
-    for (transaction, holder, message) in [
-        (&over_one, one, one_message),
-        (&over_zero, zero, zero_message),
-    ] {
+    for (executed, holder) in [(&over_one, one), (&over_zero, zero)] {
+        let (transaction, message) = (&executed.instructions, executed.next_nonce);
         let before = accounts.clone();
-        let outcome = process_transaction(
-            &at(1),
-            &transaction.iter().collect::<Vec<_>>(),
-            &accounts,
-            &[],
-        );
+        let outcome = process_transaction(&at(1), transaction, &accounts, &[]);
         println!(
             "ed25519 advance + withdraw over a nonce account: {} CUs",
             outcome.compute_units_consumed
@@ -302,7 +256,7 @@ fn a_nonce_account_serves_its_own_vector_only() {
     // Nonce account 0 says it belongs to another vector.
     let mut accounts = world.accounts.clone();
     accounts[2].1 = nonce_account(&Address::new_unique(), FIRST);
-    let (transaction, _) = world.sign(&[World::over(zero)], &[]);
+    let transaction = world.sign(Some((zero, FIRST)), &[]).instructions;
     world.refused(&transaction, &accounts, 1, VectorError::ForeignNonce.into());
 
     // A copy of nonce account 0 that the program does not own: anyone could
@@ -333,13 +287,12 @@ fn a_nonce_account_serves_its_own_vector_only() {
     // Closing another vector's nonce account.
     let mut accounts = world.accounts.clone();
     accounts[2].1 = nonce_account(&Address::new_unique(), FIRST);
-    let close = world.passthrough(create_close_nonce_subinstruction(
-        &ED25519,
-        &world.identity,
+    let close = world.passthrough(create_close_nonce_instruction(
+        &world.vector,
         &zero,
         &world.receiver,
     ));
-    let (transaction, _) = world.sign(&[(None, NONCE)], &[close]);
+    let transaction = world.sign(None, &[close]).instructions;
     world.refused(&transaction, &accounts, 2, VectorError::ForeignNonce.into());
 
     // Closing another program's account that reads as the vector's nonce
@@ -372,24 +325,31 @@ fn advance_refuses_a_signature_over_another_nonce_than_it_moves() {
     };
 
     // On the message of another transaction, as its `Verify` would be.
-    let (other, _) = world.sign(&[(None, NONCE)], &[world.withdraw(1)]);
-    let (mut another_message, _) = world.sign(&[(None, NONCE)], &[]);
+    let other = world.sign(None, &[world.withdraw(1)]).instructions;
+    let mut another_message = world.sign(None, &[]).instructions;
     another_message[0] = other[0].clone();
     refused(&another_message);
 
     // Over nonce account 1, where the `Advance` lists nonce account 0: both
     // hold the same nonce, and the message covers which one is listed.
-    let (mut another_nonce_account, _) = world.sign(&[World::over(one)], &[]);
+    let mut another_nonce_account = world.sign(Some((one, FIRST)), &[]).instructions;
     another_nonce_account[1].accounts[1].pubkey = zero;
     refused(&another_nonce_account);
 
     // Over a nonce account, where the `Advance` lists none.
-    let (a_nonce_account, _) = world.sign(&[(None, signed_nonce(&FIRST, &NONCE))], &[]);
+    let mut a_nonce_account = world.sign(Some((zero, FIRST)), &[]).instructions;
+    a_nonce_account[1].accounts.remove(1);
     refused(&a_nonce_account);
 
     // Over the vector's own nonce, where the `Advance` lists a nonce account.
-    let (own_nonce, _) = world.sign(&[(Some(zero), NONCE)], &[]);
+    let mut own_nonce = world.sign(None, &[]).instructions;
+    own_nonce[1]
+        .accounts
+        .insert(1, AccountMeta::new(zero, false));
     refused(&own_nonce);
+
+    // Over the nonce account listed, at a nonce it does not hold.
+    refused(&world.sign(Some((zero, NONCE)), &[]).instructions);
 }
 
 /// Vector checks a `Verify`'s first two accounts, and any after them are
@@ -400,8 +360,8 @@ fn advance_refuses_a_signature_over_another_nonce_than_it_moves() {
 fn an_account_added_to_a_verify_after_signing_changes_nothing() {
     let world = World::new();
     let [zero, _] = world.nonces;
-    for entry in [(None, NONCE), World::over(zero)] {
-        let (transaction, _) = world.sign(&[entry], &[world.withdraw(1)]);
+    for nonce_account in [None, Some((zero, FIRST))] {
+        let transaction = world.sign(nonce_account, &[world.withdraw(1)]).instructions;
         let mut with_more = transaction.clone();
         with_more[0]
             .accounts
@@ -419,11 +379,14 @@ fn an_account_added_to_a_verify_after_signing_changes_nothing() {
 fn advance_refuses_a_vector_listed_twice() {
     let world = World::new();
     let [zero, one] = world.nonces;
-    for entries in [
-        [(None, NONCE), (None, NONCE)],
-        [World::over(zero), World::over(one)],
-    ] {
-        let (transaction, _) = world.sign(&entries, &[]);
+    for nonce_accounts in [[None; 2], [Some((zero, FIRST)), Some((one, FIRST))]] {
+        // Each signs alone, and one `Advance` then lists both. Both `Verify`s
+        // pass.
+        let [first, second] =
+            nonce_accounts.map(|nonce_account| world.sign(nonce_account, &[]).instructions);
+        let mut transaction = vec![first[0].clone(), second[0].clone(), first[1].clone()];
+        let listed = second[1].accounts.split_last().unwrap().1;
+        transaction[2].accounts.splice(0..0, listed.iter().cloned());
         world.refused(
             &transaction,
             &world.accounts,
@@ -439,13 +402,14 @@ fn advance_refuses_a_vector_listed_twice() {
 fn moving_the_vectors_nonce_cancels_every_nonce_account() {
     let world = World::new();
     let [zero, one] = world.nonces;
-    let outstanding: Vec<_> = [(None, NONCE), World::over(zero), World::over(one)]
-        .iter()
-        .map(|&entry| world.sign(&[entry], &[world.withdraw(1)]).0)
+    let outstanding: Vec<_> = [None, Some((zero, FIRST)), Some((one, FIRST))]
+        .into_iter()
+        .map(|nonce| world.sign(nonce, &[world.withdraw(1)]).instructions)
         .collect();
 
-    let (cancel, moved) = world.sign(&[(None, NONCE)], &[]);
-    let (result, after) = world.run(&cancel, &world.accounts);
+    let cancel = world.sign(None, &[]);
+    let moved = cancel.next_nonce;
+    let (result, after) = world.run(&cancel.instructions, &world.accounts);
     assert_eq!(result, TransactionProgramResult::Success);
     assert_eq!(nonce_of(&after, &world.vector), moved);
     for transaction in &outstanding {
@@ -459,11 +423,13 @@ fn moving_the_vectors_nonce_cancels_every_nonce_account() {
 
     // The nonce accounts did not move; signed over the vector's new nonce,
     // they work again.
-    let (resigned, _) = world.sign(
-        &[(Some(zero), signed_nonce(&FIRST, &moved))],
-        &[world.withdraw(1)],
-    );
-    let (result, _) = world.run(&resigned, &after);
+    let mut signer = world.signer();
+    let approval = Approval {
+        nonce_account: Some((zero, FIRST)),
+        ..signer.at(moved)
+    };
+    let resigned = advance(&mut [approval], &[world.withdraw(1)]);
+    let (result, _) = world.run(&resigned.instructions, &after);
     assert_eq!(result, TransactionProgramResult::Success);
 }
 
@@ -473,13 +439,12 @@ fn moving_the_vectors_nonce_cancels_every_nonce_account() {
 fn close_closes_a_nonce_account() {
     let world = World::new();
     let [zero, _] = world.nonces;
-    let close = world.passthrough(create_close_nonce_subinstruction(
-        &ED25519,
-        &world.identity,
+    let close = world.passthrough(create_close_nonce_instruction(
+        &world.vector,
         &zero,
         &world.receiver,
     ));
-    let (transaction, _) = world.sign(&[(None, NONCE)], &[close]);
+    let transaction = world.sign(None, &[close]).instructions;
     let (result, after) = world.run(&transaction, &world.accounts);
     assert_eq!(result, TransactionProgramResult::Success);
     assert_eq!(account(&after, &zero).lamports, 0);
@@ -496,9 +461,9 @@ fn close_and_close_nonce_act_for_a_vector_only() {
     let [zero, one] = world.nonces;
 
     // `Close` with a third account: it closes a vector, never that account.
-    let mut close = create_close_subinstruction(&ED25519, &world.identity, &world.receiver);
+    let mut close = create_close_instruction(&world.vector, &world.receiver);
     close.accounts.push(AccountMeta::new(zero, false));
-    let (transaction, _) = world.sign(&[(None, NONCE)], &[world.passthrough(close)]);
+    let transaction = world.sign(None, &[world.passthrough(close)]).instructions;
     world.refused(
         &transaction,
         &world.accounts,
@@ -508,9 +473,8 @@ fn close_and_close_nonce_act_for_a_vector_only() {
 
     // A nonce account signing as the vector: to close itself as one, or to
     // close another nonce account.
-    let mut close = create_close_subinstruction(&ED25519, &world.identity, &world.receiver);
-    let mut close_nonce =
-        create_close_nonce_subinstruction(&ED25519, &world.identity, &one, &world.receiver);
+    let mut close = create_close_instruction(&world.vector, &world.receiver);
+    let mut close_nonce = create_close_nonce_instruction(&world.vector, &one, &world.receiver);
     for instruction in [&mut close, &mut close_nonce] {
         instruction.accounts[0] = AccountMeta::new(zero, true);
         let result = at(1).process_instruction(instruction, &world.accounts);
@@ -636,7 +600,7 @@ fn one_account_in_two_positions_is_refused_or_harmless() {
     // Advance with the vector as its own nonce account: it counts as a second
     // signer, which has no `Verify`. With one, it is listed twice (see
     // `advance_refuses_a_vector_listed_twice`).
-    let (mut advance, _) = world.sign(&[(Some(vector), NONCE)], &[]);
+    let mut advance = world.sign(Some((vector, NONCE)), &[]).instructions;
     world.refused(
         &advance,
         &world.accounts,
@@ -646,7 +610,7 @@ fn one_account_in_two_positions_is_refused_or_harmless() {
 
     // Advance with a nonce account listed twice, after its vector or as the
     // vector too.
-    let (mut twice, _) = world.sign(&[World::over(zero)], &[]);
+    let mut twice = world.sign(Some((zero, FIRST)), &[]).instructions;
     twice[1].accounts.insert(2, AccountMeta::new(zero, false));
     world.refused(&twice, &world.accounts, 1, VectorError::ListedTwice.into());
     advance[1].accounts[0] = AccountMeta::new(zero, false);
@@ -659,11 +623,62 @@ fn one_account_in_two_positions_is_refused_or_harmless() {
     );
 
     // Passthrough with one vector as two signers: it signs once, as itself.
-    let signers = [PassthroughSigner::vector(&ED25519, &world.identity); 2];
-    let withdraw = create_withdraw_subinstruction(&ED25519, &world.identity, &world.receiver, 1);
-    let passthrough = create_passthrough_instruction(&signers, &[withdraw]);
-    let (transaction, _) = world.sign(&[(None, NONCE)], &[passthrough]);
+    let mut passthrough = world.withdraw(1);
+    passthrough
+        .accounts
+        .insert(1, passthrough.accounts[1].clone());
+    passthrough.data[1] = 2;
+    passthrough.data.insert(2, 0);
+    let transaction = world.sign(None, &[passthrough]).instructions;
     let (result, after) = world.run(&transaction, &world.accounts);
     assert_eq!(result, TransactionProgramResult::Success);
     assert_eq!(account(&after, &world.receiver).lamports, 1_000_001);
+}
+
+#[test]
+fn a_nonce_accounts_keypair_cannot_spend_it_as_a_vector() {
+    let nonce = Address::new_unique();
+    let thief = Address::new_unique();
+    let accounts = vec![
+        (nonce, nonce_account(&Address::new_unique(), NONCE)),
+        (thief, Account::new(0, 0, &Address::default())),
+    ];
+    // The nonce account's own keypair signs a top-level Withdraw or Close.
+    for data in [[&[3u8][..], &RENT.to_le_bytes()].concat(), vec![4u8]] {
+        let ix = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: vec![
+                AccountMeta::new(nonce, true),
+                AccountMeta::new(thief, false),
+            ],
+            data,
+        };
+        let result = at(5).process_instruction(&ix, &accounts);
+        assert!(
+            result.program_result.is_err(),
+            "{:?}",
+            result.program_result
+        );
+    }
+}
+
+#[test]
+fn a_nonce_account_is_not_a_vector_of_a_nonce_account() {
+    let fake = Address::new_unique();
+    let new_nonce = Address::new_unique();
+    // Shorter than a vector account's header.
+    let accounts = vec![
+        (
+            new_nonce,
+            Account::new(RENT, NonceAccount::LEN, &PROGRAM_ID),
+        ),
+        (fake, nonce_account(&Address::new_unique(), NONCE)),
+    ];
+    let init = create_initialize_nonce_instruction(&new_nonce, &fake);
+    let result = at(5).process_instruction(&init, &accounts);
+    assert!(
+        result.program_result.is_err(),
+        "{:?}",
+        result.program_result
+    );
 }

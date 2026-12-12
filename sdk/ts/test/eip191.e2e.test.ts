@@ -1,10 +1,4 @@
 /** EIP-191 integration tests: the tests every scheme shares (`helpers.ts`). */
-import { EIP191, eip191EthAddress, signMessageEip191 } from "../src/index.js";
-import { describeScheme } from "./helpers.js";
+import { describeScheme, ethereumKey } from "./helpers.js";
 
-const KEY = new Uint8Array(32);
-KEY[31] = 0x01;
-
-describeScheme("eip191", EIP191, eip191EthAddress(KEY), (message) =>
-  signMessageEip191(KEY, message)
-);
+describeScheme("eip191", ethereumKey(new Uint8Array(32).fill(0x01)));

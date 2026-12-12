@@ -7,10 +7,9 @@
  * bytes: noble's `falcon512`, not `falcon512padded`, which is another format.
  */
 import { PublicKey } from "@solana/web3.js";
-import { falcon512 as nobleFalcon } from "@noble/post-quantum/falcon.js";
 
-import { signed } from "../message.js";
 import { view } from "../bytes.js";
+import { signed, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
 
 /** Length of the wire public key: a header byte, then 512 coefficients of 14 bits. */
 export const FALCON512_PUBLIC_KEY_LEN = 897;
@@ -20,7 +19,7 @@ export const FALCON512_IDENTITY_LEN = 1024;
 export const FALCON512_SIGNATURE_LEN = 666;
 
 /** Falcon-512. The identity is {@link falcon512Identity} of the wire public key. */
-export const FALCON512 = new PublicKey("EziKVYLrMyDsHi8TLtKD6LQEkwAEa8eyCrywGJAL2CfJ");
+export const FALCON512 = new PublicKey("Fa1con512JSkR6QYzxz7Sm3GVs6ETLwoSyexMSrMcHMb");
 
 // ── The prepared key ─────────────────────────────────────────────────
 //
@@ -46,14 +45,11 @@ const indices = Array.from({ length: N }, (_, i) => i);
 /** The smallest `psi` with `psi^N = -1 mod Q`: a primitive 2N-th root of unity. */
 const PSI = indices.find((psi) => pow(psi, N) === Q - 1)!;
 const N_INV = pow(N, Q - 2);
-const bitReversed = (i: number) => parseInt(i.toString(2).padStart(9, "0").split("").reverse().join(""), 2);
-/** Where each prepared coefficient evaluates the key. */
-const ROOTS = indices.map((i) => pow(PSI, 2 * bitReversed(i) + 1));
-
-/** `sum(coefficients[j] * x^j) mod Q`. */
-function evaluate(coefficients: number[], x: number): number {
-  return coefficients.reduceRight((sum, coefficient) => (sum * x + coefficient) % Q, 0);
-}
+/** Where each prepared coefficient evaluates the key: the odd powers of `PSI`, by `i` with its 9 bits reversed. */
+const ROOTS = indices.map((i) => {
+  const reversed = parseInt([...i.toString(2).padStart(9, "0")].reverse().join(""), 2);
+  return pow(PSI, 2 * reversed + 1);
+});
 
 /**
  * The identity of the account of a 897-byte wire public key: its prepared
@@ -70,41 +66,29 @@ export function falcon512Identity(wirePubkey: Uint8Array): Uint8Array {
     throw new Error("Not a Falcon-512 public key");
   }
   const prepared = new Uint8Array(FALCON512_IDENTITY_LEN);
-  ROOTS.forEach((root, i) => view(prepared).setUint16(2 * i, (evaluate(h, root) * N_INV) % Q, true));
+  ROOTS.forEach((root, i) => {
+    const value = h.reduceRight((sum, coefficient) => (sum * root + coefficient) % Q, 0);
+    view(prepared).setUint16(2 * i, (value * N_INV) % Q, true);
+  });
   return prepared;
 }
 
-// ── Keys, accounts and signatures ────────────────────────────────────
-
-/** Falcon-512 keypair: 1281-byte secret + 897-byte wire pubkey. */
-export interface Falcon512Keypair {
-  secretKey: Uint8Array;
-  publicKey: Uint8Array;
-}
-
-/** Generate a Falcon-512 keypair (897-byte wire pubkey, 1281-byte secret). */
-export function falcon512Keygen(seed?: Uint8Array): Falcon512Keypair {
-  const kp = seed ? nobleFalcon.keygen(seed) : nobleFalcon.keygen();
-  return {
-    secretKey: Uint8Array.from(kp.secretKey),
-    publicKey: Uint8Array.from(kp.publicKey),
-  };
-}
-
 /**
- * Sign an advance's message (`advanceMessage`) with a Falcon-512 keypair:
- * `"vector:" || message`, zero-padded to the 666 bytes the verifier expects.
+ * The signer of an 897-byte wire public key. `sign` signs the bytes it is
+ * given: the compressed detached signature, padded or not.
  */
-export function signMessageFalcon512(keypair: Falcon512Keypair, message: Uint8Array): Uint8Array {
-  const detached = Uint8Array.from(nobleFalcon.sign(signed(message), keypair.secretKey));
-  if (detached.length > FALCON512_SIGNATURE_LEN) {
-    throw new Error(
-      `Falcon-512 signature ${detached.length} B exceeds wire size ${FALCON512_SIGNATURE_LEN}`
-    );
-  }
-  // Zero-pad the compressed detached signature to the fixed 666-byte wire
-  // format `solana-falcon512` reads (matches PQClean's `CRYPTO_BYTES`).
-  const signature = new Uint8Array(FALCON512_SIGNATURE_LEN);
-  signature.set(detached, 0);
-  return signature;
+export function falcon512Signer(publicKey: Uint8Array, sign: SignBytes): VectorSigner {
+  return vectorSigner({
+    verifier: FALCON512,
+    identity: falcon512Identity(publicKey),
+    sign: async (message) => {
+      const detached = await sign(signed(message));
+      if (detached.length > FALCON512_SIGNATURE_LEN) {
+        throw new Error("The signature is longer than the verifier reads");
+      }
+      const signature = new Uint8Array(FALCON512_SIGNATURE_LEN);
+      signature.set(detached);
+      return signature;
+    },
+  });
 }

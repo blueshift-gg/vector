@@ -1,12 +1,7 @@
-/** DKKW25 generalized XMSS, through its verifier program. Signing state belongs to the caller's persistent signer.
- *
- * A one-time key signs 32 bytes: `signedHash(message)`, the SHA-256 of
- * `"vector:" || message`, where `message` is `advanceMessage`'s.
- */
 import { PublicKey } from "@solana/web3.js";
 
-import { concatBytes, view } from "../bytes.js";
-import { signedHash } from "../message.js";
+import { concatBytes, exactly, view } from "../bytes.js";
+import { signedHash, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
 
 /** Length of an XMSS public key. */
 export const XMSS_PUBLIC_KEY_LEN = 41;
@@ -19,13 +14,8 @@ export enum XmssError {
   TreeExhausted = 1,
 }
 
-/**
- * XMSS. The identity is {@link xmssIdentity} of the first key, for good. The
- * account stores the key and the lowest leaf that may sign next (u32 LE),
- * and every advance carries what they become ({@link xmssNextKey}) as its
- * next key.
- */
-export const XMSS = new PublicKey("DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P");
+/** The XMSS verifier. */
+export const XMSS = new PublicKey("xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt");
 
 /**
  * What an XMSS account stores: `publicKey`, and `nextLeaf`, the lowest leaf
@@ -33,40 +23,33 @@ export const XMSS = new PublicKey("DYXnVKwsUcbwMqiCSoQK8tJeYyRRPn9A8eCx4iw9aG9P"
  * key with `n + 1`, or another key with 0.
  */
 export function xmssNextKey(publicKey: Uint8Array, nextLeaf: number): Uint8Array {
-  if (publicKey.length !== XMSS_PUBLIC_KEY_LEN) {
-    throw new Error(`XMSS public key must be ${XMSS_PUBLIC_KEY_LEN} bytes`);
-  }
   const leaf = new Uint8Array(4);
   view(leaf).setUint32(0, nextLeaf, true);
-  return concatBytes(publicKey, leaf);
+  return concatBytes(exactly(XMSS_PUBLIC_KEY_LEN, publicKey, "An XMSS public key"), leaf);
 }
 
 /**
- * The identity of the account whose first key is `publicKey`: the key, with
- * every leaf unused.
+ * The signer of the account whose first public key was `firstKey`. `nextKey`
+ * is {@link xmssNextKey} of what signs after this: the same key with the leaf
+ * after the one `sign` uses, or another key with 0.
+ *
+ * `sign` signs the 32-byte digest it is given. Use a signer that records each
+ * leaf as used before it returns, such as the `SigningKey` of
+ * `@blueshift-gg/solana-xmss/signer`, and never a copy of its key file. Bring
+ * it up to the account's leaf first (`requireNextLeafAtLeast`). The signature
+ * spends its leaf even if the transaction never lands: send the same one
+ * again, and never sign another message with that leaf.
  */
-export function xmssIdentity(publicKey: Uint8Array): Uint8Array {
-  return xmssNextKey(publicKey, 0);
-}
-
-/**
- * A persistent hash-based signer: `@blueshift-gg/solana-xmss/signer`'s
- * `SigningKey`, which records each leaf as used before it returns a
- * signature. Never sign with a copy of its key file, or a restored one.
- */
-export interface XmssSigner {
-  sign(digest: Uint8Array): { toBytes(): Uint8Array };
-}
-
-/**
- * Sign an advance's message (`advanceMessage`): `signedHash(message)`.
- * The signature spends its leaf even if the transaction never lands:
- * rebroadcast it unchanged, never sign another message with the same leaf.
- * Sync the signer with the account's leaf counter first:
- * `signer.requireNextLeafAtLeast(nextLeaf)`. The advance carries what the
- * account stores next (`nextKey`, {@link xmssNextKey}): the same key with the
- * leaf after the one that signs, or another key with leaf 0.
- */
-export function signMessageXmss(signer: XmssSigner, message: Uint8Array): Uint8Array {
-  return signer.sign(signedHash(message)).toBytes();
+export function xmssSigner(
+  firstKey: Uint8Array,
+  nextKey: Uint8Array,
+  sign: SignBytes
+): VectorSigner {
+  return vectorSigner({
+    verifier: XMSS,
+    // The first key, with every leaf unused.
+    identity: xmssNextKey(firstKey, 0),
+    nextKey: exactly(XMSS_PUBLIC_KEY_LEN + 4, nextKey, "The next XMSS key and leaf"),
+    sign: (message) => sign(signedHash(message)),
+  });
 }

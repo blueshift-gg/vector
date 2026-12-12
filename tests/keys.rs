@@ -1,0 +1,90 @@
+//! The verifiers the tests run, by scheme, and what a client of each does:
+//! make an identity of a key, and sign.
+
+use ed25519_dalek::{Signer, SigningKey};
+use k256::ecdsa::SigningKey as Secp256k1SigningKey;
+use sha3::{Digest, Keccak256};
+use solana_address::Address;
+use solana_falcon512::Falcon512Pubkey;
+pub use solana_falcon512::{
+    FALCON_512_PREPARED_PUBKEY_LEN as FALCON512_IDENTITY_LEN,
+    FALCON_512_PUBKEY_LEN as FALCON512_PUBLIC_KEY_LEN,
+    FALCON_512_SIGNATURE_LEN as FALCON512_SIGNATURE_LEN,
+};
+use solana_vector_sdk::{signed, VectorSigner};
+pub use solana_xmss::PUBLIC_KEY_LEN as XMSS_PUBLIC_KEY_LEN;
+
+// The address each verifier in `verifiers/` is built for.
+pub const ED25519: Address = Address::from_str_const("ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG");
+pub const MLDSA44: Address = Address::from_str_const("MLDSA44TaUaTDm3hyxNPM5JTq4ZnjVLeRKicWeXuWzA");
+pub const FALCON512: Address =
+    Address::from_str_const("Fa1con512JSkR6QYzxz7Sm3GVs6ETLwoSyexMSrMcHMb");
+pub const SECP256K1: Address =
+    Address::from_str_const("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
+pub const EIP191: Address = Address::from_str_const("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3");
+pub const WINTERNITZ: Address =
+    Address::from_str_const("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
+pub const XMSS: Address = Address::from_str_const("xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt");
+
+/// What an ML-DSA-44 account is created with, and what it holds once its
+/// verifier has added the key prepared.
+pub const MLDSA44_PUBLIC_KEY_LEN: usize = 1_312;
+pub const MLDSA44_IDENTITY_LEN: usize = MLDSA44_PUBLIC_KEY_LEN + 20_544;
+
+/// The identity of a Falcon-512 key: the wire key, prepared.
+pub fn falcon512_identity(wire: &[u8; FALCON512_PUBLIC_KEY_LEN]) -> [u8; FALCON512_IDENTITY_LEN] {
+    *Falcon512Pubkey::<false>::from_bytes(*wire)
+        .try_prepare_pubkey()
+        .expect("a Falcon-512 key")
+        .as_bytes()
+}
+
+/// What an XMSS account holds: its key, and the lowest leaf that may sign
+/// next.
+pub fn xmss_next_key(public_key: &[u8; XMSS_PUBLIC_KEY_LEN], next_leaf: u32) -> [u8; 45] {
+    let mut next_key = [0; 45];
+    next_key[..XMSS_PUBLIC_KEY_LEN].copy_from_slice(public_key);
+    next_key[XMSS_PUBLIC_KEY_LEN..].copy_from_slice(&next_leaf.to_le_bytes());
+    next_key
+}
+
+/// The identity of an XMSS account: its first key, with every leaf unused.
+pub fn xmss_identity(public_key: &[u8; XMSS_PUBLIC_KEY_LEN]) -> [u8; 45] {
+    xmss_next_key(public_key, 0)
+}
+
+/// The identity of an Ed25519 key.
+pub fn ed25519_pubkey(signing_key: &SigningKey) -> [u8; 32] {
+    signing_key.verifying_key().to_bytes()
+}
+
+pub fn ed25519(key: &SigningKey) -> VectorSigner<'static> {
+    let key = key.clone();
+    VectorSigner::new(ED25519, &ed25519_pubkey(&key), move |message| {
+        Ok(key.sign(&signed(message)).to_vec())
+    })
+}
+
+/// The identity of a plain secp256k1 key: its compressed point.
+pub fn secp256k1_compressed_pubkey(signing_key: &Secp256k1SigningKey) -> [u8; 33] {
+    let encoded = signing_key.verifying_key().to_encoded_point(true);
+    encoded.as_bytes().try_into().expect("a compressed point")
+}
+
+/// The identity of an EIP-191 key, its Ethereum address: the end of the
+/// Keccak-256 of its point, `x || y`.
+pub fn eip191_eth_address(signing_key: &Secp256k1SigningKey) -> [u8; 20] {
+    let uncompressed = signing_key.verifying_key().to_encoded_point(false);
+    // Without the leading `0x04`.
+    let hash = Keccak256::digest(&uncompressed.as_bytes()[1..]);
+    hash[12..].try_into().expect("20 bytes")
+}
+
+/// What a wallet's `personal_sign` of `"vector:" || message` signs.
+pub fn eip191_envelope_hash(message: &[u8; 32]) -> [u8; 32] {
+    Keccak256::new()
+        .chain_update(b"\x19Ethereum Signed Message:\n39")
+        .chain_update(signed(message))
+        .finalize()
+        .into()
+}

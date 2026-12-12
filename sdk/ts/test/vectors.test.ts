@@ -8,23 +8,15 @@
 import { expect, test } from "vitest";
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { readFileSync } from "fs";
-import {
-  ED25519,
-  EIP191,
-  FALCON512,
-  MLDSA44,
-  SECP256K1,
-  WINTERNITZ,
-  XMSS,
-  advanceMessage,
-  createAdvanceInstructions,
-  createPassthroughInstruction,
-  createWithdrawSubinstruction,
-  findSystemPda,
-  findVectorPda,
-  signedNonce,
-  vectorSeed,
-} from "../src/index.js";
+import { createWithdrawInstruction, prepare, vectorSigner } from "../src/index.js";
+import { findSystemPda, findVectorPda } from "../src/address.js";
+import { ED25519 } from "../src/schemes/ed25519.js";
+import { EIP191 } from "../src/schemes/eip191.js";
+import { FALCON512 } from "../src/schemes/falcon512.js";
+import { MLDSA44 } from "../src/schemes/mldsa44.js";
+import { SECP256K1 } from "../src/schemes/secp256k1.js";
+import { WINTERNITZ } from "../src/schemes/winternitz.js";
+import { XMSS } from "../src/schemes/xmss.js";
 
 const SCHEMES = [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS];
 
@@ -48,52 +40,46 @@ const feePayer = new PublicKey(fixture.feePayer);
 const nonceAccount = new PublicKey(fixture.nonceAccount);
 const nonceAccountNonce = bytes(fixture.nonceAccountNonce);
 const listed = fixture.signers.map((signer: any, i: number) => ({
-  scheme: SCHEMES[i],
-  identity: bytes(signer.identity),
+  // It holds no key: the signatures are the fixture's.
+  signer: vectorSigner({
+    verifier: SCHEMES[i],
+    identity: bytes(signer.identity),
+    nextKey: bytes(signer.nextKey),
+    sign: () => {
+      throw new Error("no key");
+    },
+  }),
   nonce: bytes(signer.nonce),
-  nextKey: bytes(signer.nextKey),
-  signature: bytes(signer.signature),
   json: signer,
 }));
-// Each signs over its own nonce, or for Ed25519 its nonce account's with its own.
-const signers = listed.map((s: any) => ({
-  scheme: s.scheme,
-  identity: s.identity,
-  nextKey: s.nextKey,
-  ...(s.scheme === ED25519
-    ? { nonceAccount, nonce: signedNonce(nonceAccountNonce, s.nonce) }
-    : { nonce: s.nonce }),
-}));
-const passthrough = createPassthroughInstruction([{ scheme: ED25519, identity: listed[0].identity }], [
-  createWithdrawSubinstruction(ED25519, listed[0].identity, feePayer, 1_000n),
-]);
-
-const message = advanceMessage(signers, [], [passthrough], feePayer, validUntil);
-const instructions = createAdvanceInstructions(
-  message,
-  listed.map((s: any, i: number) => ({ ...signers[i], signature: s.signature })),
-  validUntil
-);
-const verifies = instructions.slice(0, -1);
-const advance = instructions[instructions.length - 1];
+const [{ signer: ed25519 }] = listed;
 
 test("every scheme's account, message and instruction bytes match Rust", () => {
   expect(listed.map((s: any) => s.json.verifier)).toEqual(SCHEMES.map((s) => s.toBase58()));
-  expect(json(passthrough)).toEqual(fixture.passthrough);
-  expect(verifies.map(json)).toEqual(fixture.verifies);
-  expect(json(advance)).toEqual(fixture.advance);
-
+  const { message, finish } = prepare({
+    // Each signs over its own nonce, or for Ed25519 its nonce account's with its own.
+    signers: listed.map(({ signer, nonce }: any, i: number) => ({
+      signer,
+      nonce,
+      nonceAccount: i === 0 ? { address: nonceAccount, nonce: nonceAccountNonce } : undefined,
+    })),
+    feePayer,
+    instructions: [createWithdrawInstruction(ed25519.address, feePayer, 1_000n)],
+    validUntil,
+  });
   expect(hex(message)).toBe(fixture.message);
+  const transaction = finish(listed.map((s: any) => bytes(s.json.signature)));
+  const [advance, passthrough] = transaction.slice(-2);
+  expect(transaction.slice(0, -2).map(json)).toEqual(fixture.verifies);
+  expect(json(advance)).toEqual(fixture.advance);
+  expect(json(passthrough)).toEqual(fixture.passthrough);
 
-  for (const [i, s] of listed.entries()) {
-    const [vector, bump] = findVectorPda(s.scheme, s.identity);
-    expect(vector.toBase58()).toBe(s.json.vector);
-    expect(bump).toBe(s.json.bump);
-    expect(hex(vectorSeed(s.scheme, s.identity))).toBe(s.json.seed);
-    expect(findSystemPda(vector)[0].toBase58()).toBe(s.json.systemPda);
-    expect(hex(signers[i].nonce)).toBe(s.json.signedOver);
-    const { scheme, identity, nextKey, nonce } = s;
-    const alone = advanceMessage([{ scheme, identity, nextKey, nonce }], [], [passthrough], feePayer);
-    expect(hex(alone)).toBe(s.json.aloneMessage);
+  for (const { signer, nonce, json } of listed) {
+    const [vector, bump] = findVectorPda(signer.verifier, signer.identity);
+    expect(vector.toBase58()).toBe(json.vector);
+    expect(bump).toBe(json.bump);
+    expect(findSystemPda(vector)[0].toBase58()).toBe(json.systemPda);
+    const alone = prepare({ signers: [{ signer, nonce }], feePayer, instructions: [], after: [passthrough] });
+    expect(hex(alone.message)).toBe(json.aloneMessage);
   }
 });

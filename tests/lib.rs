@@ -1,26 +1,12 @@
-//! Mollusk-SBF integration tests for the Vector program and its verifiers.
-//! One module per scheme; shared helpers live in [`common`].
+//! Tests of the Vector program, in Mollusk, with real verifiers: the builds
+//! in `verifiers/`. What a verifier accepts and refuses is tested in its own
+//! repository.
 
 #[cfg(test)]
 mod common;
 
 #[cfg(test)]
-mod ed25519;
-
-#[cfg(test)]
-mod eip191;
-
-#[cfg(test)]
-mod secp256k1;
-
-#[cfg(test)]
-mod secp256k1_edge;
-
-#[cfg(test)]
-mod falcon512;
-
-#[cfg(test)]
-mod mldsa44;
+mod keys;
 
 #[cfg(test)]
 mod initialize;
@@ -29,16 +15,13 @@ mod initialize;
 mod schemes;
 
 #[cfg(test)]
-mod winternitz;
-
-#[cfg(test)]
-mod xmss;
-
-#[cfg(test)]
 mod rotation;
 
 #[cfg(test)]
 mod multi;
+
+#[cfg(test)]
+mod mixed;
 
 #[cfg(test)]
 mod passthrough;
@@ -47,7 +30,10 @@ mod passthrough;
 mod nonce;
 
 #[cfg(test)]
-mod hardening;
+mod execute;
+
+#[cfg(test)]
+mod advance;
 
 #[cfg(test)]
 mod mutation;

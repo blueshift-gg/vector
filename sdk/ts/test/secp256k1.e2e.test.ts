@@ -1,10 +1,4 @@
 /** secp256k1 (plain ECDSA) integration tests: the tests every scheme shares (`helpers.ts`). */
-import { SECP256K1, secp256k1CompressedPubkey, signMessageSecp256k1 } from "../src/index.js";
-import { describeScheme } from "./helpers.js";
+import { describeScheme, secp256k1Key } from "./helpers.js";
 
-const KEY = new Uint8Array(32);
-KEY[31] = 0x01;
-
-describeScheme("secp256k1", SECP256K1, secp256k1CompressedPubkey(KEY), (message) =>
-  signMessageSecp256k1(KEY, message)
-);
+describeScheme("secp256k1", secp256k1Key(new Uint8Array(32).fill(0x01)));

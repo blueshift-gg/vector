@@ -12,22 +12,6 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./scheme": {
-      "types": "./dist/scheme.d.ts",
-      "import": "./dist/scheme.js"
-    },
-    "./instructions": {
-      "types": "./dist/instructions.d.ts",
-      "import": "./dist/instructions.js"
-    },
-    "./message": {
-      "types": "./dist/message.d.ts",
-      "import": "./dist/message.js"
-    },
-    "./transaction": {
-      "types": "./dist/transaction.d.ts",
-      "import": "./dist/transaction.js"
-    },
     "./ed25519": {
       "types": "./dist/schemes/ed25519.d.ts",
       "import": "./dist/schemes/ed25519.js"
@@ -67,15 +51,15 @@
     "prepublishOnly": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@noble/curves": "^1.8.0",
-    "@noble/hashes": "^1.7.0",
-    "@noble/post-quantum": "^0.6.1"
+    "@noble/hashes": "^1.7.0"
   },
   "peerDependencies": {
     "@solana/web3.js": "^3.2.1"
   },
   "devDependencies": {
     "@blueshift-gg/solana-winternitz": "^0.3.0",
-    "@blueshift-gg/solana-xmss": "^0.1.0"
+    "@blueshift-gg/solana-xmss": "^0.1.0",
+    "@noble/curves": "^1.8.0",
+    "@noble/post-quantum": "^0.6.1"
   }
 }

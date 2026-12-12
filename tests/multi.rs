@@ -1,22 +1,21 @@
 //! Several signers in one `Advance`. Each signs the same message: the
 //! transaction without the `Verify`s, which hold the signatures.
 
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 use mollusk_svm::{result::types::TransactionProgramResult, Mollusk};
 use solana_account::Account;
 use solana_address::Address;
-use solana_instruction::Instruction;
+use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
-use vector_core::{
-    advance_message, create_advance_instructions, create_passthrough_instruction,
-    create_withdraw_subinstruction, ed25519_pubkey, find_vector_pda, AdvanceSigner,
-    PassthroughSigner, VectorError, ED25519,
+use solana_vector_sdk::{
+    create_withdraw_instruction, execute, find_vector_pda, Options, VectorError, VectorSigner,
 };
 
 use crate::common::{
-    build_vector_account, expected_advanced_data, mollusk, process_transaction,
-    sign_ed25519_advance, NONCE,
+    advance, build_vector_account, expected_advanced_data, mollusk, passthrough,
+    process_transaction, NONCE,
 };
+use crate::keys::{ed25519, ed25519_pubkey, ED25519};
 
 const FUNDS: u64 = 5_000_000_000;
 
@@ -36,14 +35,14 @@ impl World {
         let bob = SigningKey::from_bytes(&[2; 32]);
         let receiver = Address::new_unique();
         let mut accounts = vec![(receiver, Account::new(1_000_000, 0, &Address::default()))];
-        for (scheme, identity) in [
+        for (verifier, identity) in [
             (&ED25519, ed25519_pubkey(&alice).to_vec()),
             (&ED25519, ed25519_pubkey(&bob).to_vec()),
         ] {
-            let (vector, _) = find_vector_pda(scheme, &identity);
+            let (vector, _) = find_vector_pda(verifier, &identity);
             accounts.push((
                 vector,
-                build_vector_account(NONCE, scheme, &identity, FUNDS, &identity),
+                build_vector_account(NONCE, verifier, &identity, FUNDS, &identity),
             ));
         }
         Self {
@@ -56,9 +55,9 @@ impl World {
     }
 
     /// A `Passthrough` withdrawing `lamports` from the account to the receiver.
-    fn withdraw(&self, scheme: &Address, identity: &[u8], lamports: u64) -> Instruction {
-        let withdraw = create_withdraw_subinstruction(scheme, identity, &self.receiver, lamports);
-        create_passthrough_instruction(&[PassthroughSigner::vector(scheme, identity)], &[withdraw])
+    fn withdraw(&self, mut signer: VectorSigner, lamports: u64) -> Instruction {
+        let withdraw = create_withdraw_instruction(&signer.address(), &self.receiver, lamports);
+        passthrough(&[signer.at(NONCE)], &[withdraw])
     }
 
     /// Alice and Bob sign one `Advance`; each then withdraws from their own
@@ -70,34 +69,19 @@ impl World {
 
     /// [`Self::alice_and_bob`], good through slot `valid_until`.
     fn alice_and_bob_until(&self, valid_until: u64) -> (Vec<Instruction>, [u8; 32]) {
-        let alice = ed25519_pubkey(&self.alice);
-        let bob = ed25519_pubkey(&self.bob);
-        let post = [
-            self.withdraw(&ED25519, &alice, 1_000_000_000),
-            self.withdraw(&ED25519, &bob, 2_000_000_000),
+        let (mut alice, mut bob) = (ed25519(&self.alice), ed25519(&self.bob));
+        let after = [
+            self.withdraw(ed25519(&self.alice), 1_000_000_000),
+            self.withdraw(ed25519(&self.bob), 2_000_000_000),
         ];
-        let message = advance_message(
-            &[
-                (AdvanceSigner::new(&ED25519, &alice), NONCE),
-                (AdvanceSigner::new(&ED25519, &bob), NONCE),
-            ],
-            &[],
-            &post,
-            None,
-            Some(valid_until),
-        );
-        let alice_signature = self.alice.sign(&vector_core::signed(&message)).to_bytes();
-        let bob_signature = self.bob.sign(&vector_core::signed(&message)).to_bytes();
-        let mut transaction = create_advance_instructions(
-            &message,
-            &[
-                (AdvanceSigner::new(&ED25519, &alice), &alice_signature[..]),
-                (AdvanceSigner::new(&ED25519, &bob), &bob_signature[..]),
-            ],
-            Some(valid_until),
-        );
-        transaction.extend(post);
-        (transaction, message)
+        let options = Options {
+            after: &after,
+            valid_until: Some(valid_until),
+            ..Options::default()
+        };
+        let signers = &mut [alice.at(NONCE), bob.at(NONCE)];
+        let executed = execute(signers, &Address::new_unique(), &[], &options).unwrap();
+        (executed.instructions, executed.next_nonce)
     }
 
     fn run(
@@ -105,12 +89,7 @@ impl World {
         transaction: &[Instruction],
         accounts: &[(Address, Account)],
     ) -> (TransactionProgramResult, Vec<(Address, Account)>) {
-        let result = process_transaction(
-            &self.mollusk,
-            &transaction.iter().collect::<Vec<_>>(),
-            accounts,
-            &[],
-        );
+        let result = process_transaction(&self.mollusk, transaction, accounts, &[]);
         (result.program_result, result.resulting_accounts)
     }
 
@@ -120,7 +99,7 @@ impl World {
         let mut accounts = self.accounts.clone();
         for meta in transaction.iter().flat_map(|ix| &ix.accounts) {
             let known = accounts.iter().any(|(key, _)| *key == meta.pubkey);
-            let builtin = [vector_core::INSTRUCTIONS_SYSVAR_ID, vector_core::PROGRAM_ID];
+            let builtin = [solana_instructions_sysvar::ID, solana_vector_sdk::ID];
             if !known && !builtin.contains(&meta.pubkey) {
                 accounts.push((meta.pubkey, Account::default()));
             }
@@ -173,7 +152,7 @@ fn two_schemes_sign_one_advance() {
 fn one_signers_nonce_moving_voids_the_transaction_for_every_signer() {
     let world = World::new();
     let (transaction, _) = world.alice_and_bob();
-    let alone = sign_ed25519_advance(&world.alice, &NONCE, &[], &[], None, None);
+    let alone = advance(&mut [ed25519(&world.alice).at(NONCE)], &[]).instructions;
     let (result, moved) = world.run(&alone, &world.accounts);
     assert_eq!(result, TransactionProgramResult::Success);
 
@@ -218,7 +197,7 @@ fn every_change_to_the_transaction_is_rejected() {
             // A transaction has one writable flag per address, not per
             // instruction, and the runtime ignores it for sysvars and programs.
             let key = transaction[i].accounts[account].pubkey;
-            if ![vector_core::INSTRUCTIONS_SYSVAR_ID, vector_core::PROGRAM_ID].contains(&key) {
+            if ![solana_instructions_sysvar::ID, solana_vector_sdk::ID].contains(&key) {
                 let mut changed = transaction.clone();
                 let writable = changed
                     .iter()
@@ -283,20 +262,21 @@ fn advance_errors() {
 
     // Called from inside another instruction, where the instruction list is
     // not the caller's.
-    let alice = ed25519_pubkey(&world.alice);
-    let outer = create_passthrough_instruction(
-        &[PassthroughSigner::vector(&ED25519, &alice)],
-        &[transaction[ADVANCE].clone()],
-    );
-    let mut by_cpi = sign_ed25519_advance(
-        &world.alice,
-        &NONCE,
-        &[],
-        std::slice::from_ref(&outer),
-        None,
-        None,
-    );
-    by_cpi.push(outer);
+    // Any instruction signed by Alice's account, made into the `Advance`.
+    let mut outer = world.withdraw(ed25519(&world.alice), 1);
+    let called = &transaction[ADVANCE];
+    outer.accounts.truncate(2);
+    outer
+        .accounts
+        .push(AccountMeta::new_readonly(called.program_id, false));
+    outer.accounts.extend(called.accounts.iter().cloned());
+    outer.data.truncate(4);
+    outer.data.push(called.accounts.len() as u8);
+    outer
+        .data
+        .extend_from_slice(&(called.data.len() as u16).to_le_bytes());
+    outer.data.extend_from_slice(&called.data);
+    let by_cpi = advance(&mut [ed25519(&world.alice).at(NONCE)], &[outer]).instructions;
     assert_eq!(
         world.run(&by_cpi, &world.accounts).0,
         failure(2, VectorError::NotTopLevel.into())
@@ -322,17 +302,9 @@ fn advance_refuses_verifies_in_another_order_than_its_signers() {
 #[test]
 fn passthrough_without_its_account_in_an_advance_is_rejected() {
     let world = World::new();
-    let bob = ed25519_pubkey(&world.bob);
-    let take_from_bob = world.withdraw(&ED25519, &bob, 2_000_000_000);
-    let mut transaction = sign_ed25519_advance(
-        &world.alice,
-        &NONCE,
-        &[],
-        std::slice::from_ref(&take_from_bob),
-        None,
-        None,
-    );
-    transaction.push(take_from_bob);
+    let take_from_bob = world.withdraw(ed25519(&world.bob), 2_000_000_000);
+    let mut alice = ed25519(&world.alice);
+    let transaction = advance(&mut [alice.at(NONCE)], &[take_from_bob]).instructions;
     assert_eq!(
         world.run(&transaction, &world.accounts).0,
         TransactionProgramResult::Failure(2, VectorError::NotAdvanced.into())

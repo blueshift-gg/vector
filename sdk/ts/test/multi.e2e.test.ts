@@ -10,56 +10,42 @@ import {
   Connection,
   Keypair,
   SystemProgram,
-  TransactionInstruction,
 } from "@solana/web3.js";
 import {
-  ED25519,
-  FALCON512,
-  SECP256K1,
-  EIP191,
   NONCE_ACCOUNT_LEN,
   PROGRAM_ID,
-  advanceMessage,
-  signedNonce,
-  createInitializeInstruction,
-  falcon512Identity,
-  falcon512Keygen,
-  signMessageFalcon512,
+  createCloseNonceInstruction,
   createInitializeNonceInstruction,
-  createAdvanceInstructions,
-  createPassthroughInstruction,
-  createWithdrawSubinstruction,
-  createCloseNonceSubinstruction,
-  signAdvanceInstructions,
-  ed25519Identity,
-  secp256k1CompressedPubkey,
-  eip191EthAddress,
-  signMessageEd25519,
-  signMessageSecp256k1,
-  signMessageEip191,
-  fetchVectorAccount,
+  createWithdrawInstruction,
+  execute,
   fetchNonceAccount,
-  findVectorPda,
+  fetchVectorAccount,
+  initialize,
 } from "../src/index.js";
-import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
+import {
+  RPC_URL,
+  WS_URL,
+  FEE_PAYER_SEED,
+  ed25519Key,
+  ethereumKey,
+  falcon512Key,
+  lamports,
+  secp256k1Key,
+  sendTx,
+} from "./helpers.js";
 
 // Keys of their own, so these accounts are not the other files'.
-const ALICE_KEY = new Uint8Array(32).fill(0x61);
-const BOB_KEY = new Uint8Array(32).fill(0x62);
-const CAROL_KEY = new Uint8Array(32).fill(0x63);
-const ALICE = ed25519Identity(ALICE_KEY);
-const BOB = secp256k1CompressedPubkey(BOB_KEY);
-const CAROL = eip191EthAddress(CAROL_KEY);
-const DAVE_KP = falcon512Keygen(new Uint8Array(48).fill(0x64));
-const DAVE = falcon512Identity(DAVE_KP.publicKey);
+const ALICE = ed25519Key(new Uint8Array(32).fill(0x61));
+const BOB = secp256k1Key(new Uint8Array(32).fill(0x62));
+const CAROL = ethereumKey(new Uint8Array(32).fill(0x63));
+const DAVE = falcon512Key(new Uint8Array(48).fill(0x64));
 
 describe("vector-multi", () => {
   let connection: Connection;
   let feePayer: Keypair;
   let nonceAccount: Keypair;
-  const [alicePda] = findVectorPda(ED25519, ALICE);
-  const [bobPda] = findVectorPda(SECP256K1, BOB);
-  const [carolPda] = findVectorPda(EIP191, CAROL);
+  const [alice, bob, carol, dave] = [ALICE, BOB, CAROL, DAVE].map((signer) => signer.address);
+  const nonceOf = async (vector: PublicKey) => (await fetchVectorAccount(connection, vector)).nonce;
 
   beforeAll(async () => {
     connection = new Connection(RPC_URL, { commitment: "confirmed", wsEndpoint: WS_URL });
@@ -75,10 +61,8 @@ describe("vector-multi", () => {
     await sendTx(
       connection,
       [
-        createInitializeInstruction(feePayer.publicKey, ED25519, ALICE),
-        createInitializeInstruction(feePayer.publicKey, SECP256K1, BOB),
-        createInitializeInstruction(feePayer.publicKey, EIP191, CAROL),
-        ...[alicePda, bobPda].map((toPubkey) =>
+        ...[ALICE, BOB, CAROL].flatMap((signer) => initialize(feePayer.publicKey, signer)),
+        ...[alice, bob].map((toPubkey) =>
           SystemProgram.transfer({ fromPubkey: feePayer.publicKey, toPubkey, lamports: 5_000_000 })
         )
       ],
@@ -96,12 +80,12 @@ describe("vector-multi", () => {
           lamports: rent,
           programId: PROGRAM_ID,
         }),
-        createInitializeNonceInstruction(nonceAccount.publicKey, alicePda)
+        createInitializeNonceInstruction(nonceAccount.publicKey, alice)
       ],
       [feePayer, nonceAccount]
     );
     const nonce = await fetchNonceAccount(connection, nonceAccount.publicKey);
-    expect(nonce.vector.toBase58()).toBe(alicePda.toBase58());
+    expect(nonce.vector.toBase58()).toBe(alice.toBase58());
 
     // A nonce account signs from the slot after the one it was created in.
     while (BigInt(await connection.getSlot("confirmed")) <= nonce.created) {
@@ -109,116 +93,82 @@ describe("vector-multi", () => {
     }
   });
 
-  test("three schemes sign one advance; one passthrough spends two vectors", async () => {
-    const [alice, bob, carol] = await Promise.all([
-      fetchVectorAccount(connection, ED25519, ALICE),
-      fetchVectorAccount(connection, SECP256K1, BOB),
-      fetchVectorAccount(connection, EIP191, CAROL),
-    ]);
-    const nonce = await fetchNonceAccount(connection, nonceAccount.publicKey);
-
-    const passthrough = createPassthroughInstruction(
-      [
-        { scheme: ED25519, identity: ALICE },
-        { scheme: SECP256K1, identity: BOB },
+  test("three schemes sign one transaction, which spends two accounts", async () => {
+    const before = await Promise.all([alice, bob, carol].map(nonceOf));
+    const { nonce } = await fetchNonceAccount(connection, nonceAccount.publicKey);
+    const spend = await execute({
+      // Alice over her nonce account.
+      signers: [
+        {
+          signer: ALICE,
+          nonce: before[0],
+          nonceAccount: { address: nonceAccount.publicKey, nonce },
+        },
+        { signer: BOB, nonce: before[1] },
+        { signer: CAROL, nonce: before[2] },
       ],
-      [
-        createWithdrawSubinstruction(ED25519, ALICE, feePayer.publicKey, 1_000n),
-        createWithdrawSubinstruction(SECP256K1, BOB, feePayer.publicKey, 2_000n),
-      ]
-    );
-    // Each with the nonce it signs over: Alice over her nonce account.
-    const signers = [
-      {
-        scheme: ED25519,
-        identity: ALICE,
-        nonceAccount: nonceAccount.publicKey,
-        nonce: signedNonce(nonce.nonce, alice.nonce),
-      },
-      { scheme: SECP256K1, identity: BOB, nonce: bob.nonce },
-      { scheme: EIP191, identity: CAROL, nonce: carol.nonce },
-    ];
-    // The one message every key signs.
-    const message = advanceMessage(signers, [], [passthrough], feePayer.publicKey);
-    // Each signer's `Verify`, where its verifier checks its signature, then
-    // the advance.
-    const advance = createAdvanceInstructions(message, [
-      { ...signers[0], signature: signMessageEd25519(ALICE_KEY, message) },
-      { ...signers[1], signature: signMessageSecp256k1(BOB_KEY, message) },
-      { ...signers[2], signature: signMessageEip191(CAROL_KEY, message) },
-    ]);
+      feePayer: feePayer.publicKey,
+      instructions: [
+        createWithdrawInstruction(alice, feePayer.publicKey, 1_000n),
+        createWithdrawInstruction(bob, feePayer.publicKey, 2_000n),
+      ],
+    });
 
-    const transaction: TransactionInstruction[] = [...advance, passthrough];
-    const balance = async (address: PublicKey) =>
-      Number((await connection.getAccountInfo(address))!.lamports);
-    const [aliceBefore, bobBefore] = [await balance(alicePda), await balance(bobPda)];
-    await sendTx(connection, [...transaction], [feePayer]);
+    const balances = await Promise.all([alice, bob].map((v) => lamports(connection, v)));
+    await sendTx(connection, spend.instructions, [feePayer]);
 
     // Every signer moved to the message: Alice's nonce account, not her vector.
-    expect((await fetchNonceAccount(connection, nonceAccount.publicKey)).nonce).toEqual(message);
-    expect((await fetchVectorAccount(connection, ED25519, ALICE)).nonce).toEqual(alice.nonce);
-    expect((await fetchVectorAccount(connection, SECP256K1, BOB)).nonce).toEqual(message);
-    expect((await fetchVectorAccount(connection, EIP191, CAROL)).nonce).toEqual(message);
-    expect(await balance(alicePda)).toBe(aliceBefore - 1_000);
-    expect(await balance(bobPda)).toBe(bobBefore - 2_000);
+    expect((await fetchNonceAccount(connection, nonceAccount.publicKey)).nonce).toEqual(spend.nextNonce);
+    expect(await nonceOf(alice)).toEqual(before[0]);
+    expect(await nonceOf(bob)).toEqual(spend.nextNonce);
+    expect(await nonceOf(carol)).toEqual(spend.nextNonce);
+    expect(await lamports(connection, alice)).toBe(balances[0] - 1_000);
+    expect(await lamports(connection, bob)).toBe(balances[1] - 2_000);
 
     // Sent again, the message is another: every nonce in it moved.
-    await expect(
-      sendTx(connection, [...transaction], [feePayer])
-    ).rejects.toThrow();
+    await expect(sendTx(connection, spend.instructions, [feePayer])).rejects.toThrow();
   });
 
   test("the vector closes its nonce account", async () => {
-    const { nonce } = await fetchVectorAccount(connection, ED25519, ALICE);
-    const close = createPassthroughInstruction([{ scheme: ED25519, identity: ALICE }], [
-      createCloseNonceSubinstruction(ED25519, ALICE, nonceAccount.publicKey, feePayer.publicKey),
-    ]);
-    const advance = signAdvanceInstructions(
-      { scheme: ED25519, identity: ALICE, nonce },
-      (message) => signMessageEd25519(ALICE_KEY, message),
-      [],
-      [close],
-      feePayer.publicKey
-    );
-    await sendTx(connection, [...advance, close], [feePayer]);
+    const { instructions } = await execute({
+      signers: [{ signer: ALICE, nonce: await nonceOf(alice) }],
+      feePayer: feePayer.publicKey,
+      instructions: [
+        createCloseNonceInstruction(alice, nonceAccount.publicKey, feePayer.publicKey),
+      ],
+    });
+    await sendTx(connection, instructions, [feePayer]);
     expect(await connection.getAccountInfo(nonceAccount.publicKey)).toBeNull();
-    expect(await connection.getAccountInfo(alicePda)).not.toBeNull();
+    expect(await connection.getAccountInfo(alice)).not.toBeNull();
   });
 
   // A V1 transaction's compute limit is in its message, not an instruction:
   // no signer signs it, so the same signatures land under any limit that
   // covers them. Ed25519, secp256k1 and Falcon-512 take about 300K.
   test("Falcon-512 with other signers: the compute limit is not signed", async () => {
-    await sendTx(connection, [createInitializeInstruction(feePayer.publicKey, FALCON512, DAVE)], [feePayer]);
-    const [davePda] = findVectorPda(FALCON512, DAVE);
-    const [alice, bob, dave] = await Promise.all([
-      fetchVectorAccount(connection, ED25519, ALICE),
-      fetchVectorAccount(connection, SECP256K1, BOB),
-      fetchVectorAccount(connection, FALCON512, DAVE),
-    ]);
-    const signers = [
-      { scheme: ED25519, identity: ALICE, nonce: alice.nonce },
-      { scheme: SECP256K1, identity: BOB, nonce: bob.nonce },
-      { scheme: FALCON512, identity: DAVE, nonce: dave.nonce },
-    ];
-    const message = advanceMessage(signers, [], [], feePayer.publicKey);
-    const advance = createAdvanceInstructions(message, [
-      { ...signers[0], signature: signMessageEd25519(ALICE_KEY, message) },
-      { ...signers[1], signature: signMessageSecp256k1(BOB_KEY, message) },
-      { ...signers[2], signature: signMessageFalcon512(DAVE_KP, message) },
-    ]);
+    await sendTx(connection, initialize(feePayer.publicKey, DAVE), [feePayer]);
+    const before = await nonceOf(dave);
+    const { instructions, nextNonce } = await execute({
+      signers: [
+        { signer: ALICE, nonce: await nonceOf(alice) },
+        { signer: BOB, nonce: await nonceOf(bob) },
+        { signer: DAVE, nonce: before },
+      ],
+      feePayer: feePayer.publicKey,
+      instructions: [],
+    });
 
     // Too little: it fails, and nothing moves.
     await expect(
-      sendTx(connection, advance, [feePayer], { computeUnitLimit: 200_000 })
+      sendTx(connection, instructions, [feePayer], { computeUnitLimit: 200_000 })
     ).rejects.toThrow();
-    expect((await fetchVectorAccount(connection, FALCON512, DAVE)).nonce).toEqual(dave.nonce);
+    expect(await nonceOf(dave)).toEqual(before);
 
-    // The same advance, with room: it lands.
-    const signature = await sendTx(connection, advance, [feePayer], {
+    // The same signatures, with room: they land.
+    const signature = await sendTx(connection, instructions, [feePayer], {
       computeUnitLimit: 400_000,
     });
-    expect((await fetchVectorAccount(connection, FALCON512, DAVE)).nonce).toEqual(message);
+    expect(await nonceOf(dave)).toEqual(nextNonce);
     const landed = await connection.getTransaction(signature, {
       commitment: "confirmed",
       maxSupportedTransactionVersion: 1,

@@ -475,18 +475,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "brine-ed25519"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "536f8bb9c3ff933cec479bc6e2e109326aa0740a1bb24ac6064d142f85ae6195"
-dependencies = [
- "curve25519-dalek",
- "sha2 0.10.9",
- "solana-address 2.9.0",
- "solana-program-error",
-]
-
-[[package]]
 name = "bs58"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -568,12 +556,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 
 [[package]]
-name = "cmov"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f88a43d011fc4a6876cb7344703e297c71dda42494fee094d5f7c76bf13f746"
-
-[[package]]
 name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -603,12 +585,6 @@ name = "constant_time_eq"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
-
-[[package]]
-name = "cpubits"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
 
 [[package]]
 name = "cpufeatures"
@@ -647,17 +623,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crypto-bigint"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42a0d26b245348befa0c121944541476763dcc46ede886c88f9d12e1697d27c3"
-dependencies = [
- "cpubits",
- "ctutils",
- "num-traits",
-]
-
-[[package]]
 name = "crypto-common"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -665,15 +630,6 @@ checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array",
  "typenum",
-]
-
-[[package]]
-name = "ctutils"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d5515a3834141de9eafb9717ad39eea8247b5674e6066c404e8c4b365d2a29e"
-dependencies = [
- "cmov",
 ]
 
 [[package]]
@@ -856,7 +812,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5e6043086bf7973472e0c7dff2142ea0b680d30e18d9cc40f267efbf222bd47"
 dependencies = [
  "base16ct",
- "crypto-bigint 0.5.5",
+ "crypto-bigint",
  "digest 0.10.7",
  "ff",
  "generic-array",
@@ -2536,14 +2492,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "solana-ml-dsa"
-version = "0.2.0"
-source = "git+https://github.com/blueshift-gg/solana-ml-dsa?rev=5a9aec2#5a9aec2807e35b76722894cb6c93c11a219c6d3a"
-dependencies = [
- "solana-shake",
-]
-
-[[package]]
 name = "solana-msg"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2577,25 +2525,6 @@ dependencies = [
  "solana-hash",
  "solana-nonce",
  "solana-sdk-ids",
-]
-
-[[package]]
-name = "solana-nostd-keccak"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51d95177d5c06c6003e5ef509ac4a2daf0f863f5997230848e35a32ee2c91010"
-dependencies = [
- "sha3",
-]
-
-[[package]]
-name = "solana-nostd-secp256k1-recover"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b03f149b0d2eba4514f4444b7300ea65ee23f509b10417e13799517c28c2ebc"
-dependencies = [
- "k256",
- "solana-program-error",
 ]
 
 [[package]]
@@ -2804,28 +2733,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
-]
-
-[[package]]
-name = "solana-secp256k1"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0675ad548c832e19f920da37e088b5840426a531e633636b9bc6842fa0faf6b0"
-dependencies = [
- "crypto-bigint 0.7.3",
- "solana-nostd-secp256k1-recover",
- "solana-program-error",
-]
-
-[[package]]
-name = "solana-secp256k1-ecdsa"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "281a731b503681d09ae7f0710f625c004a521fc2b02fbf199f4d1f6171bfc671"
-dependencies = [
- "solana-nostd-sha256",
- "solana-program-error",
- "solana-secp256k1",
 ]
 
 [[package]]
@@ -3223,6 +3130,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "solana-vector-sdk"
+version = "2.0.0"
+dependencies = [
+ "pinocchio",
+ "sha2 0.10.9",
+ "solana-address 2.9.0",
+ "solana-instruction 3.5.1",
+ "solana-instructions-sysvar 3.0.0",
+ "solana-vector-verifier",
+]
+
+[[package]]
+name = "solana-vector-testing"
+version = "2.0.0"
+dependencies = [
+ "mollusk-svm",
+ "mollusk-svm-programs-token",
+ "sha2 0.10.9",
+ "solana-account",
+ "solana-address 2.9.0",
+ "solana-instruction 3.5.1",
+ "solana-program-option",
+ "solana-program-pack",
+ "solana-vector-sdk",
+ "spl-token-interface",
+]
+
+[[package]]
+name = "solana-vector-verifier"
+version = "2.0.0"
+dependencies = [
+ "pinocchio",
+ "solana-nostd-sha256",
+]
+
+[[package]]
 name = "solana-winternitz"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3484,82 +3427,8 @@ dependencies = [
  "pinocchio-system",
  "solana-address 2.9.0",
  "solana-nostd-sha256",
- "vector-verifier",
-]
-
-[[package]]
-name = "vector-core"
-version = "2.0.0"
-dependencies = [
- "ed25519-dalek",
- "k256",
- "pinocchio",
- "sha2 0.10.9",
- "sha3",
- "solana-address 2.9.0",
- "solana-instruction 3.5.1",
- "solana-instructions-sysvar 3.0.0",
- "vector",
- "vector-ed25519",
- "vector-eip191",
- "vector-falcon512",
- "vector-mldsa44",
- "vector-secp256k1",
- "vector-verifier",
- "vector-winternitz",
- "vector-xmss",
-]
-
-[[package]]
-name = "vector-ed25519"
-version = "2.0.0"
-dependencies = [
- "brine-ed25519",
- "pinocchio",
- "solana-address 2.9.0",
- "vector-verifier",
-]
-
-[[package]]
-name = "vector-eip191"
-version = "2.0.0"
-dependencies = [
- "libsecp256k1",
- "pinocchio",
- "solana-address 2.9.0",
- "solana-nostd-keccak",
- "vector-verifier",
-]
-
-[[package]]
-name = "vector-falcon512"
-version = "2.0.0"
-dependencies = [
- "pinocchio",
- "solana-address 2.9.0",
- "solana-falcon512",
- "vector-verifier",
-]
-
-[[package]]
-name = "vector-mldsa44"
-version = "2.0.0"
-dependencies = [
- "pinocchio",
- "solana-address 2.9.0",
- "solana-ml-dsa",
- "vector-verifier",
-]
-
-[[package]]
-name = "vector-secp256k1"
-version = "2.0.0"
-dependencies = [
- "pinocchio",
- "solana-address 2.9.0",
- "solana-secp256k1",
- "solana-secp256k1-ecdsa",
- "vector-verifier",
+ "solana-vector-sdk",
+ "solana-vector-verifier",
 ]
 
 [[package]]
@@ -3570,61 +3439,25 @@ dependencies = [
  "fips204",
  "k256",
  "mollusk-svm",
- "mollusk-svm-programs-token",
  "pqcrypto-falcon",
  "pqcrypto-traits",
  "serde_json",
  "sha2 0.10.9",
+ "sha3",
  "solana-account",
+ "solana-account-info",
  "solana-address 2.9.0",
+ "solana-falcon512",
  "solana-instruction 3.5.1",
- "solana-ml-dsa",
+ "solana-instructions-sysvar 3.0.0",
  "solana-program-error",
- "solana-program-option",
- "solana-program-pack",
  "solana-program-runtime",
  "solana-system-interface",
+ "solana-vector-sdk",
+ "solana-vector-testing",
  "solana-winternitz",
  "solana-xmss",
- "spl-token-interface",
  "tempfile",
- "vector",
- "vector-core",
- "vector-ed25519",
- "vector-falcon512",
- "vector-mldsa44",
- "vector-winternitz",
- "vector-xmss",
-]
-
-[[package]]
-name = "vector-verifier"
-version = "2.0.0"
-dependencies = [
- "pinocchio",
- "solana-nostd-sha256",
-]
-
-[[package]]
-name = "vector-winternitz"
-version = "2.0.0"
-dependencies = [
- "pinocchio",
- "solana-address 2.9.0",
- "solana-nostd-sha256",
- "solana-winternitz",
- "vector-verifier",
-]
-
-[[package]]
-name = "vector-xmss"
-version = "2.0.0"
-dependencies = [
- "pinocchio",
- "solana-address 2.9.0",
- "solana-nostd-sha256",
- "solana-xmss",
- "vector-verifier",
 ]
 
 [[package]]

@@ -4,28 +4,25 @@ use pinocchio::{
     AccountView, ProgramResult,
 };
 use solana_nostd_sha256::hashv;
-use vector_verifier::Entry;
+use solana_vector_verifier::Entry;
 
 use crate::{
-    error::VectorError,
     instructions::{
         check_account_owner, is_account, is_nonce_account, top_level_only, validate_nonce_account,
     },
     state::{NonceAccount, VectorAccount},
+    VectorError,
 };
 
 /// Length of `Advance` data: `valid_until`, a slot (u64 LE).
 pub const VALID_UNTIL_LEN: usize = 8;
-
-/// A `valid_until` that never expires.
-pub const NEVER_EXPIRES: u64 = u64::MAX;
 
 /// # Advance
 ///
 /// Check that every listed account signed this transaction, and move each to
 /// its next nonce. It checks no signature itself: the instructions right
 /// before it are the verifiers' `Verify`s, one for each signer, in order (see
-/// [`vector_verifier`]). It runs no CPI: pair it with `Passthrough`.
+/// [`solana_vector_verifier`]). It runs no CPI: pair it with `Passthrough`.
 ///
 /// A signer's nonce is its vector account's. If one of its nonce accounts is
 /// listed right after it, it signs over that one instead, as [`NonceAccount`]
@@ -91,7 +88,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Advance<'a> {
 }
 
 impl<'a> Advance<'a> {
-    pub const DISCRIMINATOR: &'a u8 = &0;
+    pub const DISCRIMINATOR: &'a u8 = &(crate::VectorInstruction::Advance as u8);
 
     pub fn process(&mut self) -> ProgramResult {
         // Validates the slot, before anything is hashed, so an expired

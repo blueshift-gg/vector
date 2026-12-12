@@ -3,9 +3,9 @@ name = "vector-tests"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Mollusk integration tests for the Vector program and its verifiers"
+description = "Tests of the Vector program"
 publish = false
-# The Agave 4.3 crates the test runtime is built from.
+# What the test runtime needs.
 rust-version = "1.97.1"
 
 [lib]
@@ -13,32 +13,26 @@ path = "lib.rs"
 
 # Every module is a test.
 [dev-dependencies]
+solana-vector-sdk = { workspace = true, features = ["client"] }
+solana-vector-testing = { workspace = true }
+solana-instructions-sysvar = "3.0.0"
 sha2 = "0.10"
-vector = { path = "../programs/vector", features = ["no-entrypoint"] }
-vector-core = { path = "../crates/core" }
-vector-ed25519 = { path = "../programs/ed25519", features = ["no-entrypoint"] }
-vector-mldsa44 = { path = "../programs/mldsa44", features = ["no-entrypoint"] }
-vector-falcon512 = { path = "../programs/falcon512", features = ["no-entrypoint"] }
-vector-winternitz = { path = "../programs/winternitz", features = ["no-entrypoint"] }
-vector-xmss = { path = "../programs/xmss", features = ["no-entrypoint"] }
+sha3 = "0.10"
 mollusk-svm = "0.16.0"
-mollusk-svm-programs-token = "0.16.0"
 # For a verifier the tests run themselves, in `initialize.rs`.
 solana-program-runtime = "4.3.0"
 solana-account = "4.3.1"
+solana-account-info = "3.1"
 solana-address = { workspace = true, features = ["curve25519"] }
 solana-instruction = { workspace = true }
 solana-program-error = "3.0"
-solana-program-option = "3.1"
-solana-program-pack = "3.1"
-spl-token-interface = "2.0"
 solana-system-interface = { version = "3.3", features = ["bincode"] }
 k256 = { version = "0.13", features = ["ecdsa"] }
 ed25519-dalek = "=2.1.1"
 fips204 = "0.4"
-solana-ml-dsa = { workspace = true }
-solana-winternitz = { workspace = true, features = ["sign"] }
-solana-xmss = { workspace = true, features = ["sign"] }
+solana-falcon512 = "0.2.1"
+solana-winternitz = { version = "0.3.0", features = ["sign"] }
+solana-xmss = { version = "0.1.0", features = ["sign"] }
 tempfile = "3"
 serde_json = "1"
 pqcrypto-falcon = "0.4"
