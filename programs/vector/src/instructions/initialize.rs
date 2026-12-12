@@ -30,6 +30,10 @@ use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
 /// nothing. Until then the account's nonce is zero, so
 /// nothing acts for it (see [`VectorAccount::is_initialized`]).
 ///
+/// Idempotent: the calls that register a key land whoever sent some first, and
+/// one on a complete account changes nothing. Another verifier or another key
+/// than the account was created with is refused.
+///
 /// > Create the account at the address derived from the verifier and the
 /// >   key, holding the key. Or take one whose identity is not complete
 /// > Append what the verifier returns, while the account can still grow
@@ -46,8 +50,7 @@ use crate::state::{latest_slot_hash, VectorAccount, VECTOR_SEED};
 ///
 /// Parameters:
 ///
-/// - key: as the verifier reads it. On a later call, none or the same key:
-///   so the calls that register a key all land, whoever sent some first
+/// - key: as the verifier reads it. On a later call, none or the same key
 ///
 /// Account Checks:
 /// - Vector: at the address derived from the verifier and the key, or
@@ -100,8 +103,7 @@ impl<'a> Initialize<'a> {
         if self.vector.owned_by(&crate::ID) {
             // Validates the vector account. It exists, so it is continued only
             // with the verifier it was created with, and with no key or the
-            // one it was created with: a registration someone else started
-            // still lands.
+            // one it was created with.
 
             // SAFETY: Scoped immutable borrow of the vector account data. No
             // other borrow of account data is alive.
@@ -113,8 +115,8 @@ impl<'a> Initialize<'a> {
                 return Err(ProgramError::InvalidInstructionData);
             }
 
-            // A complete account is left as it is: a registration someone
-            // else finished still lands, and changes nothing.
+            // A complete account is left as it is: the instruction is
+            // idempotent.
             if waiting.is_initialized() {
                 return Ok(());
             }

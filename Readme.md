@@ -175,7 +175,7 @@ Each `Expand` computes one of the prepared key's twenty polynomials, 1,024 bytes
 
 Nothing off chain computes the prepared key, and no one can store another: every byte after the public key is the verifier's answer about the bytes before it.
 
-Registration takes about 1.14M CU, so a compute limit of 1,400,000, the default, and an advance about 262K CU. The account is 21,968 bytes, and its rent 0.154 SOL. Both need a [V1 transaction](#transactions), as every Vector transaction is by default.
+Registration takes about 1.15M CU, so a compute limit of 1,400,000, the default, and an advance about 262K CU. The account is 21,968 bytes, and its rent 0.154 SOL. Both need a [V1 transaction](#transactions), as every Vector transaction is by default.
 
 ### Winternitz and XMSS
 
@@ -424,7 +424,9 @@ accounts: [payer, vector, system_program, verifier]
 data:     [2]
 ```
 
-The runtime lets an account grow by 10,240 bytes an instruction, so a call stops asking when the account cannot take another 1,024, and the next goes on from the account's length. Each leaves the account holding the rent of its length then, from that call's payer. The calls can share a transaction or not, and anyone can send any of them: they can only add what the verifier returns. So someone who opens the account of a key they know, or finishes it, changes nothing: the owner's own calls still land, and one on a complete account leaves it as it is. The verifier is the one the account was created with, on every call; return data counts only if that verifier set it.
+The runtime lets an account grow by 10,240 bytes an instruction, so a call stops asking when the account cannot take another 1,024, and the next goes on from the account's length. Each leaves the account holding the rent of its length then, from that call's payer. The calls can share a transaction or not, and anyone can send any of them: they can only add what the verifier returns. Return data counts only if the account's verifier set it.
+
+`Initialize` is idempotent, like the associated token program's `CreateIdempotent`: a call on a complete account succeeds and leaves it as it is. So a registration can be sent again after a lost confirmation, and it still lands when someone else opened or finished the account first. A call with another verifier than the account was created with is refused (`IncorrectProgramId`), and so is one with another key (`InvalidInstructionData`).
 
 Until the verifier has returned nothing the account has no nonce (the field is zero), so it is not a vector account yet: nothing advances, acts for or closes it. A nonce is always a SHA-256, so no account that is whole has a zero one.
 
