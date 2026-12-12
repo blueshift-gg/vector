@@ -1,7 +1,7 @@
 //! `Initialize`: the account is created with a key, and the verifier is
 //! asked what follows it. The scheme does not matter here: the program
 //! stores any key for any verifier. Ed25519's adds nothing, so its account
-//! is complete in one call; `tests/mldsa44.rs` runs the one scheme whose
+//! is complete in one call; `vector-mldsa44` tests the one scheme whose
 //! verifier adds to the key, over several.
 
 use ed25519_dalek::SigningKey;
@@ -300,7 +300,7 @@ fn initialize_refuses_return_data_its_verifier_did_not_set() {
 /// An account whose identity is still being written has no nonce, so it is
 /// not a vector account: nothing acts for it. Here it already holds a whole
 /// Ed25519 key, and a signature of that key its verifier accepts.
-/// `tests/mldsa44.rs` has the same of an account the program left
+/// `vector-mldsa44` has the same of an account the program left
 /// unfinished.
 #[test]
 fn an_unfinished_account_acts_for_no_one() {

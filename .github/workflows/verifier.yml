@@ -1,0 +1,35 @@
+# What every verifier's repository runs: a workspace with its program in
+# `program/`.
+name: Verifier CI
+
+on:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+  AGAVE_VERSION: v4.4.1
+
+jobs:
+  verifier:
+    name: lint, build, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Install Agave
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/$AGAVE_VERSION/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      # A frame over 4 KiB is only a build warning, and Mollusk runs without
+      # the stack gaps that turn it into an access violation on a validator.
+      - name: build-sbf (v0, no frame overflow)
+        run: |
+          set -o pipefail
+          cargo build-sbf --arch v0 --manifest-path program/Cargo.toml 2>&1 | tee build.log
+          ! grep -q 'overflows the maximum allowed frame space' build.log
+      - run: cargo test --locked --workspace

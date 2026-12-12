@@ -8,7 +8,7 @@
  * are `["vector", sha256(verifier || identity)]`.
  *
  * This entry point knows no verifier: everything here takes a verifier's
- * address, and treats them all alike. Each scheme of this repository is an
+ * address, and treats them all alike. Each scheme with a client here is an
  * entry point of its own, which pulls in only that scheme's crypto:
  *
  * ```ts
