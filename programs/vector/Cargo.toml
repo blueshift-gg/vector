@@ -9,9 +9,6 @@ description = "Vector — the signing program, one binary for every verifier"
 [lib]
 crate-type = ["cdylib", "lib"]
 
-[features]
-no-entrypoint = []
-
 [dependencies]
 pinocchio = { workspace = true, features = ["account-resize", "cpi"] }
 pinocchio-system = { workspace = true, features = ["account-resize"] }

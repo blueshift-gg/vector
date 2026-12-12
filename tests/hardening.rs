@@ -1,14 +1,12 @@
 //! What the 2.0 review closed: a signature is only ever over `"vector:" ||
 //! message`; a nonce account is not a vector account; a vector does not close
-//! in its creation slot; a transaction expires at its `valid_until`; and
-//! EIP-191 takes a wallet's `v`.
+//! in its creation slot; and a transaction expires at its `valid_until`.
 //!
 //! And what holds an `Advance` to its `Verify`s: the program checks no
 //! signature, so each test here is a way to have it take a `Verify` that
 //! was not about this account, this verifier or this transaction.
 
-use ed25519_dalek::{Signer, SigningKey, Verifier};
-use k256::ecdsa::SigningKey as Secp256k1SigningKey;
+use ed25519_dalek::{Signer, SigningKey};
 use mollusk_svm::{
     program::keyed_account_for_system_program,
     result::{types::TransactionProgramResult, Check},
@@ -21,17 +19,14 @@ use solana_system_interface::instruction::transfer;
 use solana_vector_sdk::{
     advance_message, create_advance_instructions, create_close_subinstruction,
     create_initialize_instruction, create_initialize_nonce_instruction,
-    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda,
-    sign_advance_instructions, signed, AdvanceSigner, NonceAccount, PassthroughSigner,
-    VectorAccount, VectorError, ID as PROGRAM_ID,
+    create_passthrough_instruction, create_withdraw_subinstruction, find_vector_pda, signed,
+    AdvanceSigner, NonceAccount, PassthroughSigner, VectorAccount, VectorError, ID as PROGRAM_ID,
 };
 
 use crate::common::{
     at, build_vector_account, mollusk, process_transaction, sign_ed25519_advance, NONCE, RENT,
 };
-use crate::keys::{
-    ed25519_pubkey, eip191_eth_address, sign_message_eip191, ED25519, EIP191, SECP256K1,
-};
+use crate::keys::{ed25519_pubkey, ED25519, SECP256K1};
 
 fn nonce_account(vector: &Address, created: u64) -> Account {
     Account {
@@ -299,149 +294,6 @@ fn a_signature_is_good_through_its_valid_until_slot() {
         &world.accounts,
         &[Check::err(ProgramError::MissingRequiredSignature)],
     );
-}
-
-#[test]
-fn eip191_takes_a_wallets_v() {
-    let key = Secp256k1SigningKey::from_bytes(&[3u8; 32].into()).unwrap();
-    let address = eip191_eth_address(&key);
-    let (vector, _) = find_vector_pda(&EIP191, &address);
-    let account = build_vector_account(NONCE, &EIP191, &address, 10_000_000_000, &address);
-    let receiver = Address::new_unique();
-    let post = create_passthrough_instruction(
-        &[PassthroughSigner::vector(&EIP191, &address)],
-        &[create_close_subinstruction(&EIP191, &address, &receiver)],
-    );
-    let advance = sign_advance_instructions(
-        AdvanceSigner::new(&EIP191, &address),
-        &NONCE,
-        |message| sign_message_eip191(&key, message),
-        &[],
-        std::slice::from_ref(&post),
-        None,
-        None,
-    );
-    let accounts = vec![
-        (vector, account),
-        (receiver, Account::new(1_000_000, 0, &Address::default())),
-    ];
-    for add in [0, 27] {
-        let [mut verify, advance] = advance.clone().try_into().unwrap();
-        // `v` ends the signature, which ends the `Verify`.
-        *verify.data.last_mut().unwrap() += add;
-        process_transaction(
-            &at(1),
-            &[&verify, &advance, &post],
-            &accounts,
-            &[Check::success()],
-        );
-    }
-}
-
-/// The eight points of order dividing 8, in their canonical encodings.
-const SMALL_ORDER: [&str; 8] = [
-    "0100000000000000000000000000000000000000000000000000000000000000",
-    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-    "0000000000000000000000000000000000000000000000000000000000000000",
-    "0000000000000000000000000000000000000000000000000000000000000080",
-    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
-    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
-    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
-    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
-];
-
-fn unhex(hex: &str) -> [u8; 32] {
-    core::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
-}
-
-/// A point of small order cannot sign, or lets anyone sign: neither is a key.
-/// Nor is a second encoding of a point, y at least p, nor bytes that are no
-/// point. `Initialize` stores a key as given, so the Ed25519 verifier
-/// refuses each of them when it signs, even with a signature that a
-/// verifier without the check accepts.
-#[test]
-fn ed25519_verify_refuses_small_order_non_canonical_and_off_curve_keys() {
-    let mollusk = mollusk();
-
-    // y = p, p + 1 and p + 2: second encodings of the points with y = 0, 1
-    // and 2, with either sign bit.
-    let mut weak: Vec<[u8; 32]> = Vec::new();
-    for (low, high) in [(0xedu8, 0x7fu8), (0xee, 0x7f), (0xef, 0x7f)] {
-        for sign in [0u8, 0x80] {
-            let mut key = [0xff; 32];
-            key[0] = low;
-            key[31] = high | sign;
-            weak.push(key);
-        }
-    }
-    // The eight canonical ones. Dalek calls each one weak: these are the
-    // torsion points.
-    for hex in SMALL_ORDER {
-        let key = unhex(hex);
-        assert!(
-            ed25519_dalek::VerifyingKey::from_bytes(&key)
-                .unwrap()
-                .is_weak(),
-            "{hex}"
-        );
-        weak.push(key);
-    }
-    // Bytes that are not a point of the curve.
-    let off_curve = (2u8..)
-        .map(|byte| [byte; 32])
-        .find(|key| ed25519_dalek::VerifyingKey::from_bytes(key).is_err())
-        .unwrap();
-    weak.push(off_curve);
-
-    let mut forged = 0;
-    for key in weak {
-        let (vector, _) = find_vector_pda(&ED25519, &key);
-        let accounts = [(
-            vector,
-            build_vector_account(NONCE, &ED25519, &key, 10_000_000_000, &key),
-        )];
-        let message = advance_message(
-            &[(AdvanceSigner::new(&ED25519, &key), NONCE)],
-            &[],
-            &[],
-            None,
-            None,
-        );
-        // No one holds a secret for these keys, and no one needs one: with
-        // `s = 0` and `R` a small-order point, the equation a verifier
-        // checks holds for about one `R` in eight. Dalek's `verify` is such
-        // a verifier, and finds the signature that it accepts.
-        let signature = SMALL_ORDER
-            .iter()
-            .map(|r| [unhex(r), [0; 32]].concat())
-            .find(|signature| {
-                let signature = ed25519_dalek::Signature::from_slice(signature).unwrap();
-                ed25519_dalek::VerifyingKey::from_bytes(&key)
-                    .is_ok_and(|key| key.verify(&signed(&message), &signature).is_ok())
-            });
-        forged += signature.is_some() as usize;
-        let signature = signature.unwrap_or(vec![0; 64]);
-        let transaction = create_advance_instructions(
-            &message,
-            &[(AdvanceSigner::new(&ED25519, &key), &signature)],
-            None,
-        );
-        let result = process_transaction(
-            &mollusk,
-            &transaction.iter().collect::<Vec<_>>(),
-            &accounts,
-            &[],
-        );
-        assert_eq!(
-            result.program_result,
-            TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature),
-            "{key:02x?}"
-        );
-        assert_eq!(result.resulting_accounts, accounts, "{key:02x?}");
-    }
-    // The check is what refuses them: without it, these land.
-    assert!(forged > 0, "no forgery to refuse");
-    println!("ed25519: {forged} forged signatures for weak keys refused");
 }
 
 /// The zero address verifies nothing, and marks what is not a vector

@@ -217,9 +217,7 @@ fn regenerate_vectors() {
         ed25519_pubkey(&ed25519).to_vec(),
         eip191_eth_address(&eip191).to_vec(),
         secp256k1_compressed_pubkey(&secp256k1).to_vec(),
-        falcon512_identity(falcon_pk.as_bytes().try_into().unwrap())
-            .unwrap()
-            .to_vec(),
+        falcon512_identity(falcon_pk.as_bytes().try_into().unwrap()).to_vec(),
         mldsa_pk.to_vec(),
         winternitz.verifying_key().to_bytes().to_vec(),
         xmss_identity(&xmss.verifying_key().to_bytes()).to_vec(),

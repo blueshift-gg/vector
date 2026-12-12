@@ -18,8 +18,9 @@ use solana_vector_sdk::{
 
 use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
 use crate::keys::{
-    ED25519, EIP191, FALCON512, FALCON512_PUBLIC_KEY_LEN, FALCON512_SIGNATURE_LEN, MLDSA44,
-    MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS, XMSS_PUBLIC_KEY_LEN,
+    ED25519, EIP191, FALCON512, FALCON512_IDENTITY_LEN, FALCON512_PUBLIC_KEY_LEN,
+    FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
+    XMSS_PUBLIC_KEY_LEN,
 };
 
 const KEY: [u8; 32] = [7; 32];
@@ -179,7 +180,7 @@ fn advance_refuses_an_account_that_is_not_a_vector_account() {
 
 /// The TypeScript SDK types the program's numbers by hand: the header
 /// length, each verifier's address, and the error codes. The fixture is
-/// what the programs say they are, and the TypeScript tests check the SDK
+/// what these tests run with, and the TypeScript tests check the SDK
 /// against it.
 #[test]
 fn the_program_fixture_is_the_programs() {
@@ -217,7 +218,7 @@ fn the_program_fixture_is_the_programs() {
         ),
         ("mldsa44IdentityLen", MLDSA44_IDENTITY_LEN),
         ("falcon512PublicKeyLen", FALCON512_PUBLIC_KEY_LEN),
-        ("falcon512IdentityLen", vector_falcon512::IDENTITY_LEN),
+        ("falcon512IdentityLen", FALCON512_IDENTITY_LEN),
         ("falcon512SignatureLen", FALCON512_SIGNATURE_LEN),
         ("xmssPublicKeyLen", XMSS_PUBLIC_KEY_LEN),
     ]

@@ -19,13 +19,10 @@ pub use instructions::*;
 
 pub mod state;
 
-#[cfg(not(feature = "no-entrypoint"))]
-mod entrypoint {
-    pinocchio::program_entrypoint!(super::process_instruction);
-    // Nothing allocates: every buffer is on the stack. An allocation panics.
-    pinocchio::no_allocator!();
-    pinocchio::nostd_panic_handler!();
-}
+pinocchio::program_entrypoint!(process_instruction);
+// Nothing allocates: every buffer is on the stack. An allocation panics.
+pinocchio::no_allocator!();
+pinocchio::nostd_panic_handler!();
 
 pub fn process_instruction(
     _program_id: &Address,

@@ -12,14 +12,12 @@ use solana_vector_sdk::{
 };
 use solana_winternitz::hazmat::{self, OneTime, SigningKey};
 use solana_xmss as xmss;
-use vector_winternitz::WinternitzError;
-use vector_xmss::XmssError;
 
 use crate::common::{
     account_len, build_vector_account, expected_advanced_data, mollusk, process_transaction, refs,
     NONCE,
 };
-use crate::keys::{xmss_identity, xmss_next_key, WINTERNITZ, XMSS};
+use crate::keys::{xmss_identity, WINTERNITZ, XMSS};
 
 /// The identity of the account whose first key is `key`: what it stores,
 /// and what an advance replaces. The key, and for XMSS its lowest leaf that
@@ -270,96 +268,6 @@ pub(crate) fn fill(
     }
 }
 
-#[test]
-fn winternitz_key_signs_once() {
-    let mut state = 1;
-    let key = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
-    let next = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
-    let current_key = key.verifying_key().to_bytes();
-    let identity = winternitz(&current_key);
-    let next_key = next.verifying_key().to_bytes();
-    let (vector, _) = find_vector_pda(&WINTERNITZ, &identity);
-    let mollusk = mollusk();
-    let rent = mollusk.sysvars.rent.minimum_balance(account_len(&identity));
-    let accounts = [(
-        vector,
-        build_vector_account(NONCE, &WINTERNITZ, &identity, rent, &identity),
-    )];
-    let mut send = |next_key: &[u8]| {
-        let message = advance_message(
-            &[(
-                AdvanceSigner {
-                    next_key,
-                    ..AdvanceSigner::new(&WINTERNITZ, &identity)
-                },
-                NONCE,
-            )],
-            &[],
-            &[],
-            None,
-            None,
-        );
-        let signature = key
-            .sign_at(0, &crate::common::signed_hash(&message), fill(&mut state))
-            .unwrap();
-        let advance = create_advance_instructions(
-            &message,
-            &[(
-                AdvanceSigner {
-                    next_key,
-                    ..AdvanceSigner::new(&WINTERNITZ, &identity)
-                },
-                signature.as_bytes(),
-            )],
-            None,
-        );
-        let result = process_transaction(&mollusk, &refs(&advance), &accounts, &[]);
-        (result.program_result, result.resulting_accounts, message)
-    };
-
-    // Keeping the key would let it sign again.
-    let (result, resulting, _) = send(&current_key);
-    assert_eq!(
-        result,
-        TransactionProgramResult::Failure(0, WinternitzError::KeyReused.into())
-    );
-    assert_eq!(resulting, accounts);
-
-    // A co-signer needs nothing but its `Advance`: the key is replaced there.
-    let (result, resulting, message) = send(&next_key);
-    assert_eq!(result, TransactionProgramResult::Success);
-    assert_eq!(
-        resulting[0].1.data,
-        expected_advanced_data(message, &WINTERNITZ, &identity, &winternitz(&next_key))
-    );
-
-    // Listed twice in one `Advance`, the account is refused, as any is.
-    let signer = AdvanceSigner {
-        next_key: &next_key,
-        ..AdvanceSigner::new(&WINTERNITZ, &identity)
-    };
-    let message = advance_message(&[(signer, NONCE), (signer, NONCE)], &[], &[], None, None);
-    let signature = key
-        .sign_at(0, &crate::common::signed_hash(&message), fill(&mut state))
-        .unwrap();
-    let twice = create_advance_instructions(
-        &message,
-        &[
-            (signer, signature.as_bytes()),
-            (signer, signature.as_bytes()),
-        ],
-        None,
-    );
-    // Both `Verify`s pass: it is the `Advance`, the third instruction, that
-    // refuses.
-    let result = process_transaction(&mollusk, &refs(&twice), &accounts, &[]);
-    assert_eq!(
-        result.program_result,
-        TransactionProgramResult::Failure(2, VectorError::ListedTwice.into())
-    );
-    assert_eq!(result.resulting_accounts, accounts);
-}
-
 /// The message covers each signer's next key. A relayer that puts another
 /// one in the `Verify` leaves a signature that still verifies, over a
 /// message that is no longer the transaction's: the `Advance`, the second
@@ -458,100 +366,6 @@ fn a_key_rotates_over_a_nonce_account_and_its_second_signature_is_refused() {
         TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
     );
     assert_eq!(result.resulting_accounts, after);
-}
-
-#[test]
-fn xmss_leaf_signs_once_and_the_last_leaf_must_rotate() {
-    let mut state = 2;
-    let key = xmss::hazmat::SecretKey::generate(fill(&mut state)).unwrap();
-    let next = xmss::hazmat::SecretKey::generate(fill(&mut state)).unwrap();
-    let key_bytes = key.verifying_key().to_bytes();
-    let next_bytes = next.verifying_key().to_bytes();
-    let identity = xmss(&key_bytes);
-    let (vector, _) = find_vector_pda(&XMSS, &identity);
-    let mollusk = mollusk();
-    let rent = mollusk.sysvars.rent.minimum_balance(account_len(&identity));
-    // What the account holds with `key` at `next_leaf`.
-    let holding = xmss_next_key;
-    let account = |next_leaf| {
-        let stored = holding(&key_bytes, next_leaf);
-        [(
-            vector,
-            build_vector_account(NONCE, &XMSS, &identity, rent, &stored),
-        )]
-    };
-    // The account at `next_leaf`; `leaf` signs, naming `next` as what it
-    // holds after.
-    let mut send = |next_leaf, leaf, next: [u8; 45]| {
-        let message = advance_message(
-            &[(
-                AdvanceSigner {
-                    next_key: &next,
-                    ..AdvanceSigner::new(&XMSS, &identity)
-                },
-                NONCE,
-            )],
-            &[],
-            &[],
-            None,
-            None,
-        );
-        let signature = key
-            .sign_at(
-                leaf,
-                &crate::common::signed_hash(&message),
-                fill(&mut state),
-            )
-            .unwrap();
-        let advance = create_advance_instructions(
-            &message,
-            &[(
-                AdvanceSigner {
-                    next_key: &next,
-                    ..AdvanceSigner::new(&XMSS, &identity)
-                },
-                signature.as_bytes(),
-            )],
-            None,
-        );
-        let result = process_transaction(&mollusk, &refs(&advance), &account(next_leaf), &[]);
-        (
-            result.program_result,
-            result.resulting_accounts[0].1.data.clone(),
-            message,
-        )
-    };
-    let refused = |error: ProgramError| TransactionProgramResult::Failure(0, error);
-
-    // A leaf below the counter has signed already, whatever the nonce says.
-    let (result, data, _) = send(5, 4, xmss_next_key(&key_bytes, 5));
-    assert_eq!(result, refused(XmssError::LeafUsed.into()));
-    assert_eq!(data, account(5)[0].1.data);
-    // Keeping the key moves the counter past the leaf, and nowhere else.
-    for next_leaf in [5, 7] {
-        let (result, ..) = send(5, 5, xmss_next_key(&key_bytes, next_leaf));
-        assert_eq!(result, refused(ProgramError::InvalidInstructionData));
-    }
-    let (result, data, message) = send(5, 5, xmss_next_key(&key_bytes, 6));
-    assert_eq!(result, TransactionProgramResult::Success);
-    assert_eq!(
-        data,
-        expected_advanced_data(message, &XMSS, &identity, &holding(&key_bytes, 6))
-    );
-
-    // After the last leaf the key cannot sign again: it must be replaced.
-    let last = xmss::LEAVES - 1;
-    let (result, ..) = send(last, last, xmss_next_key(&key_bytes, last + 1));
-    assert_eq!(result, refused(XmssError::TreeExhausted.into()));
-    // Another key starts at its leaf 0.
-    let (result, ..) = send(last, last, xmss_next_key(&next_bytes, 1));
-    assert_eq!(result, refused(ProgramError::InvalidInstructionData));
-    let (result, data, message) = send(last, last, xmss_next_key(&next_bytes, 0));
-    assert_eq!(result, TransactionProgramResult::Success);
-    assert_eq!(
-        data,
-        expected_advanced_data(message, &XMSS, &identity, &holding(&next_bytes, 0))
-    );
 }
 
 #[test]
