@@ -17,8 +17,8 @@ test("XMSS account and rotation message match Rust", () => {
   const identity = xmssIdentity(publicKey);
   const receiver = new PublicKey(new Uint8Array(32).fill(9));
   const [pda, bump] = findVectorPda(XMSS, identity);
-  expect(pda.toString()).toBe("GFkLBSuwd7s57X6rcsz4Y5Xh2Ew66CK7cQxKvX9yvyYX");
-  expect(bump).toBe(254);
+  expect(pda.toString()).toBe("wNwx7zjap1pSsTDpNBXpv1C5zbBm8nmCnfsw5gT3Gvq");
+  expect(bump).toBe(253);
   expect(VECTOR_HEADER_LEN + identity.length).toBe(112 + 45);
 
   const initialize = createInitializeInstruction(receiver, XMSS, identity);
@@ -33,7 +33,7 @@ test("XMSS account and rotation message match Rust", () => {
   const nonce = new Uint8Array(32).fill(255);
   const message = advanceMessage([{ verifier: XMSS, identity, nextKey, nonce }], [], [passthrough]);
   expect(Buffer.from(message).toString("hex")).toBe(
-    "1b4ddc5ef8fd3423f87767f16823c9d52ebfbd93cb9cc79cb58df15b8c40cd39"
+    "7e8c0a5f9ae276bee3f044745a52240452a8f4aeeca2fdf8598780e3d84ee4f4"
   );
 
   // The Verify names the message and carries the next key and the

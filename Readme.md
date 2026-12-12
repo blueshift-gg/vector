@@ -8,7 +8,7 @@
 - **Nothing onchain beforehand.** The transaction stays private until it is submitted.
 
 > [!WARNING]
-> Vector 2.0 is not deployed and no audit of it is complete. The verifiers' addresses are placeholders.
+> Vector 2.0 is not deployed and no audit of it is complete. The addresses of secp256k1, EIP-191 and Winternitz are placeholders.
 
 ## How it works
 

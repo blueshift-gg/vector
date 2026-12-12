@@ -19,7 +19,7 @@ export const MLDSA44_IDENTITY_LEN = 21856;
 export const MLDSA44_SIGNATURE_LEN = 2420;
 
 /** ML-DSA-44. The identity is the public key. */
-export const MLDSA44 = new PublicKey("8pDjwAqThtE93dqcF4oa9ijsnQyiZV7qBcTuqJ6Hh59x");
+export const MLDSA44 = new PublicKey("MLDSA44TaUaTDm3hyxNPM5JTq4ZnjVLeRKicWeXuWzA");
 
 // ── Keys and signing ─────────────────────────────────────────────────
 

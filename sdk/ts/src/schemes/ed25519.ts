@@ -5,7 +5,7 @@ import { ed25519 } from "@noble/curves/ed25519";
 import { signed } from "../message.js";
 
 /** Ed25519. The identity is the 32-byte public key. */
-export const ED25519 = new PublicKey("7x4nUXXKCHCfg6zCM2eHXcBYFVs7kJWkWqVX5EAR3sNf");
+export const ED25519 = new PublicKey("ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG");
 
 /** Ed25519 identity (32-byte public key) for a private key seed. */
 export function ed25519Identity(signingKey: Uint8Array): Uint8Array {
