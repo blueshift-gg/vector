@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
-import { signedHash } from "../message.js";
-import type { SignBytes, VectorSigner } from "../signer.js";
+import { exactly } from "../bytes.js";
+import { signedHash, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
 
 /** The plain secp256k1 ECDSA verifier. */
 export const SECP256K1 = new PublicKey("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
@@ -11,9 +11,9 @@ export const SECP256K1 = new PublicKey("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqB
  * digest it is given, without hashing it again: `r || s`, 64 bytes.
  */
 export function secp256k1Signer(publicKey: Uint8Array, sign: SignBytes): VectorSigner {
-  return {
+  return vectorSigner({
     verifier: SECP256K1,
-    identity: publicKey,
+    identity: exactly(33, publicKey, "A compressed secp256k1 public key"),
     sign: (message) => sign(signedHash(message)),
-  };
+  });
 }

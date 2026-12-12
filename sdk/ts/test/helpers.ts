@@ -41,11 +41,9 @@ import {
   createWithdrawInstruction,
   execute,
   fetchVectorAccount,
-  findSystemPda,
-  findVectorPda,
   initialize,
-  vectorAddress,
 } from "../src/index.js";
+import { findSystemPda, findVectorPda } from "../src/address.js";
 import { ed25519Signer } from "../src/schemes/ed25519.js";
 import { eip191Signer } from "../src/schemes/eip191.js";
 import { falcon512Signer } from "../src/schemes/falcon512.js";
@@ -151,7 +149,7 @@ export function describeScheme(name: string, signer: VectorSigner): void {
     let connection: Connection;
     let feePayer: Keypair;
     let nonce: Uint8Array;
-    const vector = vectorAddress(signer);
+    const vector = signer.address;
 
     /** Land a transaction of the account, and follow its nonce. */
     const run = async (

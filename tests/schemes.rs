@@ -5,18 +5,20 @@ use mollusk_svm::{
     program::keyed_account_for_system_program,
     result::{types::TransactionProgramResult, Check, ProgramResult},
 };
+use sha2::{Digest, Sha256};
 use solana_account::Account;
+use solana_account_info::MAX_PERMITTED_DATA_INCREASE;
 use solana_address::Address;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
 use solana_vector_sdk::{
-    create_advance_instructions, create_initialize_instruction, create_passthrough_instruction,
-    find_system_pda, find_vector_pda, vector_seed, AdvanceSigner, NonceAccount, PassthroughSigner,
-    VectorAccount, VectorError, ID as PROGRAM_ID, MAX_PASSTHROUGH_SIGNERS,
-    MAX_PERMITTED_DATA_INCREASE,
+    create_withdraw_instruction, find_system_pda, find_vector_pda, NonceAccount, VectorAccount,
+    VectorError, VectorSigner, ID as PROGRAM_ID, MAX_PASSTHROUGH_SIGNERS,
 };
 
-use crate::common::{account_len, build_vector_account, mollusk, process_transaction, NONCE};
+use crate::common::{
+    account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
+};
 use crate::keys::{
     ED25519, EIP191, FALCON512, FALCON512_IDENTITY_LEN, FALCON512_PUBLIC_KEY_LEN,
     FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
@@ -36,11 +38,16 @@ const SCHEMES: [(&str, Address); 7] = [
     ("xmss", XMSS),
 ];
 
+/// A signer with `KEY`. No signature of it is ever read.
+fn signer(verifier: &Address) -> VectorSigner<'static> {
+    VectorSigner::new(*verifier, &KEY, |_| Ok(vec![]))
+}
+
 /// `Initialize` of `KEY` under `verifier`.
 fn initialize(verifier: &Address) -> mollusk_svm::result::InstructionResult {
     let (system_program, system_program_account) = keyed_account_for_system_program();
     let payer = Address::new_unique();
-    let initialize = create_initialize_instruction(&payer, verifier, &KEY);
+    let initialize = signer(verifier).initialize(&payer).remove(0);
     mollusk().process_instruction(
         &initialize,
         &[
@@ -76,7 +83,10 @@ fn initialize_stores_the_verifier_and_the_identity() {
         assert_eq!(account.owner, PROGRAM_ID);
         assert_eq!(account.data.len(), account_len(&KEY));
         let (_, system_bump) = find_system_pda(&vector);
-        assert_eq!(account.data[32..64], vector_seed(verifier, &KEY));
+        assert_eq!(
+            account.data[32..64],
+            Sha256::digest([verifier.as_ref(), &KEY].concat())[..]
+        );
         assert_eq!(&account.data[64..96], verifier.as_ref());
         assert_eq!(
             account.data[104..112],
@@ -109,8 +119,8 @@ fn advance_refuses_an_account_that_is_not_a_vector_account() {
     let (system_program, _) = keyed_account_for_system_program();
     let (from, to) = (Address::new_unique(), Address::new_unique());
     let before = transfer(&from, &to, 1);
-    let signer = AdvanceSigner::new(&ED25519, &KEY);
-    let advance = create_advance_instructions(&[0; 32], &[(signer, &[])], None).remove(1);
+    let mut signer = signer(&ED25519);
+    let advance = advance(&mut [signer.at(NONCE)], &[]).instructions.remove(1);
 
     let mut foreign = build_vector_account(NONCE, &ED25519, &KEY, 10_000_000, &KEY);
     foreign.owner = Address::new_unique();
@@ -143,9 +153,10 @@ fn advance_refuses_an_account_that_is_not_a_vector_account() {
 
     // Nor does a passthrough act for a zeroed account.
     let zeroed = Account::new(10_000_000, account_len(&KEY), &PROGRAM_ID);
+    let withdraw = create_withdraw_instruction(&vector, &to, 1);
     mollusk.process_and_validate_instruction(
-        &create_passthrough_instruction(&[PassthroughSigner::vector(&ED25519, &KEY)], &[]),
-        &[(vector, zeroed)],
+        &passthrough(&[signer.at(NONCE)], &[withdraw]),
+        &[(vector, zeroed), (to, Account::default())],
         &[Check::err(VectorError::NotAdvanced.into())],
     );
 }

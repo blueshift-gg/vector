@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
-import { signed } from "../message.js";
-import type { SignBytes, VectorSigner } from "../signer.js";
+import { exactly } from "../bytes.js";
+import { signed, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
 
 /** The EIP-191 verifier: Ethereum wallets. */
 export const EIP191 = new PublicKey("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3");
@@ -11,9 +11,9 @@ export const EIP191 = new PublicKey("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg
  * `personal_sign` of the bytes it is given: `r || s || v`, 65 bytes.
  */
 export function eip191Signer(address: Uint8Array, sign: SignBytes): VectorSigner {
-  return {
+  return vectorSigner({
     verifier: EIP191,
-    identity: address,
+    identity: exactly(20, address, "An Ethereum address"),
     sign: (message) => sign(signed(message)),
-  };
+  });
 }

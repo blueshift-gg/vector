@@ -20,15 +20,14 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use solana_program_runtime::solana_sbpf::program::BuiltinFunctionDefinition;
 use solana_vector_sdk::{
-    create_initialize_instruction, create_initialize_nonce_instruction,
-    create_passthrough_instruction, create_withdraw_instruction, find_system_pda, find_vector_pda,
-    vector_seed, PassthroughSigner, VectorAccount, VectorError, ID as PROGRAM_ID,
+    create_initialize_nonce_instruction, create_withdraw_instruction, find_system_pda,
+    find_vector_pda, VectorAccount, VectorError, VectorSigner, ID as PROGRAM_ID,
 };
 
 use crate::common::{
-    account_len, build_vector_account, mollusk, process_transaction, sign_ed25519_advance, NONCE,
+    account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
 };
-use crate::keys::{ed25519_pubkey, ED25519, FALCON512};
+use crate::keys::{ed25519, ed25519_pubkey, ED25519, FALCON512};
 
 const SCHEME: Address = ED25519;
 
@@ -37,6 +36,13 @@ const KEY: [u8; 32] = [7; 32];
 
 /// What the payer starts with.
 const FUNDS: u64 = 10_000_000_000;
+
+/// The `Initialize` of the account of `verifier` and `key`.
+fn initialize(payer: &Address, verifier: Address, key: &[u8]) -> Instruction {
+    VectorSigner::new(verifier, key, |_| unreachable!())
+        .initialize(payer)
+        .remove(0)
+}
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
@@ -61,7 +67,7 @@ impl World {
         let (vector, _) = find_vector_pda(&SCHEME, &KEY);
         Self {
             mollusk: mollusk(),
-            initialize: create_initialize_instruction(&payer, &SCHEME, &KEY),
+            initialize: initialize(&payer, SCHEME, &KEY),
             accounts: vec![
                 (payer, Account::new(FUNDS, 0, &system_program)),
                 (vector, Account::new(at_address, 0, &system_program)),
@@ -95,7 +101,7 @@ impl World {
 /// vector account, its first nonce derived from the latest slot hash.
 #[test]
 fn a_key_its_verifier_adds_nothing_to_is_complete_in_one_call() {
-    let seed = vector_seed(&SCHEME, &KEY);
+    let seed = sha256(&[SCHEME.as_ref(), &KEY].concat());
     // Nothing at the address, too little, and more than the rent.
     for at_address in [0, 1, 1_000_000_000] {
         let mut world = World::new(at_address);
@@ -283,7 +289,7 @@ fn initialize_refuses_return_data_its_verifier_did_not_set() {
             register_fn: Forger::register,
         });
         let key = setter.to_bytes();
-        world.initialize = create_initialize_instruction(&world.accounts[PAYER].0, &FORGER, &key);
+        world.initialize = initialize(&world.accounts[PAYER].0, FORGER, &key);
         world.accounts[VECTOR].0 = world.initialize.accounts[1].pubkey;
         world.accounts[3] = create_keyed_account_for_builtin_program(&FORGER, "forger");
         let initialize = world.initialize.clone();
@@ -307,36 +313,22 @@ fn an_unfinished_account_acts_for_no_one() {
     let mollusk = mollusk();
     let key = SigningKey::from_bytes(&[5; 32]);
     let identity = ed25519_pubkey(&key);
-    let (vector, _) = find_vector_pda(&ED25519, &identity);
+    let mut signer = ed25519(&key);
+    let vector = signer.address();
     let mut account = build_vector_account(NONCE, &ED25519, &identity, 1_000_000_000, &identity);
     account.data[..32].fill(0);
     let receiver = Address::new_unique();
     let accounts = [(vector, account), (receiver, Account::default())];
 
-    let passthrough = create_passthrough_instruction(
-        &[PassthroughSigner::vector(&ED25519, &identity)],
-        &[create_withdraw_instruction(
-            &find_vector_pda(&ED25519, &identity).0,
-            &receiver,
-            1,
-        )],
-    );
-    let advance = sign_ed25519_advance(
-        &key,
-        &[0; 32],
-        &[],
-        std::slice::from_ref(&passthrough),
-        None,
-        None,
-    );
+    // The client signs at no zero nonce, so this is signed at another. The
+    // `Advance` reads the account before it makes the message.
+    let withdraw = create_withdraw_instruction(&vector, &receiver, 1);
+    let passthrough = passthrough(&[signer.at(NONCE)], &[withdraw]);
+    let transaction =
+        advance(&mut [signer.at(NONCE)], std::slice::from_ref(&passthrough)).instructions;
 
     // `Advance`: its `Verify` passes, and it is the one that refuses.
-    let result = process_transaction(
-        &mollusk,
-        [&advance[0], &advance[1], &passthrough],
-        &accounts,
-        &[],
-    );
+    let result = process_transaction(&mollusk, &transaction, &accounts, &[]);
     assert_eq!(
         result.program_result,
         TransactionProgramResult::Failure(1, ProgramError::InvalidAccountData)

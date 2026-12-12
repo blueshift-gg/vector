@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
-import { signedHash } from "../message.js";
-import type { SignBytes, VectorSigner } from "../signer.js";
+import { exactly } from "../bytes.js";
+import { signedHash, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
 
 /** The verifier program's own errors, as `ProgramError::Custom(code)`. */
 export enum WinternitzError {
@@ -27,5 +27,10 @@ export function winternitzSigner(
   nextKey: Uint8Array,
   sign: SignBytes
 ): VectorSigner {
-  return { verifier: WINTERNITZ, identity, nextKey, sign: (message) => sign(signedHash(message)) };
+  return vectorSigner({
+    verifier: WINTERNITZ,
+    identity: exactly(41, identity, "A Winternitz public key"),
+    nextKey: exactly(41, nextKey, "The next Winternitz public key"),
+    sign: (message) => sign(signedHash(message)),
+  });
 }

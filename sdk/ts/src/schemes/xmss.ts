@@ -1,8 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
-import { concatBytes, view } from "../bytes.js";
-import { signedHash } from "../message.js";
-import type { SignBytes, VectorSigner } from "../signer.js";
+import { concatBytes, exactly, view } from "../bytes.js";
+import { signedHash, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
 
 /** Length of an XMSS public key. */
 export const XMSS_PUBLIC_KEY_LEN = 41;
@@ -24,20 +23,9 @@ export const XMSS = new PublicKey("xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt")
  * key with `n + 1`, or another key with 0.
  */
 export function xmssNextKey(publicKey: Uint8Array, nextLeaf: number): Uint8Array {
-  if (publicKey.length !== XMSS_PUBLIC_KEY_LEN) {
-    throw new Error(`XMSS public key must be ${XMSS_PUBLIC_KEY_LEN} bytes`);
-  }
   const leaf = new Uint8Array(4);
   view(leaf).setUint32(0, nextLeaf, true);
-  return concatBytes(publicKey, leaf);
-}
-
-/**
- * The identity of the account whose first key is `publicKey`: the key, with
- * every leaf unused.
- */
-export function xmssIdentity(publicKey: Uint8Array): Uint8Array {
-  return xmssNextKey(publicKey, 0);
+  return concatBytes(exactly(XMSS_PUBLIC_KEY_LEN, publicKey, "An XMSS public key"), leaf);
 }
 
 /**
@@ -57,10 +45,11 @@ export function xmssSigner(
   nextKey: Uint8Array,
   sign: SignBytes
 ): VectorSigner {
-  return {
+  return vectorSigner({
     verifier: XMSS,
-    identity: xmssIdentity(firstKey),
-    nextKey,
+    // The first key, with every leaf unused.
+    identity: xmssNextKey(firstKey, 0),
+    nextKey: exactly(XMSS_PUBLIC_KEY_LEN + 4, nextKey, "The next XMSS key and leaf"),
     sign: (message) => sign(signedHash(message)),
-  };
+  });
 }

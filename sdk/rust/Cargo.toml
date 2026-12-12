@@ -4,11 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The Vector program's address, accounts and instruction builders, for an account of any verifier"
+description = "Client of the Vector program, for an account of any verifier"
 
 [features]
 default = ["client"]
-# The instruction builders and the message. The program builds without them.
+# Signers and transactions. The program builds without them.
 client = [
     "dep:sha2",
     "dep:solana-instruction",

@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
-import { signed } from "../message.js";
-import type { SignBytes, VectorSigner } from "../signer.js";
+import { exactly } from "../bytes.js";
+import { signed, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
 
 /** The Ed25519 verifier. */
 export const ED25519 = new PublicKey("ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG");
@@ -11,9 +11,9 @@ export const ED25519 = new PublicKey("ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1Vij
  * any Ed25519 key or wallet does.
  */
 export function ed25519Signer(publicKey: Uint8Array, sign: SignBytes): VectorSigner {
-  return {
+  return vectorSigner({
     verifier: ED25519,
-    identity: publicKey,
+    identity: exactly(32, publicKey, "An Ed25519 public key"),
     sign: (message) => sign(signed(message)),
-  };
+  });
 }

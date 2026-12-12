@@ -1,7 +1,6 @@
 //! Signers of different verifiers in one `Advance`: each `Verify` runs in a
 //! program of its own, and all of them name the one message.
 
-use ed25519_dalek::Signer as _;
 use fips204::{
     ml_dsa_44,
     traits::{SerDes, Signer as _},
@@ -16,14 +15,12 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use solana_vector_sdk::{
-    advance_message, create_advance_instructions, create_passthrough_instruction,
-    create_withdraw_instruction, find_vector_pda, signed, AdvanceSigner, PassthroughSigner, Signed,
-};
+use solana_vector_sdk::{create_withdraw_instruction, execute, signed, Options, VectorSigner};
 
-use crate::common::{build_vector_account, mollusk, process_transaction, stored, NONCE};
+use crate::common::{advance, build_vector_account, mollusk, process_transaction, stored, NONCE};
 use crate::keys::{
-    ed25519_pubkey, falcon512_identity, ED25519, FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44,
+    ed25519, ed25519_pubkey, falcon512_identity, ED25519, FALCON512, FALCON512_SIGNATURE_LEN,
+    MLDSA44, MLDSA44_IDENTITY_LEN,
 };
 
 type Accounts = Vec<(Address, Account)>;
@@ -35,7 +32,6 @@ struct World {
     mollusk: Mollusk,
     sk: ml_dsa_44::PrivateKey,
     identity: Vec<u8>,
-    vector: Address,
     account: Account,
 }
 
@@ -45,31 +41,38 @@ impl World {
         mollusk.compute_budget.compute_unit_limit = 1_400_000;
         let (pk, sk) = ml_dsa_44::try_keygen().unwrap();
         let identity = pk.into_bytes().to_vec();
-        let stored = stored(&MLDSA44, &identity);
-        Self {
+        let mut world = Self {
             mollusk,
             sk,
-            vector: find_vector_pda(&MLDSA44, &identity).0,
-            account: build_vector_account(NONCE, &MLDSA44, &identity, FUNDS, &stored),
             identity,
-        }
+            account: Account::default(),
+        };
+        let stored = stored(crate::common::mollusk(), &world.signer());
+        world.account = build_vector_account(NONCE, &MLDSA44, &world.identity, FUNDS, &stored);
+        world
+    }
+
+    fn signer(&self) -> VectorSigner<'_> {
+        VectorSigner::new(MLDSA44, &self.identity, |message| {
+            Ok(self.sk.try_sign(&signed(message), &[]).unwrap().to_vec())
+        })
+        .with_identity_len(MLDSA44_IDENTITY_LEN)
     }
 }
 
-/// A new Falcon-512 key, and the identity of its account.
-fn falcon512_keypair() -> (falcon512::SecretKey, Vec<u8>) {
+/// A new Falcon-512 key and its identity. It pads a signature with zeros to
+/// the length a `Verify` takes.
+fn falcon512_signer() -> (VectorSigner<'static>, Vec<u8>) {
     let (pk, sk) = falcon512::keypair();
-    let identity = falcon512_identity(pk.as_bytes().try_into().unwrap());
-    (sk, identity.to_vec())
-}
-
-/// Signs, and pads the signature with zeros to the length a `Verify` takes.
-fn falcon512_sign(message: &[u8; 32], sk: &falcon512::SecretKey) -> Vec<u8> {
-    let mut signature = falcon512::detached_sign(&signed(message), sk)
-        .as_bytes()
-        .to_vec();
-    signature.resize(FALCON512_SIGNATURE_LEN, 0);
-    signature
+    let identity = falcon512_identity(pk.as_bytes().try_into().unwrap()).to_vec();
+    let signer = VectorSigner::new(FALCON512, &identity, move |message| {
+        let mut signature = falcon512::detached_sign(&signed(message), &sk)
+            .as_bytes()
+            .to_vec();
+        signature.resize(FALCON512_SIGNATURE_LEN, 0);
+        Ok(signature)
+    });
+    (signer, identity)
 }
 
 /// The account and an Ed25519 account sign one `Advance`, and one
@@ -78,61 +81,32 @@ fn falcon512_sign(message: &[u8; 32], sk: &falcon512::SecretKey) -> Vec<u8> {
 /// message.
 fn with_ed25519(world: &World) -> (Accounts, Vec<Instruction>, [u8; 32]) {
     let key = ed25519_dalek::SigningKey::from_bytes(&[1; 32]);
-    let ed25519 = ed25519_pubkey(&key);
-    let (ed25519_vector, _) = find_vector_pda(&ED25519, &ed25519);
+    let identity = ed25519_pubkey(&key);
+    let (mut one, mut two) = (world.signer(), ed25519(&key));
     let receiver = Address::new_unique();
     let mut mldsa44 = world.account.clone();
     mldsa44.lamports += FUNDS;
     let accounts = vec![
-        (world.vector, mldsa44),
+        (one.address(), mldsa44),
         (
-            ed25519_vector,
-            build_vector_account(NONCE, &ED25519, &ed25519, FUNDS, &ed25519),
+            two.address(),
+            build_vector_account(NONCE, &ED25519, &identity, FUNDS, &identity),
         ),
         (receiver, Account::new(1_000_000, 0, &Address::default())),
     ];
 
-    let signers = [
-        AdvanceSigner::new(&MLDSA44, &world.identity),
-        AdvanceSigner::new(&ED25519, &ed25519),
+    let withdraws = [
+        create_withdraw_instruction(&one.address(), &receiver, 1_000_000_000),
+        create_withdraw_instruction(&two.address(), &receiver, 2_000_000_000),
     ];
-    let passthrough = create_passthrough_instruction(
-        &[
-            PassthroughSigner::vector(&MLDSA44, &world.identity),
-            PassthroughSigner::vector(&ED25519, &ed25519),
-        ],
-        &[
-            create_withdraw_instruction(
-                &find_vector_pda(&MLDSA44, &world.identity).0,
-                &receiver,
-                1_000_000_000,
-            ),
-            create_withdraw_instruction(
-                &find_vector_pda(&ED25519, &ed25519).0,
-                &receiver,
-                2_000_000_000,
-            ),
-        ],
-    );
-    let message = advance_message(
-        &signers.map(|signer| (signer, NONCE)),
-        &[],
-        core::slice::from_ref(&passthrough),
-        None,
-        None,
-    );
-    let mldsa44_signature = world.sk.try_sign(&signed(&message), &[]).unwrap();
-    let ed25519_signature = key.sign(&signed(&message)).to_bytes();
-    let mut transaction = create_advance_instructions(
-        &message,
-        &[
-            (signers[0], &mldsa44_signature),
-            (signers[1], &ed25519_signature),
-        ],
-        None,
-    );
-    transaction.push(passthrough);
-    (accounts, transaction, message)
+    let executed = execute(
+        &mut [one.at(NONCE), two.at(NONCE)],
+        &Address::new_unique(),
+        &withdraws,
+        &Options::default(),
+    )
+    .unwrap();
+    (accounts, executed.instructions, executed.next_nonce)
 }
 
 /// Two schemes, two verifier programs, one `Advance`: each `Verify` names
@@ -219,44 +193,25 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
     mollusk.compute_budget.compute_unit_limit = 1_400_000;
     let alice = ed25519_dalek::SigningKey::from_bytes(&[1; 32]);
     let alice_identity = ed25519_pubkey(&alice).to_vec();
-    let (bob, bob_identity) = falcon512_keypair();
-    let (carol, carol_identity) = falcon512_keypair();
+    let mut alice = ed25519(&alice);
+    let (mut bob, bob_identity) = falcon512_signer();
+    let (mut carol, carol_identity) = falcon512_signer();
 
-    let signers = [
-        AdvanceSigner::new(&ED25519, &alice_identity),
-        AdvanceSigner::new(&FALCON512, &bob_identity),
-        AdvanceSigner::new(&FALCON512, &carol_identity),
-    ];
-    let accounts: Vec<(Address, Account)> = signers
-        .iter()
-        .map(|signer| {
-            (
-                find_vector_pda(signer.verifier, signer.identity).0,
-                build_vector_account(
-                    NONCE,
-                    signer.verifier,
-                    signer.identity,
-                    10_000_000,
-                    signer.identity,
-                ),
-            )
-        })
-        .collect();
+    let accounts = [
+        (alice.address(), ED25519, alice_identity),
+        (bob.address(), FALCON512, bob_identity),
+        (carol.address(), FALCON512, carol_identity),
+    ]
+    .map(|(vector, verifier, identity)| {
+        (
+            vector,
+            build_vector_account(NONCE, &verifier, &identity, 10_000_000, &identity),
+        )
+    });
 
-    let message = advance_message(&signers.map(|s| (s, NONCE)), &[], &[], None, None);
-    let signatures = [
-        alice.sign(&signed(&message)).to_bytes().to_vec(),
-        falcon512_sign(&message, &bob),
-        falcon512_sign(&message, &carol),
-    ];
-    let with_signatures: Vec<Signed> = signers
-        .iter()
-        .zip(&signatures)
-        .map(|(&signer, signature)| (signer, &signature[..]))
-        .collect();
-    let [alices, bobs, carols, advance] =
-        &create_advance_instructions(&message, &with_signatures, None)[..]
-    else {
+    let executed = advance(&mut [alice.at(NONCE), bob.at(NONCE), carol.at(NONCE)], &[]);
+    let message = executed.next_nonce;
+    let [alices, bobs, carols, advance] = &executed.instructions[..] else {
         panic!("one Verify for each signer, then the advance");
     };
 

@@ -1,20 +1,23 @@
-/**
- * A key and the account it controls, and the instructions that act as it.
- *
- * Everything here is built from the lower-level functions of
- * `instructions.ts` and `message.ts`, in the one order that works.
- */
-import { PublicKey, TransactionInstruction } from "@solana/web3.js";
+/** A key, and the account it controls. */
+import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 
-import { findSystemPda, findVectorPda, signedNonce } from "./account.js";
-import {
-  createAdvanceInstructions,
-  createInitializeInstructions,
-  createPassthroughInstruction,
-  type PassthroughSigner,
-  type Signed,
-} from "./instructions.js";
-import { advanceMessage } from "./message.js";
+import { PROGRAM_ID, VECTOR_HEADER_LEN, VectorInstruction } from "./account.js";
+import { findSystemPda, findVectorPda } from "./address.js";
+import { concatBytes, sha256 } from "./bytes.js";
+
+/**
+ * What a key signs for a transaction's `message`: `"vector:" || message`,
+ * never the message alone, so a signature made for some other purpose over 32
+ * bytes (a login challenge, say) is not an authorization.
+ */
+export const signed = (message: Uint8Array): Uint8Array =>
+  concatBytes(new TextEncoder().encode("vector:"), message);
+
+/** The SHA-256 of {@link signed}: what a scheme that signs 32 bytes signs. */
+export const signedHash = (message: Uint8Array): Uint8Array => sha256(signed(message));
+
+/** Signs bytes: a local key, a wallet, or a device that answers later. */
+export type SignBytes = (bytes: Uint8Array) => Uint8Array | Promise<Uint8Array>;
 
 /**
  * A key that controls a vector account, whatever its verifier. Each scheme
@@ -23,127 +26,89 @@ import { advanceMessage } from "./message.js";
  * the scheme.
  */
 export interface VectorSigner {
+  /** The vector account: what holds the key, and signs for most programs. */
+  readonly address: PublicKey;
+  /**
+   * Its system account, for what only an account of the System program can do:
+   * System transfers, or paying for new accounts.
+   */
+  readonly systemAddress: PublicKey;
   /** The program that checks its signatures. */
-  verifier: PublicKey;
+  readonly verifier: PublicKey;
   /** What the account is created with: the key, as its verifier reads it. */
-  identity: Uint8Array;
-  /** Length of the identity once its verifier has added to it. Default: that of `identity`. */
-  identityLength?: number;
-  /** What the account stores next, for a key that rotates. */
-  nextKey?: Uint8Array;
-  /** Sign an advance's message, as the verifier checks it. */
-  sign(message: Uint8Array): Uint8Array | Promise<Uint8Array>;
-}
-
-/** Signs bytes: a local key, a wallet, or a device that answers later. */
-export type SignBytes = (bytes: Uint8Array) => Uint8Array | Promise<Uint8Array>;
-
-/** The vector account of a signer: what holds the key, and signs for most programs. */
-export function vectorAddress({ verifier, identity }: VectorSigner): PublicKey {
-  return findVectorPda(verifier, identity)[0];
+  readonly identity: Uint8Array;
+  /** Length of the identity once its verifier has added to it. */
+  readonly identityLength: number;
+  /** What the account stores next, for a key that rotates. Empty for one that does not. */
+  readonly nextKey: Uint8Array;
+  /** Sign a transaction's message: the signature as the verifier reads it. */
+  readonly sign: SignBytes;
 }
 
 /**
- * The system account of a signer, for what only an account of the System
- * program can do: System transfers, or paying for new accounts.
+ * The signer of a key of any verifier, for one that has no client here.
+ * `sign` signs a transaction's message as the verifier checks it: most are
+ * over {@link signed} of it.
  */
-export function systemAddress(signer: VectorSigner): PublicKey {
-  return findSystemPda(vectorAddress(signer))[0];
+export function vectorSigner(key: {
+  verifier: PublicKey;
+  identity: Uint8Array;
+  sign: SignBytes;
+  /** Default: that of `identity`, for a verifier that adds nothing to it. */
+  identityLength?: number;
+  nextKey?: Uint8Array;
+}): VectorSigner {
+  const [address] = findVectorPda(key.verifier, key.identity);
+  return {
+    ...key,
+    identityLength: key.identityLength ?? key.identity.length,
+    nextKey: key.nextKey ?? new Uint8Array(),
+    address,
+    systemAddress: findSystemPda(address)[0],
+  };
 }
+
+/** The most a verifier adds to an identity in one answer. */
+const EXPAND_LEN = 1024;
+
+/** The most an account grows in one instruction. */
+export const MAX_PERMITTED_DATA_INCREASE = 10240;
 
 /**
  * Create the account of a signer, paid for by `payer`. One instruction for
  * most verifiers. For one that adds to the key, as many as it takes, in one
- * transaction or several.
+ * transaction or several: anyone can send the later ones.
+ *
+ * Accounts: `[payer, vector, system program, verifier]`. Data:
+ * `[VectorInstruction.Initialize, ...identity]`, the later ones without the
+ * identity.
  */
 export function initialize(payer: PublicKey, signer: VectorSigner): TransactionInstruction[] {
-  const { verifier, identity, identityLength = identity.length } = signer;
-  return createInitializeInstructions(payer, verifier, identity, identityLength);
-}
-
-/** One signer of a transaction, and the nonce it signs at. */
-export interface Approval {
-  signer: VectorSigner;
-  /** The vector account's own nonce. */
-  nonce: Uint8Array;
-  /** The nonce account it signs over instead, if any. */
-  nonceAccount?: { address: PublicKey; nonce: Uint8Array };
-}
-
-export interface ExecuteParams {
-  signers: Approval[];
-  /** Who pays for the transaction. Anyone can. */
-  feePayer: PublicKey;
-  /** What to run as the signers' accounts. With none, this only moves their nonces. */
-  instructions: TransactionInstruction[];
-  /** Instructions before the signatures, that no vector account signs. */
-  before?: TransactionInstruction[];
-  /** Instructions after the accounts have acted, that none of them signs. */
-  after?: TransactionInstruction[];
-  /**
-   * The last slot the transaction may land in. Without one it never expires:
-   * a transaction that fails can then be sent again by anyone.
-   */
-  validUntil?: bigint | number;
-}
-
-export interface Executed {
-  /** All of the transaction's instructions, in the order they were signed. Send them as they are. */
-  instructions: TransactionInstruction[];
-  /** The nonce of every signer once it lands, to sign the next transaction at. */
-  nextNonce: Uint8Array;
-}
-
-/**
- * Run `instructions` as the accounts of `signers`. Every key signs the whole
- * transaction.
- *
- * An account signs each instruction that has its address, or its system
- * address, as a signer. With no instructions this only moves the nonces,
- * which cancels what was signed at them.
- *
- * Keys that rotate sign last, so none is spent on a transaction that another
- * signer then refuses.
- */
-export async function execute(params: ExecuteParams): Promise<Executed> {
-  const { signers, feePayer, instructions, before = [], after = [], validUntil } = params;
-  if (signers.length === 0) throw new Error("A transaction needs at least one signer");
-
-  const acts = (address: PublicKey) =>
-    instructions.some((ix) => ix.keys.some((key) => key.isSigner && key.pubkey.equals(address)));
-  const acting = signers.flatMap(({ signer }): PassthroughSigner[] => {
-    const { verifier, identity } = signer;
-    return [
-      ...(acts(vectorAddress(signer)) ? [{ verifier, identity }] : []),
-      ...(acts(systemAddress(signer)) ? [{ verifier, identity, system: true }] : []),
-    ];
+  const first = new TransactionInstruction({
+    programId: PROGRAM_ID,
+    keys: [
+      { pubkey: payer, isSigner: true, isWritable: true },
+      { pubkey: signer.address, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: signer.verifier, isSigner: false, isWritable: false },
+    ],
+    data: concatBytes(Uint8Array.of(VectorInstruction.Initialize), signer.identity),
   });
-  if (instructions.length > 0 && acting.length === 0) {
-    throw new Error("No instruction has one of the accounts as a signer");
-  }
-  const post = [
-    ...(instructions.length > 0 ? [createPassthroughInstruction(acting, instructions)] : []),
-    ...after,
-  ];
+  const later = new TransactionInstruction({ ...first, data: first.data.subarray(0, 1) });
 
-  const listed = signers.map(({ signer, nonce, nonceAccount }) => ({
-    verifier: signer.verifier,
-    identity: signer.identity,
-    nextKey: signer.nextKey,
-    nonceAccount: nonceAccount?.address,
-    nonce: nonceAccount ? signedNonce(nonceAccount.nonce, nonce) : nonce,
-  }));
-  const message = advanceMessage(listed, before, post, feePayer, validUntil);
-
-  const signed: Signed[] = listed.map((signer) => ({ ...signer, signature: new Uint8Array() }));
-  for (const rotates of [false, true]) {
-    for (const [i, { signer }] of signers.entries()) {
-      if ((signer.nextKey !== undefined) === rotates) signed[i].signature = await signer.sign(message);
+  // `Initialize` appends what the verifier returns, a whole `EXPAND_LEN`
+  // at a time, while the account can still grow by one, and an account
+  // grows by `MAX_PERMITTED_DATA_INCREASE` bytes an instruction.
+  const whole = VECTOR_HEADER_LEN + signer.identityLength;
+  let len = VECTOR_HEADER_LEN + signer.identity.length;
+  let limit = MAX_PERMITTED_DATA_INCREASE;
+  const instructions = [first];
+  for (;;) {
+    while (len + EXPAND_LEN <= limit) {
+      if (len === whole) return instructions;
+      len = Math.min(whole, len + EXPAND_LEN);
     }
+    limit = len + MAX_PERMITTED_DATA_INCREASE;
+    instructions.push(later);
   }
-
-  return {
-    instructions: [...before, ...createAdvanceInstructions(message, signed, validUntil), ...post],
-    nextNonce: message,
-  };
 }

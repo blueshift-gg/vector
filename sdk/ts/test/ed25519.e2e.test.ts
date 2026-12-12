@@ -11,8 +11,6 @@ import {
   execute,
   fetchVectorAccount,
   initialize,
-  systemAddress,
-  vectorAddress,
 } from "../src/index.js";
 import {
   RPC_URL,
@@ -28,7 +26,7 @@ describeScheme("ed25519", ed25519Key(new Uint8Array(32).fill(0x01)));
 
 describe("vector program", () => {
   const signer = ed25519Key(new Uint8Array(32).fill(0x02));
-  const [vector, system] = [vectorAddress(signer), systemAddress(signer)];
+  const [vector, system] = [signer.address, signer.systemAddress];
   let connection: Connection;
   let feePayer: Keypair;
 

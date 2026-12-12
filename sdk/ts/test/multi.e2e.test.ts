@@ -21,7 +21,6 @@ import {
   fetchNonceAccount,
   fetchVectorAccount,
   initialize,
-  vectorAddress,
 } from "../src/index.js";
 import {
   RPC_URL,
@@ -45,7 +44,7 @@ describe("vector-multi", () => {
   let connection: Connection;
   let feePayer: Keypair;
   let nonceAccount: Keypair;
-  const [alice, bob, carol, dave] = [ALICE, BOB, CAROL, DAVE].map(vectorAddress);
+  const [alice, bob, carol, dave] = [ALICE, BOB, CAROL, DAVE].map((signer) => signer.address);
   const nonceOf = async (vector: PublicKey) => (await fetchVectorAccount(connection, vector)).nonce;
 
   beforeAll(async () => {

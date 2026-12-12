@@ -4,13 +4,10 @@
 use mollusk_svm::Mollusk;
 use solana_address::Address;
 use solana_instruction::Instruction;
-use solana_vector_sdk::{AdvanceSigner, ID as PROGRAM_ID};
+use solana_vector_sdk::{execute, Approval, Executed, Options, ID as PROGRAM_ID};
 pub use solana_vector_testing::*;
 
-use crate::keys::{
-    ed25519_pubkey, sign_message_ed25519, ED25519, EIP191, FALCON512, MLDSA44,
-    MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
-};
+use crate::keys::{ED25519, EIP191, FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS};
 
 /// Each verifier, and the build of it that these tests run.
 const VERIFIERS: [(Address, &str); 7] = [
@@ -32,15 +29,6 @@ pub fn mollusk() -> Mollusk {
     mollusk
 }
 
-/// What the account created with `identity` holds after its header.
-pub fn stored(verifier: &Address, identity: &[u8]) -> Vec<u8> {
-    let len = match *verifier == MLDSA44 {
-        true => MLDSA44_IDENTITY_LEN,
-        false => identity.len(),
-    };
-    solana_vector_testing::stored(mollusk(), verifier, identity, len)
-}
-
 /// [`mollusk`] at `slot`.
 pub fn at(slot: u64) -> Mollusk {
     let mut mollusk = mollusk();
@@ -48,23 +36,11 @@ pub fn at(slot: u64) -> Mollusk {
     mollusk
 }
 
-/// A signed advance of an Ed25519 key's account: `[Verify, Advance]`.
-pub fn sign_ed25519_advance(
-    key: &ed25519_dalek::SigningKey,
-    nonce: &[u8; 32],
-    pre: &[Instruction],
-    post: &[Instruction],
-    fee_payer: Option<&Address>,
-    valid_until: Option<u64>,
-) -> Vec<Instruction> {
-    let identity = ed25519_pubkey(key);
-    sign_advance_instructions(
-        AdvanceSigner::new(&ED25519, &identity),
-        nonce,
-        |message| sign_message_ed25519(key, message),
-        pre,
-        post,
-        fee_payer,
-        valid_until,
-    )
+/// `signers` sign `after`, as it is, behind their advance.
+pub fn advance(signers: &mut [Approval], after: &[Instruction]) -> Executed {
+    let options = Options {
+        after,
+        ..Options::default()
+    };
+    execute(signers, &Address::new_unique(), &[], &options).unwrap()
 }

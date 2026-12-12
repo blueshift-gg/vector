@@ -1,6 +1,6 @@
 //! The Vector program for its clients, and for the program itself: its
-//! address, its accounts, its errors, and builders for its instructions and
-//! for the message that keys sign.
+//! address, its accounts, its errors, and for clients a [`VectorSigner`],
+//! which names a key and its account, and [`execute`], which acts as it.
 //!
 //! Vector checks no signature: an account names its verifier, the program
 //! that does. An account is named by its verifier and its identity, the key
@@ -11,7 +11,8 @@
 //! and treats them all alike: yours, or one with an SDK of its own.
 //!
 //! The program builds with no default features: only what it shares with its
-//! clients. The `client` feature, on by default, adds the builders.
+//! clients. The `client` feature, on by default, adds signers and
+//! transactions.
 #![cfg_attr(not(feature = "client"), no_std)]
 
 use solana_address::declare_id;
@@ -108,9 +109,6 @@ pub enum VectorInstruction {
     CloseNonce,
 }
 
-/// An `Advance`'s `valid_until` that never expires.
-pub const NEVER_EXPIRES: u64 = u64::MAX;
-
 /// Most signers one `Passthrough` takes: as many as the runtime takes for
 /// one call (`MAX_SIGNERS` in Agave's `cpi.rs`).
 pub const MAX_PASSTHROUGH_SIGNERS: usize = 16;
@@ -118,14 +116,14 @@ pub const MAX_PASSTHROUGH_SIGNERS: usize = 16;
 #[cfg(feature = "client")]
 mod address;
 #[cfg(feature = "client")]
-mod instructions;
+mod execute;
 #[cfg(feature = "client")]
-mod message;
+mod instructions;
 #[cfg(feature = "client")]
 mod signer;
 
 /// What a key signs: `"vector:" || message`.
 #[cfg(feature = "client")]
-pub use solana_vector_verifier::{signed, SIGNED_LEN, SIGNED_PREFIX};
+pub use solana_vector_verifier::signed;
 #[cfg(feature = "client")]
-pub use {address::*, instructions::*, message::*, signer::*};
+pub use {address::*, execute::*, instructions::*, signer::*};

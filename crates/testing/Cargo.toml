@@ -12,6 +12,7 @@ rust-version = "1.97.1"
 [dependencies]
 mollusk-svm = "0.16.0"
 mollusk-svm-programs-token = "0.16.0"
+sha2 = "0.10"
 solana-account = "4.3.1"
 solana-address = { workspace = true, features = ["curve25519"] }
 solana-instruction = { workspace = true }

@@ -13,13 +13,12 @@ use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
 use solana_vector_sdk::{
-    advance_message, create_advance_instructions, create_close_instruction,
-    create_passthrough_instruction, create_withdraw_instruction, find_vector_pda, signed,
-    AdvanceSigner, PassthroughSigner, VectorError,
+    create_close_instruction, create_withdraw_instruction, execute, find_vector_pda, Options,
+    VectorError, VectorSigner,
 };
 
-use crate::common::{at, build_vector_account, process_transaction, sign_ed25519_advance, NONCE};
-use crate::keys::{ed25519_pubkey, ED25519, SECP256K1};
+use crate::common::{at, build_vector_account, passthrough, process_transaction, NONCE};
+use crate::keys::{ed25519, ed25519_pubkey, ED25519, SECP256K1};
 
 /// A funded Ed25519 vector, created in slot 0.
 struct World {
@@ -33,7 +32,7 @@ impl World {
     fn new() -> Self {
         let key = SigningKey::from_bytes(&[9; 32]);
         let identity = ed25519_pubkey(&key);
-        let (vector, _) = find_vector_pda(&ED25519, &identity);
+        let vector = ed25519(&key).address();
         let receiver = Address::new_unique();
         let accounts = vec![
             (
@@ -50,46 +49,32 @@ impl World {
         }
     }
 
+    fn passthrough(&self, instruction: Instruction) -> Instruction {
+        passthrough(&[ed25519(&self.key).at(NONCE)], &[instruction])
+    }
+
     fn close(&self) -> Instruction {
-        create_passthrough_instruction(
-            &[PassthroughSigner::vector(&ED25519, &self.identity)],
-            &[create_close_instruction(
-                &find_vector_pda(&ED25519, &self.identity).0,
-                &self.receiver,
-            )],
-        )
+        self.passthrough(create_close_instruction(
+            &self.accounts[0].0,
+            &self.receiver,
+        ))
     }
 
-    /// `[Verify, Advance]` and `post`, signed over the vector's own nonce,
-    /// by `sign_over`, which turns what the key signs into a signature.
-    fn advance(
-        &self,
-        valid_until: u64,
-        post: &[Instruction],
-        sign_over: impl Fn(&[u8; 32]) -> [u8; 64],
-    ) -> Vec<Instruction> {
-        self.advance_after(&[], valid_until, post, sign_over)
+    /// The instructions before, `[Verify, Advance]` and those after, signed
+    /// by `signer` over `NONCE`.
+    fn signed_by(&self, mut signer: VectorSigner, options: &Options) -> Vec<Instruction> {
+        let payer = Address::new_unique();
+        let executed = execute(&mut [signer.at(NONCE)], &payer, &[], options);
+        executed.unwrap().instructions
     }
 
-    /// [`Self::advance`], after `pre`.
-    fn advance_after(
-        &self,
-        pre: &[Instruction],
-        valid_until: u64,
-        post: &[Instruction],
-        sign_over: impl Fn(&[u8; 32]) -> [u8; 64],
-    ) -> Vec<Instruction> {
-        let signer = AdvanceSigner::new(&ED25519, &self.identity);
-        let message = advance_message(&[(signer, NONCE)], pre, post, None, Some(valid_until));
-        let signature = sign_over(&message);
-        let advance =
-            create_advance_instructions(&message, &[(signer, &signature[..])], Some(valid_until));
-        [pre.to_vec(), advance, post.to_vec()].concat()
-    }
-
-    /// A signed advance with nothing around it: `[Verify, Advance]`.
-    fn signed_advance(&self) -> Vec<Instruction> {
-        self.advance(u64::MAX, &[], |d| self.signs(d))
+    /// `[Verify, Advance]` and `after`, signed by the key.
+    fn signed(&self, after: &[Instruction]) -> Vec<Instruction> {
+        let options = Options {
+            after,
+            ..Options::default()
+        };
+        self.signed_by(ed25519(&self.key), &options)
     }
 
     /// Run `transaction` over `accounts` in slot 1. A failure changes
@@ -105,10 +90,6 @@ impl World {
         }
         result.program_result
     }
-
-    fn signs(&self, message: &[u8; 32]) -> [u8; 64] {
-        self.key.sign(&signed(message)).to_bytes()
-    }
 }
 
 #[test]
@@ -117,11 +98,18 @@ fn a_key_signs_the_prefix_and_never_the_bare_message() {
     let close = world.close();
     let mollusk = at(1);
 
-    let good = world.advance(u64::MAX, std::slice::from_ref(&close), |d| world.signs(d));
+    let good = world.signed(std::slice::from_ref(&close));
     process_transaction(&mollusk, &good, &world.accounts, &[Check::success()]);
 
     // What a login challenge would have the key sign: 32 bytes, no prefix.
-    let bare = world.advance(u64::MAX, &[close], |d| world.key.sign(d).to_bytes());
+    let signer = VectorSigner::new(ED25519, &world.identity, |message| {
+        Ok(world.key.sign(message).to_vec())
+    });
+    let options = Options {
+        after: &[close],
+        ..Options::default()
+    };
+    let bare = world.signed_by(signer, &options);
     process_transaction(
         &mollusk,
         &bare,
@@ -134,7 +122,7 @@ fn a_key_signs_the_prefix_and_never_the_bare_message() {
 fn a_vector_closes_after_the_slot_it_was_created_in() {
     let world = World::new();
     let close = world.close();
-    let transaction = world.advance(u64::MAX, &[close], |d| world.signs(d));
+    let transaction = world.signed(&[close]);
 
     // Created in slot 0.
     process_transaction(
@@ -165,15 +153,8 @@ fn withdraw_takes_only_what_is_above_rent() {
         ),
         (lamports - rent, Check::success()),
     ] {
-        let withdraw = create_passthrough_instruction(
-            &[PassthroughSigner::vector(&ED25519, &world.identity)],
-            &[create_withdraw_instruction(
-                &find_vector_pda(&ED25519, &world.identity).0,
-                &world.receiver,
-                lamports,
-            )],
-        );
-        let transaction = world.advance(u64::MAX, &[withdraw], |d| world.signs(d));
+        let withdraw = create_withdraw_instruction(&world.accounts[0].0, &world.receiver, lamports);
+        let transaction = world.signed(&[world.passthrough(withdraw)]);
         // Slot 0 is the slot the account was created in.
         process_transaction(&at(0), &transaction, &world.accounts, &[check]);
     }
@@ -182,17 +163,12 @@ fn withdraw_takes_only_what_is_above_rent() {
 #[test]
 fn a_signature_is_good_through_its_valid_until_slot() {
     let world = World::new();
-    let post = [world.close()];
-    let transaction = world.advance(5, &post, |d| world.signs(d));
-    // The one-signer helper with `Some(5)` signs the same transaction.
-    assert_eq!(
-        [
-            sign_ed25519_advance(&world.key, &NONCE, &[], &post, None, Some(5)),
-            post.to_vec()
-        ]
-        .concat(),
-        transaction
-    );
+    let options = Options {
+        after: &[world.close()],
+        valid_until: Some(5),
+        ..Options::default()
+    };
+    let transaction = world.signed_by(ed25519(&world.key), &options);
 
     process_transaction(&at(5), &transaction, &world.accounts, &[Check::success()]);
     process_transaction(
@@ -223,16 +199,18 @@ fn advance_refuses_a_signer_with_no_verify_before_it() {
     let mut accounts = world.accounts.clone();
     accounts.push((system, system_account));
 
-    let [_, advance] = world.signed_advance().try_into().unwrap();
+    let [_, advance] = world.signed(&[]).try_into().unwrap();
     assert_eq!(
         world.run(&[advance], &accounts),
         TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature)
     );
 
     let before = transfer(&world.receiver, &world.receiver, 0);
-    let signed = world.advance_after(std::slice::from_ref(&before), u64::MAX, &[], |d| {
-        world.signs(d)
-    });
+    let options = Options {
+        before: &[before],
+        ..Options::default()
+    };
+    let signed = world.signed_by(ed25519(&world.key), &options);
     let [before, _, advance] = signed.try_into().unwrap();
     assert_eq!(
         world.run(&[before, advance], &accounts),
@@ -245,7 +223,7 @@ fn advance_refuses_a_signer_with_no_verify_before_it() {
 #[test]
 fn advance_refuses_an_expand_where_its_verify_should_be() {
     let world = World::new();
-    let [mut expand, advance] = world.signed_advance().try_into().unwrap();
+    let [mut expand, advance] = world.signed(&[]).try_into().unwrap();
     expand.accounts.truncate(1);
     expand.data.clear();
     assert!(matches!(
@@ -263,7 +241,7 @@ fn advance_refuses_an_instruction_between_its_verify_and_it() {
     let mut accounts = world.accounts.clone();
     accounts.push((system, system_account));
 
-    let [verify, advance] = world.signed_advance().try_into().unwrap();
+    let [verify, advance] = world.signed(&[]).try_into().unwrap();
     let between = transfer(&world.receiver, &world.receiver, 0);
     assert_eq!(
         world.run(&[verify, between, advance], &accounts),
@@ -279,7 +257,10 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
     let world = World::new();
     // An account that stores an Ed25519 key, and names another verifier.
     let other = SECP256K1;
-    let (vector, _) = find_vector_pda(&other, &world.identity);
+    let signer = VectorSigner::new(other, &world.identity, |message| {
+        ed25519(&world.key).sign(message)
+    });
+    let vector = signer.address();
     let accounts = [(
         vector,
         build_vector_account(
@@ -290,21 +271,7 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
             &world.identity,
         ),
     )];
-    let message = advance_message(
-        &[(AdvanceSigner::new(&other, &world.identity), NONCE)],
-        &[],
-        &[],
-        None,
-        None,
-    );
-    let mut transaction = create_advance_instructions(
-        &message,
-        &[(
-            AdvanceSigner::new(&other, &world.identity),
-            &world.signs(&message),
-        )],
-        None,
-    );
+    let mut transaction = world.signed_by(signer, &Options::default());
 
     // By its own verifier, which cannot read the key.
     assert!(matches!(
@@ -339,10 +306,7 @@ fn advance_refuses_a_verify_about_another_account() {
         ),
     ));
 
-    let signer = AdvanceSigner::new(&ED25519, &world.identity);
-    let message = advance_message(&[(signer, NONCE)], &[], &[], None, None);
-    let signature = world.signs(&message);
-    let mut transaction = create_advance_instructions(&message, &[(signer, &signature[..])], None);
+    let mut transaction = world.signed(&[]);
     transaction[0].accounts[0].pubkey = twin;
     assert_eq!(
         world.run(&transaction, &accounts),
@@ -363,7 +327,7 @@ fn advance_refuses_another_order_of_the_instructions_than_was_signed() {
 
     let one = transfer(&world.receiver, &world.receiver, 1);
     let two = transfer(&world.receiver, &world.receiver, 2);
-    let signed = world.advance(u64::MAX, &[one, two], |d| world.signs(d));
+    let signed = world.signed(&[one, two]);
     assert_eq!(
         world.run(&signed, &accounts),
         TransactionProgramResult::Success
@@ -389,7 +353,7 @@ fn advance_refuses_another_order_of_the_instructions_than_was_signed() {
 #[test]
 fn advance_refuses_a_transaction_replayed_after_the_nonce_moved() {
     let world = World::new();
-    let transaction = world.signed_advance();
+    let transaction = world.signed(&[]);
     let landed = process_transaction(&at(1), &transaction, &world.accounts, &[Check::success()]);
     assert_eq!(
         world.run(&transaction, &landed.resulting_accounts),
@@ -402,7 +366,7 @@ fn advance_refuses_a_transaction_replayed_after_the_nonce_moved() {
 #[test]
 fn advance_refuses_data_that_is_not_eight_bytes() {
     let world = World::new();
-    let transaction = world.signed_advance();
+    let transaction = world.signed(&[]);
     for extra in [true, false] {
         let mut changed = transaction.clone();
         if extra {
@@ -422,7 +386,7 @@ fn advance_refuses_data_that_is_not_eight_bytes() {
 #[test]
 fn verify_refuses_an_unknown_next_key_tag() {
     let world = World::new();
-    let mut transaction = world.signed_advance();
+    let mut transaction = world.signed(&[]);
     assert_eq!(transaction[0].data[0], 0);
     transaction[0].data[0] = 2;
     assert_eq!(

@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
-import { signed } from "../message.js";
-import type { SignBytes, VectorSigner } from "../signer.js";
+import { exactly } from "../bytes.js";
+import { signed, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
 
 /** Length of what the account stores: the public key, and the expansion its verifier adds. */
 export const MLDSA44_IDENTITY_LEN = 21856;
@@ -14,10 +14,10 @@ export const MLDSA44 = new PublicKey("MLDSA44TaUaTDm3hyxNPM5JTq4ZnjVLeRKicWeXuWz
  * with an empty context.
  */
 export function mldsa44Signer(publicKey: Uint8Array, sign: SignBytes): VectorSigner {
-  return {
+  return vectorSigner({
     verifier: MLDSA44,
-    identity: publicKey,
+    identity: exactly(1312, publicKey, "An ML-DSA-44 public key"),
     identityLength: MLDSA44_IDENTITY_LEN,
     sign: (message) => sign(signed(message)),
-  };
+  });
 }

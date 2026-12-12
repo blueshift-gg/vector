@@ -20,7 +20,6 @@ import {
   execute,
   fetchVectorAccount,
   initialize,
-  vectorAddress,
 } from "../src/index.js";
 import { winternitzSigner } from "../src/schemes/winternitz.js";
 import { XmssError, xmssNextKey, xmssSigner } from "../src/schemes/xmss.js";
@@ -66,7 +65,7 @@ describe("vector-rotating", () => {
         ...initialize(feePayer.publicKey, signer),
         SystemProgram.transfer({
           fromPubkey: feePayer.publicKey,
-          toPubkey: vectorAddress(signer),
+          toPubkey: signer.address,
           lamports: 5_000_000,
         }),
       ],
@@ -75,7 +74,7 @@ describe("vector-rotating", () => {
 
   /** Run `instructions` as the account of a signer, and return its nonce then. */
   const run = async (signer: VectorSigner, instructions: TransactionInstruction[] = []) => {
-    const { nonce } = await fetchVectorAccount(connection, vectorAddress(signer));
+    const { nonce } = await fetchVectorAccount(connection, signer.address);
     const { instructions: all, nextNonce } = await execute({
       signers: [{ signer, nonce }],
       feePayer: feePayer.publicKey,
@@ -90,7 +89,7 @@ describe("vector-rotating", () => {
     const pub = keys.map((key) => key.verifyingKey().toBytes());
     /** The account's signer while it stores key `i`, which hands over to the next. */
     const signer = (i: number) => winternitzSigner(pub[0], pub[i + 1], at(keys[i], 0));
-    const vector = vectorAddress(signer(0));
+    const vector = signer(0).address;
     await create(signer(0));
 
     // Key 0 withdraws and hands over to key 1; key 1 hands over to key 2.
@@ -125,8 +124,8 @@ describe("vector-rotating", () => {
     /** The account's signer at `leaf` of `key`, which leaves the account at `nextKey`. */
     const signer = (key: typeof first, leaf: number, nextKey: Uint8Array) =>
       xmssSigner(firstKey, nextKey, at(key, leaf));
-    const vector = vectorAddress(signer(first, 0, firstKey));
-    await create(signer(first, 0, firstKey));
+    const vector = signer(first, 0, xmssNextKey(firstKey, 1)).address;
+    await create(signer(first, 0, xmssNextKey(firstKey, 1)));
 
     // Leaf 0 keeps the key; the counter moves to 1.
     await run(signer(first, 0, xmssNextKey(firstKey, 1)));

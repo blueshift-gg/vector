@@ -45,22 +45,21 @@ A Solana transaction lands whole or not at all, so if `Advance` succeeded, the `
 Three calls: name a key, create its account, act as it. This sends SOL from an account that an Ethereum wallet controls:
 
 ```ts
-import { createWithdrawInstruction, execute, fetchVectorAccount, initialize, vectorAddress } from "@blueshift-gg/vector";
+import { createWithdrawInstruction, execute, fetchVectorAccount, initialize } from "@blueshift-gg/vector";
 import { eip191Signer } from "@blueshift-gg/vector/eip191";
 
 // A public key, and whatever signs for it: a wallet, a device, a server.
 const signer = eip191Signer(ethAddress, (bytes) => wallet.personalSign(bytes));
-const vector = vectorAddress(signer);
 
 // Once. Anyone can pay for it.
 await send(initialize(feePayer, signer));
 
 // Any instructions, with the account as their signer.
-const { nonce } = await fetchVectorAccount(connection, vector);
+const { nonce } = await fetchVectorAccount(connection, signer.address);
 const { instructions, nextNonce } = await execute({
   signers: [{ signer, nonce }],
   feePayer,
-  instructions: [createWithdrawInstruction(vector, receiver, 1_000_000n)],
+  instructions: [createWithdrawInstruction(signer.address, receiver, 1_000_000n)],
   validUntil: slot + 150,
 });
 await send(instructions);
@@ -72,26 +71,28 @@ The same in Rust, with an Ed25519 key:
 use solana_vector_sdk::{create_withdraw_instruction, execute, Options};
 
 let mut signer = solana_vector_ed25519_sdk::signer(&public_key, |bytes| Ok(key.sign(bytes).to_bytes()));
-let vector = signer.address();
+let withdraw = create_withdraw_instruction(&signer.address(), &receiver, 1_000_000);
 
 let executed = execute(
     &mut [signer.at(nonce)],
     &fee_payer,
-    &[create_withdraw_instruction(&vector, &receiver, 1_000_000)],
+    &[withdraw],
     &Options { valid_until: Some(slot + 150), ..Options::default() },
 )?;
 ```
 
 The code doesn't change with the key:
 
-- **Swap the signer, keep the code.** A `VectorSigner` is a verifier's address, a public key and a function that signs. Every verifier's SDK makes one, and so can you, for a verifier of your own.
-- **Any program's instructions.** Build them with the account's address as the signer and pass them in. For a System transfer, use its system address (`systemAddress` / `system_address`).
+- **Swap the signer, keep the code.** A `VectorSigner` is a verifier's address, a public key and a function that signs. Every verifier's SDK makes one, and so can you, for a verifier of your own (`vectorSigner` / `VectorSigner::new`).
+- **Any program's instructions.** Build them with the account's address as the signer and pass them in. For a System transfer, use its system address (`signer.systemAddress` / `signer.system_address()`).
 - **Several signers** are several entries in `signers`, of any schemes. They all sign the one transaction.
 - **Always set `validUntil`.** Without one, a transaction that failed can be sent again by anyone who saw it. One-time keys (Winternitz, XMSS) are the exception: read their Readmes first.
 - **Cancel a signature** by moving the nonce: an `execute` with no instructions, sent alone.
 - **It never sends, and never sees a private key.** You get instructions back, to send in any transaction in that order. `nextNonce` signs the transaction after it before this one lands.
+- **Nothing is signed until everything checks out:** the keys, the nonces, a signer listed twice, the limits. A one-time key is never spent on a transaction that can't be built.
+- **Keys on separate machines** use the two halves of `execute`. Everyone calls `prepare` with the same arguments and signs its `message`; whoever has all the signatures calls `finish`.
 
-Both SDKs also export each instruction's builder and the message, for what `execute` doesn't cover. Other languages can generate a client from [`idl.json`](idl.json).
+Other languages can generate a client from [`idl.json`](idl.json).
 
 ## Verifiers
 
@@ -121,7 +122,7 @@ The compute units are one signer's `Verify` and `Advance`, measured in Mollusk o
 
 ```text
 programs/vector/    the Vector program
-sdk/rust/           solana-vector-sdk: its address, accounts and instruction builders
+sdk/rust/           solana-vector-sdk: signers, transactions and accounts
 sdk/ts/             @blueshift-gg/vector: the same, with signers for every verifier but MAYO-2
 crates/verifier/    solana-vector-verifier: what Vector and a verifier agree on
 crates/testing/     the harness verifiers are tested with

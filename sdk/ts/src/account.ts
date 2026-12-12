@@ -1,11 +1,7 @@
-/**
- * What every account shares: the header and PDA derivation.
- */
+/** The program, and its accounts as a client reads them. */
 import { Connection, PublicKey } from "@solana/web3.js";
 
-import { sha256, view } from "./bytes.js";
-
-// ── Constants ────────────────────────────────────────────────────────
+import { isZero, view } from "./bytes.js";
 
 /** The program's instructions: the first byte of an instruction's data. */
 export enum VectorInstruction {
@@ -44,17 +40,13 @@ export enum VectorError {
 
 /**
  * The account header: `nonce[32] || seed[32] || verifier[32] || created[8] ||
- * bump[1] || system_bump[1] || pad[6]`. The seed is {@link vectorSeed} of
+ * bump[1] || system_bump[1] || pad[6]`. The seed is the SHA-256 of
  * the verifier and the identity the account was created with; `created` is
  * the slot it was created in. The identity follows: the key, and whatever
  * its verifier added to it. Until `initialize` has all of that, the nonce is
  * zero and the account is not yet a vector account.
  */
 export const VECTOR_HEADER_LEN = 112;
-
-const VECTOR_PDA_SEED = new TextEncoder().encode("vector");
-
-// ── VectorAccount ────────────────────────────────────────────────────
 
 /** Header of a vector account. The identity follows at offset 112. */
 export interface VectorAccount {
@@ -68,12 +60,14 @@ export interface VectorAccount {
   systemBump: number; // 1 byte
 }
 
+/** Read a vector account's data. Throws for one that is not finished: nothing signs for it yet. */
 export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
   if (data.length < VECTOR_HEADER_LEN) {
     throw new Error(
       `VectorAccount data too short: ${data.length} < ${VECTOR_HEADER_LEN}`
     );
   }
+  if (isZero(data.subarray(0, 32))) throw new Error("The vector account is not finished");
   return {
     nonce: data.slice(0, 32),
     seed: data.slice(32, 64),
@@ -84,49 +78,10 @@ export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
   };
 }
 
-// ── PDA ──────────────────────────────────────────────────────────────
-
-/**
- * The PDA seed of the account of `verifier` and `identity`: the SHA-256 of
- * the verifier and the identity.
- */
-function vectorSeed(verifier: PublicKey, identity: Uint8Array): Uint8Array {
-  return sha256(verifier.toBytes(), identity);
-}
-
-/**
- * Derive `(vector_pda, bump)` for a verifier and the identity its account is
- * created with: what the account first stores after its header. Seeds:
- * `["vector", sha256(verifier || identity)]`.
- */
-export function findVectorPda(
-  verifier: PublicKey,
-  identity: Uint8Array
-): [PublicKey, number] {
-  return findProgramAddressSync([VECTOR_PDA_SEED, vectorSeed(verifier, identity)], PROGRAM_ID);
-}
-
-/**
- * Derive the vector account's system PDA, `[vector]`, and its bump. It
- * belongs to the System program; a passthrough can sign as it.
- */
-export function findSystemPda(vector: PublicKey): [PublicKey, number] {
-  return findProgramAddressSync([vector.toBytes()], PROGRAM_ID);
-}
-
-/**
- * What a signature over a nonce account is over, in place of a nonce:
- * `SHA256(nonce account's nonce || vector's own nonce)`. Moving the vector's
- * own nonce changes it for every nonce account of the vector.
- */
-export function signedNonce(nonce: Uint8Array, vectorNonce: Uint8Array): Uint8Array {
-  return sha256(nonce, vectorNonce);
-}
-
 /** A nonce account: `nonce[32] || vector[32] || created slot (u64 LE)`. */
 export const NONCE_ACCOUNT_LEN = 72;
 export interface NonceAccount {
-  /** The current nonce; sign over {@link signedNonce} of it. */
+  /** The current nonce: what `Approval.nonceAccount` takes. */
   nonce: Uint8Array;
   /** The vector account whose key signs over it. */
   vector: PublicKey;
@@ -134,10 +89,12 @@ export interface NonceAccount {
   created: bigint;
 }
 
+/** Read a nonce account's data. Throws for one that is not initialized. */
 export function deserializeNonceAccount(data: Uint8Array): NonceAccount {
   if (data.length !== NONCE_ACCOUNT_LEN) {
     throw new Error(`NonceAccount data must be ${NONCE_ACCOUNT_LEN} bytes, got ${data.length}`);
   }
+  if (isZero(data.subarray(0, 32))) throw new Error("The nonce account is not initialized");
   return {
     nonce: data.slice(0, 32),
     vector: new PublicKey(data.slice(32, 64)),
@@ -145,66 +102,20 @@ export function deserializeNonceAccount(data: Uint8Array): NonceAccount {
   };
 }
 
-const PDA_MARKER = new TextEncoder().encode("ProgramDerivedAddress");
+/** Fetch and read a vector account. */
+export const fetchVectorAccount = async (connection: Connection, vector: PublicKey) =>
+  deserializeVectorAccount(await fetchOwned(connection, vector));
 
-/**
- * `@solana/web3.js` 3 only derives PDAs asynchronously (`PublicKey.findProgramAddress`), and the builders here
- * are synchronous. Same algorithm: try bumps from 255 down and take the first
- * hash that is off the ed25519 curve.
- */
-function findProgramAddressSync(
-  seeds: Uint8Array[],
-  programId: PublicKey
-): [PublicKey, number] {
-  const programBytes = programId.toBytes();
-  const totalLen =
-    seeds.reduce((n, s) => n + s.length, 0) + 1 + programBytes.length + PDA_MARKER.length;
-  const buf = new Uint8Array(totalLen);
-  let off = 0;
-  for (const s of seeds) {
-    buf.set(s, off);
-    off += s.length;
+/** Fetch and read a nonce account. */
+export const fetchNonceAccount = async (connection: Connection, nonceAccount: PublicKey) =>
+  deserializeNonceAccount(await fetchOwned(connection, nonceAccount));
+
+/** The data of an account of the program: anyone can write what they like in another's. */
+async function fetchOwned(connection: Connection, address: PublicKey): Promise<Uint8Array> {
+  const info = await connection.getAccountInfo(address);
+  if (!info) throw new Error(`No account at ${address.toBase58()}`);
+  if (!info.owner.equals(PROGRAM_ID)) {
+    throw new Error(`${address.toBase58()} is not an account of the Vector program`);
   }
-  const bumpOffset = off;
-  off += 1;
-  buf.set(programBytes, off);
-  off += programBytes.length;
-  buf.set(PDA_MARKER, off);
-
-  for (let bump = 255; bump >= 0; bump--) {
-    buf[bumpOffset] = bump;
-    const hash = sha256(buf);
-    if (!PublicKey.isOnCurve(hash)) {
-      return [new PublicKey(hash), bump];
-    }
-  }
-  throw new Error("Unable to find a viable PDA bump seed");
-}
-
-// ── Query ────────────────────────────────────────────────────────────
-
-/**
- * Fetch and read a vector account. One whose nonce is still zero is
- * unfinished: its identity is not whole yet, and it signs nothing.
- */
-export async function fetchVectorAccount(
-  connection: Connection,
-  vector: PublicKey
-): Promise<VectorAccount> {
-  const info = await connection.getAccountInfo(vector);
-  if (!info) {
-    throw new Error("Vector account not found");
-  }
-  return deserializeVectorAccount(info.data);
-}
-
-export async function fetchNonceAccount(
-  connection: Connection,
-  nonceAccount: PublicKey
-): Promise<NonceAccount> {
-  const info = await connection.getAccountInfo(nonceAccount);
-  if (!info) {
-    throw new Error("Nonce account not found");
-  }
-  return deserializeNonceAccount(info.data);
+  return info.data;
 }

@@ -14,7 +14,6 @@ import {
   execute,
   fetchVectorAccount,
   initialize,
-  vectorAddress,
 } from "../src/index.js";
 import { MLDSA44, MLDSA44_IDENTITY_LEN } from "../src/schemes/mldsa44.js";
 import {
@@ -39,9 +38,9 @@ describe("vector-mldsa44", () => {
   let connection: Connection;
   let feePayer: Keypair;
   let currentNonce: Uint8Array;
-  const vectorPda = vectorAddress(KEY);
+  const vectorPda = KEY.address;
   const nonceOf = async (signer: VectorSigner) =>
-    (await fetchVectorAccount(connection, vectorAddress(signer))).nonce;
+    (await fetchVectorAccount(connection, signer.address)).nonce;
   const signed = (signers: Approval[], instructions: TransactionInstruction[] = []) =>
     execute({ signers, feePayer: feePayer.publicKey, instructions });
 
@@ -94,14 +93,13 @@ describe("vector-mldsa44", () => {
   // The same calls over two transactions make the same account: it is no
   // one's until the last, and then its key signs.
   test("initialize over two transactions, then advance", async () => {
-    const pda = vectorAddress(OTHER);
+    const pda = OTHER.address;
     const [first, ...later] = initialize(feePayer.publicKey, OTHER);
 
     await sendTx(connection, [first], [feePayer]);
     const unfinished = await connection.getAccountInfo(pda);
     expect(new Uint8Array(unfinished!.data.subarray(0, 32))).toEqual(new Uint8Array(32));
-    const early = await signed([{ signer: OTHER, nonce: new Uint8Array(32) }]);
-    await expect(sendTx(connection, early.instructions, [feePayer])).rejects.toThrow();
+    await expect(nonceOf(OTHER)).rejects.toThrow("not finished");
 
     await sendTx(connection, later, [feePayer]);
     const [whole, single] = await Promise.all(
@@ -127,7 +125,7 @@ describe("vector-mldsa44", () => {
   });
 
   test("a signature over another nonce is refused", async () => {
-    const stale = await signed([{ signer: KEY, nonce: new Uint8Array(32) }]);
+    const stale = await signed([{ signer: KEY, nonce: new Uint8Array(32).fill(1) }]);
     await expect(sendTx(connection, stale.instructions, [feePayer])).rejects.toThrow();
     expect(await nonceOf(KEY)).toEqual(currentNonce);
   });
@@ -154,7 +152,7 @@ describe("vector-mldsa44", () => {
       ],
       [
         createWithdrawInstruction(vectorPda, feePayer.publicKey, 1_000n),
-        createWithdrawInstruction(vectorAddress(ED), feePayer.publicKey, 2_000n),
+        createWithdrawInstruction(ED.address, feePayer.publicKey, 2_000n),
       ]
     );
 
@@ -163,7 +161,7 @@ describe("vector-mldsa44", () => {
       connection,
       [
         ...initialize(feePayer.publicKey, ED),
-        ...[vectorPda, vectorAddress(ED)].map((toPubkey) =>
+        ...[vectorPda, ED.address].map((toPubkey) =>
           SystemProgram.transfer({ fromPubkey: feePayer.publicKey, toPubkey, lamports: 5_000_000 })
         ),
       ],
@@ -179,7 +177,7 @@ describe("vector-mldsa44", () => {
   });
 
   test("ML-DSA-44 and Ed25519 sign one transaction, which spends both accounts", async () => {
-    const vectors = [vectorPda, vectorAddress(ED)];
+    const vectors = [vectorPda, ED.address];
     const [mldsa, ed] = await Promise.all(vectors.map((v) => lamports(connection, v)));
     const { instructions, nextNonce } = await withEd25519(await nonceOf(ED));
     await sendTx(connection, instructions, [feePayer]);

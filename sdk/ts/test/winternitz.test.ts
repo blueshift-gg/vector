@@ -1,52 +1,43 @@
 import { expect, test } from "vitest";
 import { PublicKey } from "@solana/web3.js";
-import {
-  VECTOR_HEADER_LEN,
-  createInitializeInstruction,
-  createPassthroughInstruction,
-  createCloseInstruction,
-  findVectorPda,
-  createAdvanceInstructions,
-  advanceMessage,
-} from "../src/index.js";
-import { WINTERNITZ } from "../src/schemes/winternitz.js";
+import { createCloseInstruction, execute, initialize } from "../src/index.js";
+import { WINTERNITZ, winternitzSigner } from "../src/schemes/winternitz.js";
 
-test("Winternitz account and rotation message match Rust", () => {
-  // Shared with tests/winternitz.rs.
+// The address and the message are as the Rust SDK makes them.
+test("Winternitz account and rotation message match Rust", async () => {
   const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
-  const identity = publicKey;
-  const receiver = new PublicKey(new Uint8Array(32).fill(9));
-  const [pda, bump] = findVectorPda(WINTERNITZ, identity);
-  expect(pda.toString()).toBe("HWuuRM4UpgamkTf1yXQwAxpb38X6uzuKteeMPg8tayrv");
-  expect(bump).toBe(253);
-  expect(VECTOR_HEADER_LEN + identity.length).toBe(112 + 41);
-
-  const initialize = createInitializeInstruction(receiver, WINTERNITZ, publicKey);
-  expect(initialize.keys[1].pubkey.toString()).toBe(pda.toString());
-  expect(Array.from(initialize.data)).toEqual([2, ...identity]);
-
   const nextKey = new Uint8Array(41).fill(7);
-  const passthrough = createPassthroughInstruction([{ verifier: WINTERNITZ, identity }], [
-    createCloseInstruction(findVectorPda(WINTERNITZ, identity)[0], receiver),
-  ]);
-  const nonce = new Uint8Array(32).fill(255);
-  const message = advanceMessage([{ verifier: WINTERNITZ, identity, nextKey, nonce }], [], [passthrough]);
-  expect(Buffer.from(message).toString("hex")).toBe(
+  const signature = new Uint8Array(849).fill(5);
+  const signer = winternitzSigner(publicKey, nextKey, () => signature);
+  const [payer, receiver] = [8, 9].map((byte) => new PublicKey(new Uint8Array(32).fill(byte)));
+  expect(signer.address.toBase58()).toBe("HWuuRM4UpgamkTf1yXQwAxpb38X6uzuKteeMPg8tayrv");
+
+  const [create, ...more] = initialize(payer, signer);
+  expect(more).toEqual([]);
+  expect(create.keys[1].pubkey).toEqual(signer.address);
+  expect(Array.from(create.data)).toEqual([2, ...publicKey]);
+
+  const run = (validUntil?: bigint) =>
+    execute({
+      signers: [{ signer, nonce: new Uint8Array(32).fill(255) }],
+      feePayer: payer,
+      instructions: [createCloseInstruction(signer.address, receiver)],
+      validUntil,
+    });
+  const { instructions, nextNonce } = await run();
+  expect(Buffer.from(nextNonce).toString("hex")).toBe(
     "b7a9896530a7a7cb3e793db1465816fdeb559165f8de82dc8bedfd97ff498d12"
   );
 
   // The Verify names the message and carries the next key and the
   // signature; the advance only the expiry (u64 LE, here never).
-  const signature = new Uint8Array(849).fill(5);
-  const [verify, advance] = createAdvanceInstructions(message, [{ verifier: WINTERNITZ, identity, nextKey, signature }]);
+  const [verify, advance] = instructions;
   expect(verify.programId.equals(WINTERNITZ)).toBe(true);
-  expect(verify.keys.map((key) => key.pubkey)).toEqual([pda, new PublicKey(message)]);
+  expect(verify.keys.map((key) => key.pubkey)).toEqual([signer.address, new PublicKey(nextNonce)]);
   expect(verify.keys.some((key) => key.isSigner || key.isWritable)).toBe(false);
   expect(Array.from(verify.data)).toEqual([1, ...nextKey, ...signature]);
   expect(Array.from(advance.data)).toEqual([0, ...new Array(8).fill(255)]);
-  expect(advance.keys[0]).toEqual({ pubkey: pda, isSigner: false, isWritable: true });
-  expect(
-    createAdvanceInstructions(message, [{ verifier: WINTERNITZ, identity, nextKey, signature }], 77n)[1].data.subarray(1)
-  ).toEqual(Uint8Array.of(77, 0, 0, 0, 0, 0, 0, 0));
-
+  expect(advance.keys[0]).toEqual({ pubkey: signer.address, isSigner: false, isWritable: true });
+  const expiring = await run(77n);
+  expect(Array.from(expiring.instructions[1].data)).toEqual([0, 77, 0, 0, 0, 0, 0, 0, 0]);
 });

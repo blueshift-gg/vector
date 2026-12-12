@@ -6,20 +6,19 @@
 
 use std::collections::BTreeMap;
 
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 use mollusk_svm::result::types::TransactionProgramResult;
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_vector_sdk::{
-    advance_message, create_advance_instructions, create_passthrough_instruction,
-    create_withdraw_instruction, find_vector_pda, signed, signed_nonce, AdvanceSigner,
-    PassthroughSigner, ID as PROGRAM_ID,
+    create_withdraw_instruction, execute, signed_hash, Approval, Options, VectorSigner,
+    ID as PROGRAM_ID,
 };
 use solana_xmss::hazmat::SecretKey;
 
 use crate::common::{at, build_vector_account, process_transaction, NONCE};
-use crate::keys::{ed25519_pubkey, xmss_identity, xmss_next_key, ED25519, XMSS};
+use crate::keys::{ed25519, ed25519_pubkey, xmss_identity, xmss_next_key, ED25519, XMSS};
 use crate::rotation::fill;
 
 const ITERATIONS: usize = 1_500;
@@ -45,9 +44,8 @@ impl Rng {
 
 #[test]
 fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
-    let ed25519 = SigningKey::from_bytes(&[3; 32]);
-    let alice = ed25519_pubkey(&ed25519);
-    let (alice_vector, _) = find_vector_pda(&ED25519, &alice);
+    let alice_key = SigningKey::from_bytes(&[3; 32]);
+    let alice = ed25519_pubkey(&alice_key);
     let nonce = Address::new_from_array([0x42; 32]);
 
     let mut state = 7;
@@ -56,7 +54,14 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     let bob = xmss_identity(&bob_key);
     // Bob keeps his key: leaf 0 signs, leaf 1 is next.
     let bob_next = xmss_next_key(&bob_key, 1);
-    let (bob_vector, _) = find_vector_pda(&XMSS, &bob);
+    let mut one = ed25519(&alice_key);
+    let alice_vector = one.address();
+    let mut two = VectorSigner::new(XMSS, &bob, |message| {
+        let signature = xmss.sign_at(0, &signed_hash(message), fill(&mut state));
+        Ok(signature.unwrap().as_bytes().to_vec())
+    })
+    .with_next_key(&bob_next);
+    let bob_vector = two.address();
 
     let receiver = Address::new_unique();
     // Named by no instruction, as signed.
@@ -84,51 +89,17 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
         (stranger, Account::new(1_000_000, 0, &Address::default())),
     ];
 
-    let passthrough = create_passthrough_instruction(
-        &[PassthroughSigner::vector(&ED25519, &alice)],
-        &[create_withdraw_instruction(
-            &find_vector_pda(&ED25519, &alice).0,
-            &receiver,
-            1_000,
-        )],
-    );
-    let signers = [
-        AdvanceSigner {
-            nonce_account: Some(nonce),
-            ..AdvanceSigner::new(&ED25519, &alice)
+    let signers = &mut [
+        Approval {
+            nonce_account: Some((nonce, FIRST)),
+            ..one.at(NONCE)
         },
-        AdvanceSigner {
-            next_key: &bob_next,
-            ..AdvanceSigner::new(&XMSS, &bob)
-        },
+        two.at(NONCE),
     ];
-    let message = advance_message(
-        &[
-            (signers[0], signed_nonce(&FIRST, &NONCE)),
-            (signers[1], NONCE),
-        ],
-        &[],
-        std::slice::from_ref(&passthrough),
-        None,
-        None,
-    );
-    let alice_signature = ed25519.sign(&signed(&message)).to_bytes();
-    let bob_signature = xmss
-        .sign_at(
-            0,
-            &solana_vector_sdk::signed_hash(&message),
-            fill(&mut state),
-        )
-        .unwrap();
-    let mut transaction = create_advance_instructions(
-        &message,
-        &[
-            (signers[0], &alice_signature[..]),
-            (signers[1], bob_signature.as_bytes()),
-        ],
-        None,
-    );
-    transaction.push(passthrough);
+    let withdraw = create_withdraw_instruction(&alice_vector, &receiver, 1_000);
+    let payer = Address::new_unique();
+    let executed = execute(signers, &payer, &[withdraw], &Options::default()).unwrap();
+    let (transaction, message) = (executed.instructions, executed.next_nonce);
 
     let mollusk = at(1);
     let run =

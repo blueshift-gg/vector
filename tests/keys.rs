@@ -11,7 +11,7 @@ pub use solana_falcon512::{
     FALCON_512_PUBKEY_LEN as FALCON512_PUBLIC_KEY_LEN,
     FALCON_512_SIGNATURE_LEN as FALCON512_SIGNATURE_LEN,
 };
-use solana_vector_sdk::signed;
+use solana_vector_sdk::{signed, VectorSigner};
 pub use solana_xmss::PUBLIC_KEY_LEN as XMSS_PUBLIC_KEY_LEN;
 
 // The address each verifier in `verifiers/` is built for.
@@ -58,8 +58,11 @@ pub fn ed25519_pubkey(signing_key: &SigningKey) -> [u8; 32] {
     signing_key.verifying_key().to_bytes()
 }
 
-pub fn sign_message_ed25519(signing_key: &SigningKey, message: &[u8; 32]) -> [u8; 64] {
-    signing_key.sign(&signed(message)).to_bytes()
+pub fn ed25519(key: &SigningKey) -> VectorSigner<'static> {
+    let key = key.clone();
+    VectorSigner::new(ED25519, &ed25519_pubkey(&key), move |message| {
+        Ok(key.sign(&signed(message)).to_vec())
+    })
 }
 
 /// The identity of a plain secp256k1 key: its compressed point.
