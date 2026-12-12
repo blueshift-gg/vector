@@ -3,7 +3,8 @@
 //! It runs the Vector program and yours in Mollusk. Describe a key of your
 //! scheme as a [`Key`], and it takes the key through what every verifier has
 //! to support: an account is created, its advance lands, and through it the
-//! account withdraws, closes, and signs for another program. The helpers
+//! account withdraws, closes, and signs for another program; and what none
+//! may accept is refused. The helpers
 //! below build the accounts and transactions of your own tests.
 //!
 //! ```ignore
@@ -16,7 +17,10 @@
 
 use mollusk_svm::{
     program::{create_program_account_loader_v3, keyed_account_for_system_program, loader_keys},
-    result::{types::TransactionResult, Check},
+    result::{
+        types::{TransactionProgramResult, TransactionResult},
+        Check,
+    },
     Mollusk,
 };
 use mollusk_svm_programs_token::token::{self, keyed_account};
@@ -24,6 +28,7 @@ use sha2::{Digest, Sha256};
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
+use solana_program_error::ProgramError;
 use solana_program_option::COption;
 use solana_program_pack::Pack;
 use solana_vector_sdk::{
@@ -94,7 +99,12 @@ fn created_with(signer: &VectorSigner) -> (Address, Vec<u8>) {
 
 /// What the account of `signer` holds after its header once it is complete:
 /// the key, and what its verifier adds.
-pub fn stored(mut mollusk: Mollusk, signer: &VectorSigner) -> Vec<u8> {
+pub fn stored(mollusk: Mollusk, signer: &VectorSigner) -> Vec<u8> {
+    created(mollusk, signer).0.data[VectorAccount::HEADER_LEN..].to_vec()
+}
+
+/// The account of `signer` once it is complete, and what that cost.
+fn created(mut mollusk: Mollusk, signer: &VectorSigner) -> (Account, u64) {
     mollusk.compute_budget.compute_unit_limit = 1_400_000;
     let (verifier, _) = created_with(signer);
     let (system_program, system_program_account) = keyed_account_for_system_program();
@@ -107,12 +117,14 @@ pub fn stored(mut mollusk: Mollusk, signer: &VectorSigner) -> Vec<u8> {
     ];
     // Each in a transaction of its own: all of them may cost more than one
     // transaction gets.
+    let mut units = 0;
     for initialize in signer.initialize(&payer) {
-        accounts = mollusk
-            .process_and_validate_instruction(&initialize, &accounts, &[Check::success()])
-            .resulting_accounts;
+        let result =
+            mollusk.process_and_validate_instruction(&initialize, &accounts, &[Check::success()]);
+        units += result.compute_units_consumed;
+        accounts = result.resulting_accounts;
     }
-    accounts[1].1.data[VectorAccount::HEADER_LEN..].to_vec()
+    (accounts.swap_remove(1).1, units)
 }
 
 /// Length of the account that stores `identity` after its header.
@@ -201,6 +213,18 @@ pub fn expected_advanced_data(
     .concat()
 }
 
+/// What `account` holds after `executed`: the next nonce, and the next key
+/// if its `Verify` carries one.
+fn advanced(account: &Account, executed: &Executed) -> Vec<u8> {
+    let mut data = account.data.clone();
+    data[..32].copy_from_slice(&executed.next_nonce);
+    if let [1, rest @ ..] = &executed.instructions[0].data[..] {
+        let key = &mut data[VectorAccount::HEADER_LEN..];
+        key.copy_from_slice(&rest[..key.len()]);
+    }
+    data
+}
+
 /// A key of the scheme under test, for the scenarios every verifier has to
 /// support.
 pub struct Key<'a> {
@@ -236,43 +260,23 @@ impl Key<'_> {
     }
 
     /// `Initialize` creates the account at the address of the verifier and
-    /// the key, names the verifier in its header and stores the key as given.
+    /// the key, names the verifier in its header and stores the key as given,
+    /// before what the verifier adds. Complete, it has a nonce.
     pub fn initialize(self) {
-        let (system_program, system_program_account) = keyed_account_for_system_program();
-        let payer = Address::new_unique();
-        let vector = self.signer.address();
         let (verifier, identity) = created_with(&self.signer);
-        let result = (self.mollusk)().process_and_validate_instruction(
-            &self.signer.initialize(&payer)[0],
-            &[
-                (payer, Account::new(1_000_000_000, 0, &system_program)),
-                (vector, Account::default()),
-                (system_program, system_program_account),
-                (verifier, create_program_account_loader_v3(&verifier)),
-            ],
-            &[
-                Check::success(),
-                Check::account(&vector)
-                    .owner(&PROGRAM_ID)
-                    .space(account_len(&identity))
-                    .build(),
-            ],
-        );
-        let data = &result.get_account(&vector).unwrap().data;
-        assert_eq!(&data[VectorAccount::HEADER_LEN..], identity);
-        assert_eq!(&data[64..96], verifier.as_ref());
-        println!(
-            "{} initialize: {} CUs",
-            self.name, result.compute_units_consumed
-        );
+        let (account, units) = created((self.mollusk)(), &self.signer);
+        assert_eq!(account.owner, PROGRAM_ID);
+        assert_ne!(account.data[..32], [0; 32]);
+        assert_eq!(&account.data[64..96], verifier.as_ref());
+        assert!(account.data[VectorAccount::HEADER_LEN..].starts_with(&identity));
+        println!("{} initialize: {units} CUs", self.name);
     }
 
     /// An advance with nothing around it moves the nonce to its message.
     pub fn advance_empty(mut self) {
         let (mollusk, vector, account) = self.vector(0);
         let executed = self.execute(&[], &[]);
-        let mut expected = account.data.clone();
-        expected[..32].copy_from_slice(&executed.next_nonce);
+        let expected = advanced(&account, &executed);
         let result = process_transaction(
             &mollusk,
             &executed.instructions,
@@ -286,6 +290,57 @@ impl Key<'_> {
             "{} advance: {} CUs",
             self.name, result.compute_units_consumed
         );
+    }
+
+    /// The verifier refuses a signature of another message or of another
+    /// length, a next key where the key stays and none where it rotates, and
+    /// an account whose identity is not as long as it should be.
+    pub fn refusals(mut self) {
+        let (mollusk, vector, account) = self.vector(0);
+        let transaction = self.execute(&[], &[]).instructions;
+        let verify = &transaction[0];
+
+        let mut other_message = verify.clone();
+        other_message.accounts[1].pubkey = Address::new_unique();
+        let mut shorter = verify.clone();
+        shorter.data.pop();
+        let mut longer = verify.clone();
+        longer.data.push(0);
+        let mut other_next_key = verify.clone();
+        let next_key = 1..1 + account.data.len() - VectorAccount::HEADER_LEN;
+        if verify.data[0] == 1 {
+            other_next_key.data.drain(next_key);
+        } else {
+            other_next_key.data.splice(1..1, next_key.map(|_| 7));
+        }
+        other_next_key.data[0] ^= 1;
+
+        for (verify, error) in [
+            (other_message, ProgramError::MissingRequiredSignature),
+            (shorter, ProgramError::InvalidInstructionData),
+            (longer, ProgramError::InvalidInstructionData),
+            (other_next_key, ProgramError::InvalidInstructionData),
+        ] {
+            let transaction = [verify, transaction[1].clone()];
+            let accounts = [(vector, account.clone())];
+            let result = process_transaction(&mollusk, &transaction, &accounts, &[]);
+            assert_eq!(
+                result.program_result,
+                TransactionProgramResult::Failure(0, error)
+            );
+            assert_eq!(result.resulting_accounts, accounts);
+        }
+
+        // By 8, which keeps it aligned for the verifiers that read it in place.
+        for len in [account.data.len() - 8, account.data.len() + 8] {
+            let mut account = account.clone();
+            account.data.resize(len, 0);
+            let result = process_transaction(&mollusk, &transaction, &[(vector, account)], &[]);
+            assert!(matches!(
+                result.program_result,
+                TransactionProgramResult::Failure(0, _)
+            ));
+        }
     }
 
     /// A `Close` run as the account sends every lamport to the receiver, and
@@ -404,8 +459,7 @@ impl Key<'_> {
         // The account hands the mint authority over, and the fee payer mints
         // and hands it back: one transaction, all of it signed.
         let executed = self.execute(&[pda_to_eoa_ix], &[mint_to_ix, eoa_to_pda_ix]);
-        let mut expected_vector_data = vector_account.data.clone();
-        expected_vector_data[..32].copy_from_slice(&executed.next_nonce);
+        let expected_vector_data = advanced(&vector_account, &executed);
 
         let accounts = [
             (vector, vector_account),

@@ -15,6 +15,7 @@ sha2 = "0.10"
 solana-account = "4.3.1"
 solana-address = { workspace = true, features = ["curve25519"] }
 solana-instruction = { workspace = true }
+solana-program-error = "3.0"
 solana-program-option = "3.1"
 solana-program-pack = "3.1"
 solana-vector-sdk = { workspace = true, features = ["client"] }
