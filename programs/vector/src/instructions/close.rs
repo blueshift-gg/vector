@@ -1,14 +1,6 @@
-use pinocchio::{
-    error::ProgramError,
-    sysvars::{clock::Clock, Sysvar},
-    AccountView, ProgramResult,
-};
+use pinocchio::{error::ProgramError, AccountView, ProgramResult};
 
-use crate::{
-    instructions::{check_account_owner, close_account},
-    state::VectorAccount,
-    VectorError,
-};
+use crate::instructions::{close_account, validate_vector_account};
 
 /// # Close
 ///
@@ -38,27 +30,11 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Close<'a> {
         let [vector, receiver] = accounts else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
-        if !vector.is_signer() {
-            return Err(ProgramError::MissingRequiredSignature);
-        }
         if !data.is_empty() {
             return Err(ProgramError::InvalidInstructionData);
         }
 
-        // Validates the vector account. The signer must be a vector account:
-        // see `VectorAccount::load`.
-        //
-        // It does not close in the slot it was created in. Its first nonce is
-        // made of its seed and the latest slot hash, so an account closed and
-        // created again in one slot would start at the same nonce, and a
-        // signature made over it would work again. A later slot's hash differs.
-        check_account_owner(vector)?;
-        // SAFETY: Scoped immutable borrow of the vector account data. No other
-        // borrow of account data is alive.
-        let created = unsafe { VectorAccount::load(vector.borrow_unchecked())?.created() };
-        if created >= Clock::get()?.slot {
-            return Err(VectorError::FreshVector.into());
-        }
+        validate_vector_account(vector)?;
 
         Ok(Self { vector, receiver })
     }

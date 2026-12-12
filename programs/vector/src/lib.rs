@@ -52,6 +52,8 @@ pub fn process_instruction(
         Some((CloseNonce::DISCRIMINATOR, data)) => {
             CloseNonce::try_from((data, accounts))?.process()
         }
+        // 7 - Migrate
+        Some((Migrate::DISCRIMINATOR, data)) => Migrate::try_from((data, accounts))?.process(),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }

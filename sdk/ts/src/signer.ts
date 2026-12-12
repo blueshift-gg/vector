@@ -68,6 +68,16 @@ export function vectorSigner(key: {
   };
 }
 
+/**
+ * The signer of an account that migrated to `signer`'s key: its address is
+ * still that of its first key.
+ */
+export const atAddress = (vector: PublicKey, signer: VectorSigner): VectorSigner => ({
+  ...signer,
+  address: vector,
+  systemAddress: findSystemPda(vector)[0],
+});
+
 /** The most a verifier adds to an identity in one answer. */
 const EXPAND_LEN = 1024;
 
@@ -111,4 +121,23 @@ export function initialize(payer: PublicKey, signer: VectorSigner): TransactionI
     limit = len + MAX_PERMITTED_DATA_INCREASE;
     instructions.push(later);
   }
+}
+
+/**
+ * Migrate the account at `signer.address` ({@link atAddress}) to `signer`'s
+ * key: {@link initialize}, but the first instruction is a `Migrate`, which the
+ * account signs. Run that one through `execute`, as the current key. The later
+ * ones, if any, go in its `after` or in other transactions.
+ *
+ * The new key does not sign, so make sure that it can: an account whose key is
+ * lost is lost.
+ */
+export function migrate(payer: PublicKey, signer: VectorSigner): TransactionInstruction[] {
+  const [{ programId, keys }, ...later] = initialize(payer, signer);
+  const first = new TransactionInstruction({
+    programId,
+    keys: keys.map((key, i) => (i === 1 ? { ...key, isSigner: true } : key)),
+    data: concatBytes(Uint8Array.of(VectorInstruction.Migrate), signer.identity),
+  });
+  return [first, ...later];
 }

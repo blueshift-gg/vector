@@ -94,6 +94,25 @@ The code doesn't change with the key:
 
 Other languages can generate a client from [`idl.json`](idl.json).
 
+### Change the key, keep the account
+
+An account can migrate to another key, of any verifier: Ed25519 today, post-quantum tomorrow. Its address, its system address and everything they hold or control stay.
+
+```ts
+import { atAddress, execute, migrate } from "@blueshift-gg/vector";
+
+const next = atAddress(signer.address, mldsa44Signer(publicKey, sign));
+const [first, ...after] = migrate(feePayer, next);
+const { instructions } = await execute({ signers: [{ signer, nonce }], feePayer, instructions: [first], after });
+```
+
+`Migrate` is `Initialize` for an account that exists, signed by its current key. A key that its verifier prepares onchain can take several transactions (MAYO-2 does): send the rest of `after` in later ones. Until the last, nothing acts for the account, and anyone can send them.
+
+- **The new key doesn't sign.** Make sure that you can sign with it first: an account whose key is lost is lost.
+- **Migrate before the old key is broken.** Whoever can sign with it can migrate the account too.
+- **Don't close a migrated account that still owns anything.** Its address can be created again, with its first key.
+- **Keep the address.** It is no longer the one the new key derives, so name it with `atAddress` / `with_address`.
+
 ## Verifiers
 
 Each one lives in a repository of its own, with its program, its SDK and its tests. Vector itself is `vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV`.
@@ -116,7 +135,7 @@ The compute units are one signer's `Verify` and `Advance`, measured in Mollusk o
 
 **Write your own:** one function, on the [`solana-vector-verifier`](crates/verifier/) crate, and a test harness that runs it against Vector. Copy [vector-ed25519](https://github.com/blueshift-gg/vector-ed25519).
 
-**Know whom you trust:** an account trusts its verifier and whoever can upgrade it. A verifier that accepts a bad signature gives its accounts away. It can't touch anyone else's: an account's address commits to its verifier, and Vector listens to no other.
+**Know whom you trust:** an account trusts its verifier and whoever can upgrade it. A verifier that accepts a bad signature gives its accounts away. It can't touch anyone else's: an account names its verifier, only its own key can change that, and Vector listens to no other.
 
 ## This repository
 

@@ -34,15 +34,14 @@
 //! identity is then complete. The account's length tells the verifier how far
 //! along it is. Most verifiers add nothing, which [`verify`] answers for
 //! them. One whose verification needs the key expanded (ML-DSA-44's) returns
-//! the expansion a piece at a time, each computed from the key the account
-//! was created with. It checks that key with [`created_with`] first: the
-//! first `Initialize` stores whatever it carries, so an account could start
-//! as the key and then bytes of its creator's choosing, which would read as
-//! an expansion already under way.
+//! the expansion a piece at a time, each computed from the key in the
+//! account. It tells the two apart with [`key_and_added`], and checks the
+//! key's length: Vector stores whatever key it is given, so one could be the
+//! key and then bytes of someone's choosing, which would read as an expansion
+//! already under way.
 #![no_std]
 
-use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
-use solana_nostd_sha256::hashv;
+use pinocchio::{error::ProgramError, AccountView, ProgramResult};
 
 /// What every signature starts with. A key signs `vector:` and then the
 /// message, never the message alone, so a signature made for some other
@@ -66,14 +65,14 @@ pub fn signed(message: &[u8; 32]) -> [u8; SIGNED_LEN] {
 /// identity in place.
 pub const IDENTITY: usize = 112;
 
-/// Where a vector account holds its seed: `SHA256(verifier || key)` of the
-/// key its first `Initialize` carried. The account's address commits to it.
-pub const SEED: core::ops::Range<usize> = 32..64;
+/// Where a vector account holds the length of its key (u16 LE).
+pub const KEY_LEN: usize = 106;
 
-/// Whether the vector account holding `account` was created with exactly
-/// `key`, for the verifier at `verifier`.
-pub fn created_with(account: &[u8], verifier: &Address, key: &[u8]) -> bool {
-    account.get(SEED) == Some(&hashv(&[verifier.as_ref(), key])[..])
+/// The identity in the vector account holding `account`, in two: the key as
+/// Vector was given it, and what `Expand` has returned for it so far.
+pub fn key_and_added(account: &[u8]) -> Option<(&[u8], &[u8])> {
+    let key_len = u16::from_le_bytes(*account.get(KEY_LEN..)?.first_chunk()?);
+    account.get(IDENTITY..)?.split_at_checked(key_len.into())
 }
 
 /// The most an `Expand` returns: all the return data the runtime carries.

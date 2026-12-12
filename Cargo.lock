@@ -3162,7 +3162,6 @@ name = "solana-vector-verifier"
 version = "2.0.0"
 dependencies = [
  "pinocchio",
- "solana-nostd-sha256",
 ]
 
 [[package]]

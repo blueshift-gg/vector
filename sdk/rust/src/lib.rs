@@ -107,6 +107,22 @@ pub enum VectorInstruction {
         codama(account(name = "receiver", writable))
     )]
     CloseNonce,
+
+    /// `Initialize` for an account that exists: give it another verifier and
+    /// key, and keep its address. Runs in a `Passthrough`. For a verifier that
+    /// adds to the key, `Initialize` continues it, without the key.
+    #[cfg_attr(
+        feature = "idl",
+        codama(account(name = "payer", signer, writable, default_value = payer)),
+        codama(account(name = "vector", signer, writable)),
+        codama(account(name = "system_program", default_value = program("system"))),
+        codama(account(
+            name = "verifier",
+            docs = "The program that checks the new key's signatures"
+        )),
+        codama(argument("key", bytes))
+    )]
+    Migrate,
 }
 
 /// Most signers one `Passthrough` takes: as many as the runtime takes for

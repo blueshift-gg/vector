@@ -124,7 +124,7 @@ fn a_key_its_verifier_adds_nothing_to_is_complete_in_one_call() {
             &seed,
             SCHEME.as_ref(),
             &3u64.to_le_bytes(),
-            &[bump, system_bump, 0, 0, 0, 0, 0, 0],
+            &[bump, system_bump, KEY.len() as u8, 0, 0, 0, 0, 0],
             &KEY,
         ]
         .concat();

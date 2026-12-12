@@ -1,9 +1,18 @@
 use pinocchio::{
-    error::ProgramError, sysvars::instructions::IntrospectedInstruction, AccountView, Address,
-    ProgramResult,
+    cpi::{get_return_data, invoke},
+    error::ProgramError,
+    instruction::{InstructionAccount, InstructionView},
+    sysvars::{clock::Clock, instructions::IntrospectedInstruction, rent::Rent, Sysvar},
+    AccountView, Address, ProgramResult, Resize,
 };
+use pinocchio_system::instructions::Transfer;
+use solana_nostd_sha256::hashv;
+use solana_vector_verifier::EXPAND_LEN;
 
-use crate::{state::NonceAccount, VectorError};
+use crate::{
+    state::{latest_slot_hash, NonceAccount, VectorAccount},
+    VectorError,
+};
 
 pub mod advance;
 pub use advance::{Advance, VALID_UNTIL_LEN};
@@ -19,6 +28,9 @@ pub use withdraw::Withdraw;
 
 pub mod close;
 pub use close::Close;
+
+pub mod migrate;
+pub use migrate::Migrate;
 
 pub mod initialize_nonce;
 pub use initialize_nonce::InitializeNonce;
@@ -55,6 +67,28 @@ fn check_account_owner(account: &AccountView) -> ProgramResult {
     Ok(())
 }
 
+/// Validates that a vector account signs, before it is closed or migrated.
+/// The signer must be a vector account: see `VectorAccount::load`.
+///
+/// Both are refused in the slot the account was created or last migrated in.
+/// Its first nonce is made of its seed and the latest slot hash, so an account
+/// that started over in one slot would be at the same nonce, and a signature
+/// made over it would work again. A later slot's hash differs.
+#[inline(always)]
+fn validate_vector_account(vector: &AccountView) -> ProgramResult {
+    if !vector.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    check_account_owner(vector)?;
+    // SAFETY: Scoped immutable borrow of the vector account data. No other
+    // borrow of account data is alive.
+    let created = unsafe { VectorAccount::load(vector.borrow_unchecked())?.created() };
+    if created >= Clock::get()?.slot {
+        return Err(VectorError::FreshVector.into());
+    }
+    Ok(())
+}
+
 /// Returns `true` if the account is a nonce account: owned by the program,
 /// and `NonceAccount::LEN` bytes long. A vector account is never that length.
 #[inline(always)]
@@ -79,6 +113,97 @@ fn validate_nonce_account(nonce: &NonceAccount, vector: &Address, slot: u64) -> 
     if nonce.created() >= slot {
         return Err(VectorError::FreshNonce.into());
     }
+    Ok(())
+}
+
+/// Makes `key` all that a vector account holds after its header, and clears
+/// the nonce: nothing acts for the account until [`complete`] writes its first.
+fn store_key(vector: &mut AccountView, verifier: &Address, key: &[u8]) -> ProgramResult {
+    vector.resize(VectorAccount::HEADER_LEN + key.len())?;
+
+    // SAFETY: Single mutable borrow of the vector account data, after the
+    // resize. No other borrow of account data is alive: `key` is instruction
+    // data.
+    let (account, identity) =
+        unsafe { VectorAccount::load_mut_unchecked(vector.borrow_unchecked_mut())? };
+    account.nonce = [0; 32];
+    account.verifier = *verifier;
+    // Note: The cast keeps the length, since the runtime takes at most 10 KiB
+    // of instruction data.
+    account.set_key_len(key.len() as u16);
+    // Note: The lengths are equal, since the account was resized to the
+    // header's length and the key's.
+    identity.copy_from_slice(key);
+
+    Ok(())
+}
+
+/// Completes a vector account that holds its verifier and its key, as far as
+/// it can grow to `limit` bytes. One that needs more has no nonce yet, and
+/// `Initialize` continues it.
+fn complete(
+    payer: &AccountView,
+    vector: &mut AccountView,
+    verifier: &Address,
+    limit: usize,
+) -> ProgramResult {
+    // Appends what the verifier's `Expand` returns to the identity so far,
+    // as long as the account can still take a whole answer.
+
+    let address = *vector.address();
+    let expand = InstructionView {
+        program_id: verifier,
+        accounts: &[InstructionAccount::readonly(&address)],
+        data: &[],
+    };
+    let complete = loop {
+        let len = vector.data_len();
+        if len + EXPAND_LEN > limit {
+            break false;
+        }
+        invoke(&expand, &[&*vector])?;
+        let Some(more) = get_return_data() else {
+            break true;
+        };
+        // Return data belongs to the last program that set it, which could
+        // be one the verifier called. Only the verifier's own is taken.
+        if more.program_id() != verifier {
+            return Err(ProgramError::IncorrectProgramId);
+        }
+        vector.resize(len + more.as_slice().len())?;
+        // SAFETY: Scoped mutable borrow of the vector account data, after
+        // the resize. No other borrow of account data is alive: `more` is
+        // the return data, not account data.
+        unsafe { vector.borrow_unchecked_mut()[len..].copy_from_slice(more.as_slice()) };
+    };
+
+    // Tops up the rent. Each call leaves the account with the rent for its
+    // length now: the next call may be another payer's, in another
+    // transaction.
+
+    let rent = Rent::get()?.try_minimum_balance(vector.data_len())?;
+    if vector.lamports() < rent {
+        Transfer {
+            from: payer,
+            to: vector,
+            // Note: The subtraction cannot underflow, since the account
+            // holds less than the rent.
+            lamports: rent - vector.lamports(),
+        }
+        .invoke()?;
+    }
+
+    // Writes the first nonce and the slot, once the identity is complete.
+
+    if complete {
+        // SAFETY: Single mutable borrow of the vector account data, after
+        // every CPI. No other borrow of account data is alive.
+        let (account, _) =
+            unsafe { VectorAccount::load_mut_unchecked(vector.borrow_unchecked_mut())? };
+        account.nonce = hashv(&[&account.seed, &latest_slot_hash()?]);
+        account.set_created(Clock::get()?.slot);
+    }
+
     Ok(())
 }
 

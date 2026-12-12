@@ -9,11 +9,13 @@ import {
   Approval,
   VECTOR_HEADER_LEN,
   VectorSigner,
+  atAddress,
   createCloseInstruction,
   createWithdrawInstruction,
   execute,
   fetchVectorAccount,
   initialize,
+  migrate,
 } from "../src/index.js";
 import { MLDSA44, MLDSA44_IDENTITY_LEN } from "../src/schemes/mldsa44.js";
 import {
@@ -187,6 +189,34 @@ describe("vector-mldsa44", () => {
     expect(await nonceOf(ED)).toEqual(nextNonce);
     expect(await lamports(connection, vectors[0])).toBe(mldsa - 1_000);
     expect(await lamports(connection, vectors[1])).toBe(ed - 2_000);
+  });
+
+  // The Ed25519 account of the tests above: its key signs once more, and from
+  // then on the account is the ML-DSA-44 key's, at the same address.
+  test("an Ed25519 account migrates to ML-DSA-44 in one transaction", async () => {
+    const key = atAddress(ED.address, mldsa44Key(new Uint8Array(32).fill(0x48)));
+    const [first, ...after] = migrate(feePayer.publicKey, key);
+    const { instructions } = await execute({
+      signers: [{ signer: ED, nonce: await nonceOf(ED) }],
+      feePayer: feePayer.publicKey,
+      instructions: [first],
+      after,
+    });
+    const sig = await sendTx(connection, instructions, [feePayer]);
+    const tx = await connection.getTransaction(sig, {
+      commitment: "confirmed",
+      maxSupportedTransactionVersion: 1,
+    });
+    console.log(`ed25519 to mldsa44: ${tx!.meta!.computeUnitsConsumed} CUs`);
+    const account = await fetchVectorAccount(connection, ED.address);
+    expect(account.verifier.equals(MLDSA44)).toBe(true);
+
+    const { nonce } = account;
+    const old = await signed([{ signer: ED, nonce }]);
+    await expect(sendTx(connection, old.instructions, [feePayer])).rejects.toThrow();
+    const { instructions: advance, nextNonce } = await signed([{ signer: key, nonce }]);
+    await sendTx(connection, advance, [feePayer]);
+    expect(await nonceOf(key)).toEqual(nextNonce);
   });
 
   test("close mldsa44 vector account", async () => {

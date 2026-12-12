@@ -90,7 +90,7 @@ fn initialize_stores_the_verifier_and_the_identity() {
         assert_eq!(&account.data[64..96], verifier.as_ref());
         assert_eq!(
             account.data[104..112],
-            [bump, system_bump, 0, 0, 0, 0, 0, 0]
+            [bump, system_bump, KEY.len() as u8, 0, 0, 0, 0, 0]
         );
         assert_eq!(account.data[VectorAccount::HEADER_LEN..], KEY);
     }
