@@ -11,7 +11,7 @@ use pinocchio::{
     AccountView, Address, ProgramResult,
 };
 
-use blueshift_vector_sdk::MAX_PASSTHROUGH_SIGNERS;
+use vector_sdk::MAX_PASSTHROUGH_SIGNERS;
 
 use crate::{
     instructions::{check_account_owner, is_account, top_level_only, Advance},

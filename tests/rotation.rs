@@ -1,15 +1,15 @@
 //! Full transaction execution: stable PDA, current-key authority and rollback.
 
-use blueshift_vector_sdk::{
-    create_close_instruction, create_withdraw_instruction, execute, signed_hash, Approval, Options,
-    SignError, VectorAccount, VectorError, VectorSigner, ID as PROGRAM_ID,
-};
 use mollusk_svm::result::{types::TransactionProgramResult, Check};
 use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
 use solana_winternitz::hazmat::{self, OneTime, SigningKey};
 use solana_xmss as xmss;
+use vector_sdk::{
+    create_close_instruction, create_withdraw_instruction, execute, signed_hash, Approval, Options,
+    SignError, VectorAccount, VectorError, VectorSigner, ID as PROGRAM_ID,
+};
 
 use crate::common::{
     account_len, advance, build_vector_account, expected_advanced_data, mollusk, passthrough,

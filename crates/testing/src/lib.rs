@@ -15,11 +15,6 @@
 //! }
 //! ```
 
-use blueshift_vector_sdk::{
-    create_close_instruction, create_withdraw_instruction, execute, find_system_pda,
-    find_vector_pda, prepare, Approval, Executed, Options, Prepared, VectorAccount, VectorSigner,
-    ID as PROGRAM_ID,
-};
 use mollusk_svm::{
     program::{create_program_account_loader_v3, keyed_account_for_system_program, loader_keys},
     result::{
@@ -39,6 +34,11 @@ use solana_program_pack::Pack;
 use spl_token_interface::{
     instruction::{mint_to, set_authority, AuthorityType},
     state::{Account as TokenAccount, AccountState, Mint},
+};
+use vector_sdk::{
+    create_close_instruction, create_withdraw_instruction, execute, find_system_pda,
+    find_vector_pda, prepare, Approval, Executed, Options, Prepared, VectorAccount, VectorSigner,
+    ID as PROGRAM_ID,
 };
 
 /// The `Passthrough` that runs `instructions` as the accounts of `signers`, to

@@ -1,10 +1,6 @@
 //! One program serves every scheme, and knows none of them: an account
 //! names its verifier, and its address commits to it.
 
-use blueshift_vector_sdk::{
-    create_withdraw_instruction, find_system_pda, find_vector_pda, NonceAccount, VectorAccount,
-    VectorError, VectorSigner, ID as PROGRAM_ID, MAX_PASSTHROUGH_SIGNERS,
-};
 use mollusk_svm::{
     program::keyed_account_for_system_program,
     result::{types::TransactionProgramResult, Check, ProgramResult},
@@ -15,6 +11,10 @@ use solana_account_info::MAX_PERMITTED_DATA_INCREASE;
 use solana_address::Address;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
+use vector_sdk::{
+    create_withdraw_instruction, find_system_pda, find_vector_pda, NonceAccount, VectorAccount,
+    VectorError, VectorSigner, ID as PROGRAM_ID, MAX_PASSTHROUGH_SIGNERS,
+};
 
 use crate::common::{
     account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,

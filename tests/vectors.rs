@@ -15,10 +15,6 @@ use crate::keys::{
     FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
 };
 use crate::rotation::fill;
-use blueshift_vector_sdk::{
-    create_withdraw_instruction, find_system_pda, find_vector_pda, prepare, signed, Options,
-    Prepared, VectorSigner, ID as PROGRAM_ID,
-};
 use ed25519_dalek::{Signer as _, SigningKey};
 use fips204::{
     ml_dsa_44,
@@ -35,6 +31,10 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_winternitz::hazmat;
+use vector_sdk::{
+    create_withdraw_instruction, find_system_pda, find_vector_pda, prepare, signed, Options,
+    Prepared, VectorSigner, ID as PROGRAM_ID,
+};
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
 const VALID_UNTIL: u64 = 1_234_567;
@@ -239,7 +239,7 @@ fn regenerate_vectors() {
             let signature: Secp256k1Signature =
                 k256::ecdsa::signature::hazmat::PrehashSigner::sign_prehash(
                     &secp256k1,
-                    &blueshift_vector_sdk::signed_hash(&message),
+                    &vector_sdk::signed_hash(&message),
                 )
                 .unwrap();
             signature.to_bytes().to_vec()
@@ -253,23 +253,15 @@ fn regenerate_vectors() {
         },
         mldsa_sk.try_sign(&signed(&message), &[]).unwrap().to_vec(),
         winternitz
-            .sign_at(
-                0,
-                &blueshift_vector_sdk::signed_hash(&message),
-                fill(&mut state),
-            )
+            .sign_at(0, &vector_sdk::signed_hash(&message), fill(&mut state))
             .unwrap()
             .as_bytes()
             .to_vec(),
         // A leaf past 0, so the leaf field is not all zeros.
-        xmss.sign_at(
-            5,
-            &blueshift_vector_sdk::signed_hash(&message),
-            fill(&mut state),
-        )
-        .unwrap()
-        .as_bytes()
-        .to_vec(),
+        xmss.sign_at(5, &vector_sdk::signed_hash(&message), fill(&mut state))
+            .unwrap()
+            .as_bytes()
+            .to_vec(),
     ];
     let json = setup.json(&signers, &signatures);
     std::fs::write(FILE, serde_json::to_string_pretty(&json).unwrap() + "\n").unwrap();

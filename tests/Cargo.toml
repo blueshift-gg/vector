@@ -13,7 +13,7 @@ path = "lib.rs"
 
 # Every module is a test.
 [dev-dependencies]
-blueshift-vector-sdk = { workspace = true, features = ["client"] }
+vector-sdk = { workspace = true, features = ["client"] }
 vector-testing = { workspace = true }
 solana-instructions-sysvar = "3.0.0"
 sha2 = "0.10"

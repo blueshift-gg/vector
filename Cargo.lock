@@ -451,18 +451,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blueshift-vector-sdk"
-version = "0.2.0-rc.1"
-dependencies = [
- "pinocchio",
- "sha2 0.10.9",
- "solana-address 2.9.0",
- "solana-instruction 3.5.1",
- "solana-instructions-sysvar 3.0.0",
- "vector-verifier",
-]
-
-[[package]]
 name = "borsh"
 version = "1.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3399,11 +3387,23 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 name = "vector"
 version = "0.2.0-rc.1"
 dependencies = [
- "blueshift-vector-sdk",
  "pinocchio",
  "pinocchio-system",
  "solana-address 2.9.0",
  "solana-nostd-sha256",
+ "vector-sdk",
+ "vector-verifier",
+]
+
+[[package]]
+name = "vector-sdk"
+version = "0.2.0-rc.1"
+dependencies = [
+ "pinocchio",
+ "sha2 0.10.9",
+ "solana-address 2.9.0",
+ "solana-instruction 3.5.1",
+ "solana-instructions-sysvar 3.0.0",
  "vector-verifier",
 ]
 
@@ -3411,7 +3411,6 @@ dependencies = [
 name = "vector-testing"
 version = "0.2.0-rc.1"
 dependencies = [
- "blueshift-vector-sdk",
  "mollusk-svm",
  "mollusk-svm-programs-token",
  "sha2 0.10.9",
@@ -3422,13 +3421,13 @@ dependencies = [
  "solana-program-option",
  "solana-program-pack",
  "spl-token-interface",
+ "vector-sdk",
 ]
 
 [[package]]
 name = "vector-tests"
 version = "0.2.0-rc.1"
 dependencies = [
- "blueshift-vector-sdk",
  "ed25519-dalek",
  "fips204",
  "k256",
@@ -3450,6 +3449,7 @@ dependencies = [
  "solana-winternitz",
  "solana-xmss",
  "tempfile",
+ "vector-sdk",
  "vector-testing",
 ]
 

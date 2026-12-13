@@ -68,7 +68,7 @@ await send(instructions);
 The same in Rust, with an Ed25519 key:
 
 ```rust
-use blueshift_vector_sdk::{create_withdraw_instruction, execute, Options};
+use vector_sdk::{create_withdraw_instruction, execute, Options};
 
 let mut signer = vector_ed25519::signer(&public_key, |bytes| Ok(key.sign(bytes).to_bytes()));
 let withdraw = create_withdraw_instruction(&signer.address(), &receiver, 1_000_000);
@@ -141,7 +141,7 @@ The compute units are one signer's `Verify` and `Advance`, measured in Mollusk o
 
 ```text
 programs/vector/    the Vector program
-sdk/rust/           blueshift-vector-sdk: signers, transactions and accounts
+sdk/rust/           vector-sdk: signers, transactions and accounts
 sdk/ts/             @blueshift-gg/vector: the same, with signers for every verifier but MAYO-2
 crates/verifier/    vector-verifier: what Vector and a verifier agree on
 crates/testing/     the harness verifiers are tested with

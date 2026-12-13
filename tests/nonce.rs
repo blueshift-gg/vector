@@ -2,17 +2,17 @@
 //! vector's transactions land in any order and its key still signs. Moving
 //! the vector's own nonce cancels them all.
 
-use blueshift_vector_sdk::{
-    create_close_instruction, create_close_nonce_instruction, create_initialize_nonce_instruction,
-    create_withdraw_instruction, Approval, Executed, NonceAccount, VectorError, VectorSigner,
-    ID as PROGRAM_ID,
-};
 use ed25519_dalek::SigningKey;
 use mollusk_svm::result::types::TransactionProgramResult;
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
+use vector_sdk::{
+    create_close_instruction, create_close_nonce_instruction, create_initialize_nonce_instruction,
+    create_withdraw_instruction, Approval, Executed, NonceAccount, VectorError, VectorSigner,
+    ID as PROGRAM_ID,
+};
 
 use crate::common::{
     advance, at, build_vector_account, passthrough, process_transaction, NONCE, RENT,

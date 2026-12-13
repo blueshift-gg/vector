@@ -3,7 +3,7 @@
 
 use pinocchio::{error::ProgramError, sysvars::slot_hashes};
 
-pub use blueshift_vector_sdk::{NonceAccount, VectorAccount, VECTOR_SEED};
+pub use vector_sdk::{NonceAccount, VectorAccount, VECTOR_SEED};
 
 /// Returns the newest entry of the slot hashes sysvar: a slot (u64) and its
 /// hash. It is the same for every instruction in a slot and different in the
