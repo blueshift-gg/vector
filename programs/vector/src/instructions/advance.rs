@@ -175,8 +175,7 @@ impl<'a> Advance<'a> {
 
             // Validates this signer's `Verify`. The `Verify`s are not part of
             // what is hashed, so each part of one is either checked here or
-            // hashed below. Accounts after the first two are the verifier's own
-            // business.
+            // hashed below.
 
             let verified = instructions.load_instruction_at(verify)?;
             verify += 1;
@@ -195,6 +194,11 @@ impl<'a> Advance<'a> {
                 return Err(ProgramError::MissingRequiredSignature);
             };
             if account.key.as_array() != &named || account.is_writable() {
+                return Err(ProgramError::MissingRequiredSignature);
+            }
+            // It has no other account: none would be signed, so what the
+            // verifier read from it, anyone could change.
+            if verified.num_account_metas() != 2 {
                 return Err(ProgramError::MissingRequiredSignature);
             }
 

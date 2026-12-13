@@ -30,6 +30,9 @@ mod mixed;
 mod passthrough;
 
 #[cfg(test)]
+mod reentry;
+
+#[cfg(test)]
 mod nonce;
 
 #[cfg(test)]

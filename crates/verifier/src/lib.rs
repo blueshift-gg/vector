@@ -7,7 +7,7 @@
 //! ```text
 //! account:  header (112 bytes, the verifier's address in it) || identity
 //! Verify:   data: 0 || signature, or 1 || next_key || signature
-//!           accounts: vector, message, then whatever the verifier reads
+//!           accounts: vector, message
 //! Expand:   data: none
 //!           accounts: vector
 //! ```
@@ -15,8 +15,8 @@
 //! `Verify` is the verifier's instruction. The address of its second account
 //! is the message: 32 bytes that every signer of a transaction signs. It
 //! fails unless `signature` is the identity's over [`signed`] of the message.
-//! It writes nothing. Accounts after the second are the verifier's own
-//! business: Vector ignores them, and no signature covers them.
+//! It writes nothing. It has no other account: no signature would cover
+//! one, so Vector's `Advance` refuses a `Verify` with more.
 //!
 //! Check the length of everything. `Initialize` stores any key as given, so
 //! the verifier is what refuses a malformed one. Refuse a next key, unless
@@ -129,8 +129,10 @@ pub fn verify(
 ) -> ProgramResult {
     let (vector, message) = match accounts {
         [_vector] => return Ok(()),
-        [vector, message, ..] => (vector, message),
+        [vector, message] => (vector, message),
         [] => return Err(ProgramError::NotEnoughAccountKeys),
+        // No signature covers a third account: it is not the verifier's to read.
+        _ => return Err(ProgramError::InvalidArgument),
     };
     let account = vector.try_borrow()?;
     let identity = account

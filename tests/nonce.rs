@@ -352,12 +352,12 @@ fn advance_refuses_a_signature_over_another_nonce_than_it_moves() {
     refused(&world.sign(Some((zero, NONCE)), &[]).instructions);
 }
 
-/// Vector checks a `Verify`'s first two accounts, and any after them are
-/// its verifier's own; these verifiers read none. So an account added to a
-/// `Verify` after signing changes nothing: the transaction lands as signed,
-/// over the vector's nonce or a nonce account.
+/// A `Verify` has two accounts, the vector and the message, and no signature
+/// covers a third: whatever a verifier read from one, anyone could change
+/// after signing. So the `Advance` refuses a `Verify` with one added, over
+/// the vector's nonce or a nonce account, and nothing changes.
 #[test]
-fn an_account_added_to_a_verify_after_signing_changes_nothing() {
+fn advance_refuses_an_account_added_to_a_verify_after_signing() {
     let world = World::new();
     let [zero, _] = world.nonces;
     for nonce_account in [None, Some((zero, FIRST))] {
@@ -366,9 +366,16 @@ fn an_account_added_to_a_verify_after_signing_changes_nothing() {
         with_more[0]
             .accounts
             .push(AccountMeta::new_readonly(world.receiver, false));
-        let as_signed = world.run(&transaction, &world.accounts);
-        assert_eq!(as_signed.0, TransactionProgramResult::Success);
-        assert_eq!(world.run(&with_more, &world.accounts), as_signed);
+        assert_eq!(
+            world.run(&transaction, &world.accounts).0,
+            TransactionProgramResult::Success
+        );
+        let (result, accounts) = world.run(&with_more, &world.accounts);
+        assert_eq!(
+            result,
+            TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature)
+        );
+        assert_eq!(accounts, world.accounts);
     }
 }
 
