@@ -1,0 +1,202 @@
+# Reusable trusted publishing workflow for Vector verifier repositories:
+# a workspace with `program/` (`publish = false`) and `sdk/` (the verifier crate).
+name: Verifier Release
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  # Unprivileged validation, tests, and packaging dry-run (no OIDC or write tokens).
+  prepare:
+    name: Prepare and verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+          build-warnings: ""
+
+      - name: Verify tag, versions, tests, and packaging
+        run: |
+          set -euo pipefail
+
+          [[ "${GITHUB_REF_TYPE}" == "tag" ]] || { echo "::error::must run on a tag (got ${GITHUB_REF_TYPE})"; exit 1; }
+
+          case "${GITHUB_REF_NAME}" in
+            v*) expected="${GITHUB_REF_NAME#v}" ;;
+            *)  echo "::error::unsupported tag: ${GITHUB_REF_NAME}"; exit 1 ;;
+          esac
+
+          if [[ -z "$expected" || "$expected" == *+* ]]; then
+            echo "::error::invalid release version in tag ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+
+          cargo_version=$(yq -p toml -oy -e '.workspace.package.version' Cargo.toml)
+          if [[ "$cargo_version" != "$expected" ]]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${cargo_version}"
+            exit 1
+          fi
+
+          cargo metadata --no-deps --format-version 1 | jq -r --arg v "$expected" '
+            (.packages | map(select(.publish != []))) as $pub |
+            ($pub | map(.name)) as $names |
+            [
+              (if ($pub | length) == 0 then "no publishable workspace crates found" else empty end),
+              ($pub[] | select(.version != $v) | "crate \(.name) version \(.version) != \($v)"),
+              ($pub[] | .name as $from | .dependencies[] |
+                select(.path != null and ((.kind // "normal") != "dev" or .req != "*")) |
+                if (.name | IN($names[]) | not) then "\($from) -> \(.name): depends on unpublished crate"
+                elif (.req != "^\($v)" and .req != "=\($v)" and .req != $v) then "\($from) -> \(.name): req \(.req) != \($v)"
+                else empty end)
+            ] | if length > 0 then (join("\n") | halt_error(1)) else "Verified: \($names | join(", "))" end
+          '
+
+          readarray -t crates < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.publish != []) | .name')
+          for crate in "${crates[@]}"; do
+            cargo test --locked -p "$crate"
+          done
+          cargo publish --workspace --dry-run --locked
+
+  # Privileged OIDC publishing only: no build scripts or proc-macros run here.
+  publish:
+    name: Publish crates
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+          build-warnings: ""
+
+      - name: Check crates.io versions
+        id: crates_check
+        run: |
+          set -euo pipefail
+
+          [[ "${GITHUB_REF_TYPE}" == "tag" ]] || { echo "::error::must run on a tag (got ${GITHUB_REF_TYPE})"; exit 1; }
+
+          case "${GITHUB_REF_NAME}" in
+            v*) expected="${GITHUB_REF_NAME#v}" ;;
+            *)  echo "::error::unexpected ref: ${GITHUB_REF_NAME}"; exit 1 ;;
+          esac
+
+          cargo_version=$(yq -p toml -oy -e '.workspace.package.version' Cargo.toml)
+          if [[ "$cargo_version" != "$expected" ]]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${cargo_version}"
+            exit 1
+          fi
+
+          readarray -t crates < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.publish != []) | .name')
+          excluded=()
+          unpublished=0
+
+          for crate in "${crates[@]}"; do
+            err_file=$(mktemp)
+            rc=0
+            cargo info -q --registry crates-io "${crate}@${expected}" >/dev/null 2>"$err_file" || rc=$?
+            err=$(cat "$err_file")
+            rm -f "$err_file"
+
+            if [[ "$rc" -eq 0 ]]; then
+              echo "::notice::${crate}@${expected} is already on crates.io; skipping"
+              excluded+=("$crate")
+            elif grep -qF "could not find \`${crate}@${expected}\`" <<<"$err"; then
+              echo "Will publish ${crate}@${expected}"
+              unpublished=$((unpublished + 1))
+            else
+              echo "::error::Failed to query crates.io for ${crate}@${expected}: ${err}"
+              exit 1
+            fi
+          done
+
+          {
+            echo "has_unpublished=$([[ "$unpublished" -gt 0 ]] && echo true || echo false)"
+            echo "excluded=${excluded[*]:-}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate with crates.io
+        id: auth
+        if: steps.crates_check.outputs.has_unpublished == 'true'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish crates
+        if: steps.crates_check.outputs.has_unpublished == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          EXCLUDED: ${{ steps.crates_check.outputs.excluded }}
+        run: |
+          set -euo pipefail
+          exclude_args=()
+          read -ra excluded_crates <<<"$EXCLUDED"
+          for crate in "${excluded_crates[@]}"; do
+            exclude_args+=(--exclude "$crate")
+          done
+          cargo publish --workspace --locked --no-verify "${exclude_args[@]}"
+
+  # Separate job with contents: write only (no OIDC token) so transient GitHub API errors can be rerun independently.
+  draft-release:
+    name: Create draft release
+    needs: [prepare, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          case "$TAG" in
+            v*) expected="${TAG#v}" ;;
+            *)  echo "::error::unsupported tag: ${TAG}"; exit 1 ;;
+          esac
+
+          err_file=$(mktemp)
+          rc=0
+          gh release view --repo "$GH_REPO" -- "$TAG" >/dev/null 2>"$err_file" || rc=$?
+          err=$(cat "$err_file")
+          rm -f "$err_file"
+
+          if [[ "$rc" -eq 0 ]]; then
+            echo "::notice::$TAG already has a release; leaving it untouched"
+            exit 0
+          elif ! grep -qiF "release not found" <<<"$err"; then
+            echo "::error::Failed to query GitHub releases for ${TAG}: ${err}"
+            exit 1
+          fi
+
+          args=(--repo "$GH_REPO" --draft --verify-tag --generate-notes --title "${GH_REPO#*/} ${expected}")
+          if [[ "$expected" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}" -- "$TAG"
