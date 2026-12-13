@@ -1,4 +1,4 @@
 /target
-/node_modules
+node_modules/
 /sdk/ts/dist
 /test-ledger

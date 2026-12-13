@@ -1,0 +1,365 @@
+name: Release
+
+# Releases are triggered by pushing a version tag:
+#   - v*        : full release (crates.io + @blueshift-gg/vector on npm)
+#   - crates-v* : Rust workspace crates only
+#   - npm-v*    : TypeScript SDK only (@blueshift-gg/vector on npm)
+
+on:
+  push:
+    tags: ["v*", "crates-v*", "npm-v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+run-name: Release ${{ github.ref_name }}
+
+jobs:
+  # Unprivileged validation, test, build, and packaging (no OIDC or write tokens).
+  prepare:
+    name: Prepare and verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      tarball_name: ${{ steps.npm_pack.outputs.tarball_name }}
+      tarball_sha256: ${{ steps.npm_pack.outputs.tarball_sha256 }}
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify tag and manifest versions
+        id: version
+        run: |
+          set -euo pipefail
+
+          case "${GITHUB_REF_NAME}" in
+            crates-v*) expected="${GITHUB_REF_NAME#crates-v}"; publish_crates=true;  publish_npm=false ;;
+            npm-v*)    expected="${GITHUB_REF_NAME#npm-v}";    publish_crates=false; publish_npm=true  ;;
+            v*)        expected="${GITHUB_REF_NAME#v}";        publish_crates=true;  publish_npm=true  ;;
+            *)         echo "::error::unsupported tag: ${GITHUB_REF_NAME}"; exit 1 ;;
+          esac
+
+          if [[ -z "$expected" || "$expected" == *+* ]]; then
+            echo "::error::invalid release version in tag ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+
+          if [[ "$publish_crates" == true ]]; then
+            cargo_version=$(yq -p toml -oy -e '.workspace.package.version' Cargo.toml)
+            if [[ "$cargo_version" != "$expected" ]]; then
+              echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${cargo_version}"
+              exit 1
+            fi
+          fi
+
+          npm_tag="latest"
+          if [[ "$publish_npm" == true ]]; then
+            npm_version=$(jq -er '.version' sdk/ts/package.json)
+            if [[ "$npm_version" != "$expected" ]]; then
+              echo "::error::tag ${GITHUB_REF_NAME} does not match sdk/ts/package.json version ${npm_version}"
+              exit 1
+            fi
+            [[ "$expected" == *-* ]] && npm_tag="rc"
+          fi
+
+          {
+            echo "version=${expected}"
+            echo "npm_tag=${npm_tag}"
+            echo "publish_crates=${publish_crates}"
+            echo "publish_npm=${publish_npm}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        if: steps.version.outputs.publish_npm == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Set up Bun
+        if: steps.version.outputs.publish_npm == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.2.23
+
+      - name: Test, build, and pack TypeScript SDK
+        id: npm_pack
+        if: steps.version.outputs.publish_npm == 'true'
+        env:
+          NPM_TAG: ${{ steps.version.outputs.npm_tag }}
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run test
+          bun run build
+
+          pack_dir="${RUNNER_TEMP}/npm-pack"
+          mkdir -p "$pack_dir"
+          tarball_name=$(cd sdk/ts && npm pack --json --ignore-scripts --pack-destination "$pack_dir" | jq -er '.[0].filename')
+          tarball="${pack_dir}/${tarball_name}"
+
+          npm publish "$tarball" --registry https://registry.npmjs.org --access public --ignore-scripts --tag "$NPM_TAG" --dry-run
+
+          {
+            echo "tarball_name=${tarball_name}"
+            echo "tarball_sha256=$(sha256sum -- "$tarball" | awk '{print $1}')"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload npm tarball
+        if: steps.version.outputs.publish_npm == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: npm-tarball
+          path: ${{ runner.temp }}/npm-pack/${{ steps.npm_pack.outputs.tarball_name }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Install Rust
+        if: steps.version.outputs.publish_crates == 'true'
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+          build-warnings: ""
+
+      - name: Verify Rust crates
+        if: steps.version.outputs.publish_crates == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cargo metadata --no-deps --format-version 1 | jq -r --arg v "$VERSION" '
+            (.packages | map(select(.publish != []))) as $pub |
+            ($pub | map(.name)) as $names |
+            [
+              (if ($pub | length) == 0 then "no publishable workspace crates found" else empty end),
+              ($pub[] | select(.version != $v) | "crate \(.name) version \(.version) != \($v)"),
+              ($pub[] | .name as $from | .dependencies[] |
+                select(.path != null and ((.kind // "normal") != "dev" or .req != "*")) |
+                if (.name | IN($names[]) | not) then "\($from) -> \(.name): depends on unpublished crate"
+                elif (.req != "^\($v)" and .req != "=\($v)" and .req != $v) then "\($from) -> \(.name): req \(.req) != \($v)"
+                else empty end)
+            ] | if length > 0 then (join("\n") | halt_error(1)) else "Verified: \($names | join(", "))" end
+          '
+          cargo test --locked --workspace --exclude vector-tests
+          cargo publish --workspace --dry-run --locked
+
+  # Privileged OIDC publishing only: no build scripts, proc-macros, bun, or node_modules run here.
+  publish:
+    name: Publish packages
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download npm tarball
+        if: startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'npm-v')
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: npm-tarball
+          path: ${{ runner.temp }}/npm-pack
+
+      - name: Set up Node.js
+        if: startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'npm-v')
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Publish npm package
+        if: startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'npm-v')
+        env:
+          TARBALL_NAME: ${{ needs.prepare.outputs.tarball_name }}
+          TARBALL_SHA256: ${{ needs.prepare.outputs.tarball_sha256 }}
+        run: |
+          set -euo pipefail
+
+          case "${GITHUB_REF_NAME}" in
+            npm-v*) expected="${GITHUB_REF_NAME#npm-v}" ;;
+            v*)     expected="${GITHUB_REF_NAME#v}" ;;
+            *)      echo "::error::unexpected ref: ${GITHUB_REF_NAME}"; exit 1 ;;
+          esac
+
+          npm_tag="latest"
+          [[ "$expected" == *-* ]] && npm_tag="rc"
+
+          tarball_name=$(basename -- "$TARBALL_NAME")
+          src_tarball="${RUNNER_TEMP}/npm-pack/${tarball_name}"
+          actual_sha256=$(sha256sum -- "$src_tarball" | awk '{print $1}')
+          if [[ "$actual_sha256" != "$TARBALL_SHA256" ]]; then
+            echo "::error::tarball SHA-256 mismatch (expected ${TARBALL_SHA256}, got ${actual_sha256})"
+            exit 1
+          fi
+
+          # Publish from a clean temp dir with user/global .npmrc disabled.
+          work_dir=$(mktemp -d)
+          cp -- "$src_tarball" "${work_dir}/${tarball_name}"
+          cd "$work_dir"
+
+          tar -xOzf "$tarball_name" package/package.json | jq -se --arg v "$expected" '
+            length == 1 and (.[0] |
+              .name == "@blueshift-gg/vector" and
+              .version == $v and
+              .repository.url == "git+https://github.com/blueshift-gg/vector.git" and
+              (has("publishConfig") | not))
+          ' >/dev/null
+
+          export NPM_CONFIG_USERCONFIG=$(mktemp)
+          export NPM_CONFIG_GLOBALCONFIG=$(mktemp)
+
+          # Re-check npm so reruns stay idempotent if a previous attempt failed after upload.
+          err_file=$(mktemp)
+          rc=0
+          out=$(npm view --registry https://registry.npmjs.org --loglevel=error "@blueshift-gg/vector@${expected}" version 2>"$err_file") || rc=$?
+          err=$(cat "$err_file")
+          rm -f "$err_file"
+
+          if [[ "$rc" -eq 0 && "$out" == "$expected" ]]; then
+            echo "::notice::@blueshift-gg/vector@${expected} is already on npm; skipping"
+            exit 0
+          elif [[ "$rc" -ne 0 || -n "$out" ]] && ! grep -qF "E404" <<<"$err"; then
+            echo "::error::Failed to query npm for @blueshift-gg/vector@${expected}: ${err}"
+            exit 1
+          fi
+
+          npm publish "$tarball_name" \
+            --registry https://registry.npmjs.org \
+            --access public \
+            --provenance \
+            --ignore-scripts \
+            --tag "$npm_tag"
+
+      - name: Checkout tag
+        if: startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'crates-v')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        if: startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'crates-v')
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+          build-warnings: ""
+
+      - name: Check crates.io versions
+        id: crates_check
+        if: startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'crates-v')
+        run: |
+          set -euo pipefail
+
+          case "${GITHUB_REF_NAME}" in
+            crates-v*) expected="${GITHUB_REF_NAME#crates-v}" ;;
+            v*)        expected="${GITHUB_REF_NAME#v}" ;;
+            *)         echo "::error::unexpected ref: ${GITHUB_REF_NAME}"; exit 1 ;;
+          esac
+
+          cargo_version=$(yq -p toml -oy -e '.workspace.package.version' Cargo.toml)
+          if [[ "$cargo_version" != "$expected" ]]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${cargo_version}"
+            exit 1
+          fi
+
+          readarray -t crates < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.publish != []) | .name')
+          excluded=()
+          unpublished=0
+
+          for crate in "${crates[@]}"; do
+            err_file=$(mktemp)
+            rc=0
+            cargo info -q --registry crates-io "${crate}@${expected}" >/dev/null 2>"$err_file" || rc=$?
+            err=$(cat "$err_file")
+            rm -f "$err_file"
+
+            if [[ "$rc" -eq 0 ]]; then
+              echo "::notice::${crate}@${expected} is already on crates.io; skipping"
+              excluded+=("$crate")
+            elif grep -qF "could not find \`${crate}@${expected}\`" <<<"$err"; then
+              echo "Will publish ${crate}@${expected}"
+              unpublished=$((unpublished + 1))
+            else
+              echo "::error::Failed to query crates.io for ${crate}@${expected}: ${err}"
+              exit 1
+            fi
+          done
+
+          {
+            echo "has_unpublished=$([[ "$unpublished" -gt 0 ]] && echo true || echo false)"
+            echo "excluded=${excluded[*]:-}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate with crates.io
+        id: auth
+        if: (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'crates-v')) && steps.crates_check.outputs.has_unpublished == 'true'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish crates
+        if: (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'crates-v')) && steps.crates_check.outputs.has_unpublished == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          EXCLUDED: ${{ steps.crates_check.outputs.excluded }}
+        run: |
+          set -euo pipefail
+          exclude_args=()
+          read -ra excluded_crates <<<"$EXCLUDED"
+          for crate in "${excluded_crates[@]}"; do
+            exclude_args+=(--exclude "$crate")
+          done
+          cargo publish --workspace --locked --no-verify "${exclude_args[@]}"
+
+  # Separate job with contents: write only (no OIDC token) so transient GitHub API errors can be rerun independently.
+  draft-release:
+    name: Create draft release
+    needs: [prepare, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          case "$TAG" in
+            crates-v*) expected="${TAG#crates-v}"; title="vector crates ${expected}" ;;
+            npm-v*)    expected="${TAG#npm-v}";    title="@blueshift-gg/vector ${expected}" ;;
+            v*)        expected="${TAG#v}";        title="vector ${expected}" ;;
+            *)         echo "::error::unsupported tag: ${TAG}"; exit 1 ;;
+          esac
+
+          err_file=$(mktemp)
+          rc=0
+          gh release view --repo "$GH_REPO" -- "$TAG" >/dev/null 2>"$err_file" || rc=$?
+          err=$(cat "$err_file")
+          rm -f "$err_file"
+
+          if [[ "$rc" -eq 0 ]]; then
+            echo "::notice::$TAG already has a release; leaving it untouched"
+            exit 0
+          elif ! grep -qiF "release not found" <<<"$err"; then
+            echo "::error::Failed to query GitHub releases for ${TAG}: ${err}"
+            exit 1
+          fi
+
+          args=(--repo "$GH_REPO" --draft --verify-tag --generate-notes --title "$title")
+          if [[ "$expected" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}" -- "$TAG"
