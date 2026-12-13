@@ -16,7 +16,7 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use vector_sdk::{
+use vector_signer::{
     create_withdraw_instruction, execute, signed, Options, VectorAccount, VectorError, VectorSigner,
 };
 

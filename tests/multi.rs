@@ -7,7 +7,7 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
-use vector_sdk::{
+use vector_signer::{
     create_withdraw_instruction, execute, find_vector_pda, Options, VectorError, VectorSigner,
 };
 
@@ -99,7 +99,7 @@ impl World {
         let mut accounts = self.accounts.clone();
         for meta in transaction.iter().flat_map(|ix| &ix.accounts) {
             let known = accounts.iter().any(|(key, _)| *key == meta.pubkey);
-            let builtin = [solana_instructions_sysvar::ID, vector_sdk::ID];
+            let builtin = [solana_instructions_sysvar::ID, vector_signer::ID];
             if !known && !builtin.contains(&meta.pubkey) {
                 accounts.push((meta.pubkey, Account::default()));
             }
@@ -197,7 +197,7 @@ fn every_change_to_the_transaction_is_rejected() {
             // A transaction has one writable flag per address, not per
             // instruction, and the runtime ignores it for sysvars and programs.
             let key = transaction[i].accounts[account].pubkey;
-            if ![solana_instructions_sysvar::ID, vector_sdk::ID].contains(&key) {
+            if ![solana_instructions_sysvar::ID, vector_signer::ID].contains(&key) {
                 let mut changed = transaction.clone();
                 let writable = changed
                     .iter()

@@ -8,7 +8,7 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
-use vector_sdk::{
+use vector_signer::{
     create_close_instruction, create_close_nonce_instruction, create_initialize_nonce_instruction,
     create_withdraw_instruction, Approval, Executed, NonceAccount, VectorError, VectorSigner,
     ID as PROGRAM_ID,

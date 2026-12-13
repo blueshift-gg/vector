@@ -6,7 +6,7 @@ use pinocchio::account::MAX_PERMITTED_DATA_INCREASE;
 use sha2::{Digest, Sha256};
 use solana_address::{address, Address};
 use solana_instruction::{AccountMeta, Instruction};
-use vector_verifier::{signed, EXPAND_LEN};
+use vector_interface::{signed, EXPAND_LEN};
 
 use crate::{find_system_pda, find_vector_pda, Approval, VectorAccount, VectorInstruction, ID};
 

@@ -12,7 +12,7 @@ pub use solana_falcon512::{
     FALCON_512_SIGNATURE_LEN as FALCON512_SIGNATURE_LEN,
 };
 pub use solana_xmss::PUBLIC_KEY_LEN as XMSS_PUBLIC_KEY_LEN;
-use vector_sdk::{signed, VectorSigner};
+use vector_signer::{signed, VectorSigner};
 
 // The address each verifier in `verifiers/` is built for.
 pub const ED25519: Address = Address::from_str_const("ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG");

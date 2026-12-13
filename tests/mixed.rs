@@ -15,7 +15,7 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use vector_sdk::{create_withdraw_instruction, execute, signed, Options, VectorSigner};
+use vector_signer::{create_withdraw_instruction, execute, signed, Options, VectorSigner};
 
 use crate::common::{advance, build_vector_account, mollusk, process_transaction, stored, NONCE};
 use crate::keys::{

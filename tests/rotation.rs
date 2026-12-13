@@ -6,7 +6,7 @@ use solana_address::Address;
 use solana_program_error::ProgramError;
 use solana_winternitz::hazmat::{self, OneTime, SigningKey};
 use solana_xmss as xmss;
-use vector_sdk::{
+use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, signed_hash, Approval, Options,
     SignError, VectorAccount, VectorError, VectorSigner, ID as PROGRAM_ID,
 };

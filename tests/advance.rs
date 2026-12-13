@@ -12,7 +12,7 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
-use vector_sdk::{
+use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, find_vector_pda, Options,
     VectorError, VectorSigner,
 };

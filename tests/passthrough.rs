@@ -9,7 +9,7 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
-use vector_sdk::{create_withdraw_instruction, execute, Options, VectorError, VectorSigner};
+use vector_signer::{create_withdraw_instruction, execute, Options, VectorError, VectorSigner};
 
 use crate::common::{
     account_len, build_vector_account, mollusk, passthrough, process_transaction, NONCE,

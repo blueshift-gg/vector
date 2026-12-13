@@ -63,9 +63,9 @@ const _: () = assert!(align_of::<VectorAccount>() == 1 && align_of::<NonceAccoun
 // The identity starts where the verifiers read it. A vector account is
 // longer than a nonce account, so the length tells the two apart: neither
 // loads as the other.
-const _: () = assert!(VectorAccount::HEADER_LEN == vector_verifier::IDENTITY);
+const _: () = assert!(VectorAccount::HEADER_LEN == vector_interface::IDENTITY);
 // The key's length is where the verifiers read it.
-const _: () = assert!(core::mem::offset_of!(VectorAccount, key_len) == vector_verifier::KEY_LEN);
+const _: () = assert!(core::mem::offset_of!(VectorAccount, key_len) == vector_interface::KEY_LEN);
 const _: () = assert!(VectorAccount::HEADER_LEN > NonceAccount::LEN);
 
 impl VectorAccount {

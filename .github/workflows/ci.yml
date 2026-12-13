@@ -50,7 +50,7 @@ jobs:
           name: program
           path: target/deploy
       - name: the copy that verifiers are tested with is this build
-        run: cmp target/deploy/vector.so crates/testing/vector.so
+        run: cmp target/deploy/vector_program.so crates/testing/vector.so
       - run: cargo test --locked --workspace
       - name: Install the validator
         run: |

@@ -68,7 +68,7 @@ await send(instructions);
 The same in Rust, with an Ed25519 key:
 
 ```rust
-use vector_sdk::{create_withdraw_instruction, execute, Options};
+use vector_signer::{create_withdraw_instruction, execute, Options};
 
 let mut signer = vector_ed25519::signer(&public_key, |bytes| Ok(key.sign(bytes).to_bytes()));
 let withdraw = create_withdraw_instruction(&signer.address(), &receiver, 1_000_000);
@@ -133,7 +133,7 @@ Each one lives in a repository of its own, with its program, its SDK and its tes
 
 The compute units are one signer's `Verify` and `Advance`, measured in Mollusk on the verifiable builds. They vary a little with the key and the transaction.
 
-**Write your own:** one function, on the [`vector-verifier`](crates/verifier/) crate, and a test harness that runs it against Vector. Copy [vector-ed25519](https://github.com/blueshift-gg/vector-ed25519).
+**Write your own:** one function, on the [`vector-interface`](crates/verifier/) crate, and a test harness that runs it against Vector. Copy [vector-ed25519](https://github.com/blueshift-gg/vector-ed25519).
 
 **Know whom you trust:** an account trusts its verifier and whoever can upgrade it. A verifier that accepts a bad signature gives its accounts away. It can't touch anyone else's: an account names its verifier, only its own key can change that, and Vector listens to no other.
 
@@ -141,9 +141,9 @@ The compute units are one signer's `Verify` and `Advance`, measured in Mollusk o
 
 ```text
 programs/vector/    the Vector program
-sdk/rust/           vector-sdk: signers, transactions and accounts
+sdk/rust/           vector-signer: signers, transactions and accounts
 sdk/ts/             @blueshift-gg/vector: the same, with signers for every verifier but MAYO-2
-crates/verifier/    vector-verifier: what Vector and a verifier agree on
+crates/verifier/    vector-interface: what Vector and a verifier agree on
 crates/testing/     the harness verifiers are tested with
 tests/              the program's tests, against real verifiers
 ```

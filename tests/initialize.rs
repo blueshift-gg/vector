@@ -19,7 +19,7 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use solana_program_runtime::solana_sbpf::program::BuiltinFunctionDefinition;
-use vector_sdk::{
+use vector_signer::{
     create_initialize_nonce_instruction, create_withdraw_instruction, find_system_pda,
     find_vector_pda, VectorAccount, VectorError, VectorSigner, ID as PROGRAM_ID,
 };

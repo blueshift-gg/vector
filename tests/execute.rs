@@ -9,7 +9,9 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_system_interface::instruction::transfer;
-use vector_sdk::{create_withdraw_instruction, execute, prepare, Approval, Options, VectorSigner};
+use vector_signer::{
+    create_withdraw_instruction, execute, prepare, Approval, Options, VectorSigner,
+};
 
 use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
 use crate::keys::{ed25519, ed25519_pubkey, ED25519};

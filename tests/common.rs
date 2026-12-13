@@ -4,7 +4,7 @@
 use mollusk_svm::Mollusk;
 use solana_address::Address;
 use solana_instruction::Instruction;
-use vector_sdk::{execute, Approval, Executed, Options, ID as PROGRAM_ID};
+use vector_signer::{execute, Approval, Executed, Options, ID as PROGRAM_ID};
 pub use vector_testing::*;
 
 use crate::keys::{ED25519, EIP191, FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS};

@@ -31,7 +31,7 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_winternitz::hazmat;
-use vector_sdk::{
+use vector_signer::{
     create_withdraw_instruction, find_system_pda, find_vector_pda, prepare, signed, Options,
     Prepared, VectorSigner, ID as PROGRAM_ID,
 };
@@ -239,7 +239,7 @@ fn regenerate_vectors() {
             let signature: Secp256k1Signature =
                 k256::ecdsa::signature::hazmat::PrehashSigner::sign_prehash(
                     &secp256k1,
-                    &vector_sdk::signed_hash(&message),
+                    &vector_signer::signed_hash(&message),
                 )
                 .unwrap();
             signature.to_bytes().to_vec()
@@ -253,12 +253,12 @@ fn regenerate_vectors() {
         },
         mldsa_sk.try_sign(&signed(&message), &[]).unwrap().to_vec(),
         winternitz
-            .sign_at(0, &vector_sdk::signed_hash(&message), fill(&mut state))
+            .sign_at(0, &vector_signer::signed_hash(&message), fill(&mut state))
             .unwrap()
             .as_bytes()
             .to_vec(),
         // A leaf past 0, so the leaf field is not all zeros.
-        xmss.sign_at(5, &vector_sdk::signed_hash(&message), fill(&mut state))
+        xmss.sign_at(5, &vector_signer::signed_hash(&message), fill(&mut state))
             .unwrap()
             .as_bytes()
             .to_vec(),

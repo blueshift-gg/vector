@@ -35,7 +35,7 @@ use spl_token_interface::{
     instruction::{mint_to, set_authority, AuthorityType},
     state::{Account as TokenAccount, AccountState, Mint},
 };
-use vector_sdk::{
+use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, find_system_pda,
     find_vector_pda, prepare, Approval, Executed, Options, Prepared, VectorAccount, VectorSigner,
     ID as PROGRAM_ID,

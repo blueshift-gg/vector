@@ -1,5 +1,5 @@
 [package]
-name = "vector-verifier"
+name = "vector-interface"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

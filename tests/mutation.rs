@@ -12,7 +12,7 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_xmss::hazmat::SecretKey;
-use vector_sdk::{
+use vector_signer::{
     create_withdraw_instruction, execute, signed_hash, Approval, Options, VectorSigner,
     ID as PROGRAM_ID,
 };
