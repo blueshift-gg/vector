@@ -22,7 +22,7 @@ const VERIFIERS: [(Address, &str); 7] = [
 
 /// A fresh Mollusk with the Vector program, as built, and each verifier.
 pub fn mollusk() -> Mollusk {
-    let mut mollusk = Mollusk::new(&PROGRAM_ID, "../target/deploy/vector");
+    let mut mollusk = Mollusk::new(&PROGRAM_ID, "../target/deploy/vector_program");
     for (verifier, elf) in VERIFIERS {
         mollusk.add_program(&verifier, elf);
     }
