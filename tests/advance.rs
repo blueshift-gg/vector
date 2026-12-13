@@ -2,6 +2,10 @@
 //! verifier and this transaction. It checks no signature itself, so each test
 //! here is a way to have it take another.
 
+use blueshift_vector_sdk::{
+    create_close_instruction, create_withdraw_instruction, execute, find_vector_pda, Options,
+    VectorError, VectorSigner,
+};
 use ed25519_dalek::{Signer, SigningKey};
 use mollusk_svm::{
     program::keyed_account_for_system_program,
@@ -12,10 +16,6 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
-use solana_vector_sdk::{
-    create_close_instruction, create_withdraw_instruction, execute, find_vector_pda, Options,
-    VectorError, VectorSigner,
-};
 
 use crate::common::{at, build_vector_account, passthrough, process_transaction, NONCE};
 use crate::keys::{ed25519, ed25519_pubkey, ED25519, SECP256K1};

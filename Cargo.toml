@@ -28,7 +28,7 @@ solana-instruction = "3.4.0"
 solana-nostd-sha256 = { version = "0.2.0", features = ["static-syscalls"] }
 pinocchio-system = "0.6.1"
 vector-verifier = { path = "crates/verifier", version = "0.2.0-rc.1" }
-solana-vector-sdk = { path = "sdk/rust", version = "0.2.0-rc.1", default-features = false }
+blueshift-vector-sdk = { path = "sdk/rust", version = "0.2.0-rc.1", default-features = false }
 vector-testing = { path = "crates/testing" }
 
 # What `solana-verify` builds with.

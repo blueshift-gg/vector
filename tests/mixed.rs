@@ -1,6 +1,7 @@
 //! Signers of different verifiers in one `Advance`: each `Verify` runs in a
 //! program of its own, and all of them name the one message.
 
+use blueshift_vector_sdk::{create_withdraw_instruction, execute, signed, Options, VectorSigner};
 use fips204::{
     ml_dsa_44,
     traits::{SerDes, Signer as _},
@@ -15,7 +16,6 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use solana_vector_sdk::{create_withdraw_instruction, execute, signed, Options, VectorSigner};
 
 use crate::common::{advance, build_vector_account, mollusk, process_transaction, stored, NONCE};
 use crate::keys::{

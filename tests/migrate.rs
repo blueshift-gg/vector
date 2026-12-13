@@ -2,6 +2,9 @@
 //! `Initialize` until it is complete. The address stays, and only the new key
 //! acts.
 
+use blueshift_vector_sdk::{
+    create_withdraw_instruction, execute, signed, Options, VectorAccount, VectorError, VectorSigner,
+};
 use ed25519_dalek::SigningKey;
 use fips204::{
     ml_dsa_44,
@@ -16,9 +19,6 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use solana_vector_sdk::{
-    create_withdraw_instruction, execute, signed, Options, VectorAccount, VectorError, VectorSigner,
-};
 
 use crate::common::{at, build_vector_account, process_transaction, NONCE};
 use crate::keys::{

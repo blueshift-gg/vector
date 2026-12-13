@@ -4,6 +4,10 @@
 //! is complete in one call; `vector-mldsa44` tests the one scheme whose
 //! verifier adds to the key, over several.
 
+use blueshift_vector_sdk::{
+    create_initialize_nonce_instruction, create_withdraw_instruction, find_system_pda,
+    find_vector_pda, VectorAccount, VectorError, VectorSigner, ID as PROGRAM_ID,
+};
 use ed25519_dalek::SigningKey;
 use mollusk_svm::{
     program::{
@@ -19,10 +23,6 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use solana_program_runtime::solana_sbpf::program::BuiltinFunctionDefinition;
-use solana_vector_sdk::{
-    create_initialize_nonce_instruction, create_withdraw_instruction, find_system_pda,
-    find_vector_pda, VectorAccount, VectorError, VectorSigner, ID as PROGRAM_ID,
-};
 
 use crate::common::{
     account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,

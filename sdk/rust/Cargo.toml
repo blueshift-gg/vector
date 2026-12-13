@@ -1,5 +1,5 @@
 [package]
-name = "solana-vector-sdk"
+name = "blueshift-vector-sdk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

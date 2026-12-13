@@ -6,15 +6,15 @@
 
 use std::collections::BTreeMap;
 
+use blueshift_vector_sdk::{
+    create_withdraw_instruction, execute, signed_hash, Approval, Options, VectorSigner,
+    ID as PROGRAM_ID,
+};
 use ed25519_dalek::SigningKey;
 use mollusk_svm::result::types::TransactionProgramResult;
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
-use solana_vector_sdk::{
-    create_withdraw_instruction, execute, signed_hash, Approval, Options, VectorSigner,
-    ID as PROGRAM_ID,
-};
 use solana_xmss::hazmat::SecretKey;
 
 use crate::common::{at, build_vector_account, process_transaction, NONCE};

@@ -10,11 +10,11 @@ description = "Vector — the signing program, one binary for every verifier"
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
+blueshift-vector-sdk = { workspace = true }
 pinocchio = { workspace = true, features = ["account-resize", "cpi"] }
 pinocchio-system = { workspace = true, features = ["account-resize"] }
 solana-address = { workspace = true, features = ["copy", "curve25519"] }
 solana-nostd-sha256 = { workspace = true }
-solana-vector-sdk = { workspace = true }
 vector-verifier = { workspace = true }
 
 [lints]

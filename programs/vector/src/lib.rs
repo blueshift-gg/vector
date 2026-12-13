@@ -12,7 +12,7 @@
 
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 
-pub use solana_vector_sdk::{VectorError, VectorInstruction, ID};
+pub use blueshift_vector_sdk::{VectorError, VectorInstruction, ID};
 
 pub mod instructions;
 pub use instructions::*;

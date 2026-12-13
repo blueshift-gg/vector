@@ -1,5 +1,8 @@
 //! Where a `Passthrough` finds its `Advance`, and who it signs as.
 
+use blueshift_vector_sdk::{
+    create_withdraw_instruction, execute, Options, VectorError, VectorSigner,
+};
 use ed25519_dalek::SigningKey;
 use mollusk_svm::{
     program::keyed_account_for_system_program, result::types::TransactionProgramResult,
@@ -9,7 +12,6 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
-use solana_vector_sdk::{create_withdraw_instruction, execute, Options, VectorError, VectorSigner};
 
 use crate::common::{
     account_len, build_vector_account, mollusk, passthrough, process_transaction, NONCE,

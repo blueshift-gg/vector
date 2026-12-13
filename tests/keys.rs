@@ -1,6 +1,7 @@
 //! The verifiers the tests run, by scheme, and what a client of each does:
 //! make an identity of a key, and sign.
 
+use blueshift_vector_sdk::{signed, VectorSigner};
 use ed25519_dalek::{Signer, SigningKey};
 use k256::ecdsa::SigningKey as Secp256k1SigningKey;
 use sha3::{Digest, Keccak256};
@@ -11,7 +12,6 @@ pub use solana_falcon512::{
     FALCON_512_PUBKEY_LEN as FALCON512_PUBLIC_KEY_LEN,
     FALCON_512_SIGNATURE_LEN as FALCON512_SIGNATURE_LEN,
 };
-use solana_vector_sdk::{signed, VectorSigner};
 pub use solana_xmss::PUBLIC_KEY_LEN as XMSS_PUBLIC_KEY_LEN;
 
 // The address each verifier in `verifiers/` is built for.

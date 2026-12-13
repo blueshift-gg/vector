@@ -15,6 +15,10 @@ use crate::keys::{
     FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
 };
 use crate::rotation::fill;
+use blueshift_vector_sdk::{
+    create_withdraw_instruction, find_system_pda, find_vector_pda, prepare, signed, Options,
+    Prepared, VectorSigner, ID as PROGRAM_ID,
+};
 use ed25519_dalek::{Signer as _, SigningKey};
 use fips204::{
     ml_dsa_44,
@@ -30,10 +34,6 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use solana_vector_sdk::{
-    create_withdraw_instruction, find_system_pda, find_vector_pda, prepare, signed, Options,
-    Prepared, VectorSigner, ID as PROGRAM_ID,
-};
 use solana_winternitz::hazmat;
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
@@ -239,7 +239,7 @@ fn regenerate_vectors() {
             let signature: Secp256k1Signature =
                 k256::ecdsa::signature::hazmat::PrehashSigner::sign_prehash(
                     &secp256k1,
-                    &solana_vector_sdk::signed_hash(&message),
+                    &blueshift_vector_sdk::signed_hash(&message),
                 )
                 .unwrap();
             signature.to_bytes().to_vec()
@@ -255,7 +255,7 @@ fn regenerate_vectors() {
         winternitz
             .sign_at(
                 0,
-                &solana_vector_sdk::signed_hash(&message),
+                &blueshift_vector_sdk::signed_hash(&message),
                 fill(&mut state),
             )
             .unwrap()
@@ -264,7 +264,7 @@ fn regenerate_vectors() {
         // A leaf past 0, so the leaf field is not all zeros.
         xmss.sign_at(
             5,
-            &solana_vector_sdk::signed_hash(&message),
+            &blueshift_vector_sdk::signed_hash(&message),
             fill(&mut state),
         )
         .unwrap()
