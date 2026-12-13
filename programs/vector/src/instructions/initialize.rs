@@ -20,7 +20,7 @@ use crate::{
 /// can, for any key: only the key's owner can use the account afterwards.
 ///
 /// The identity is the key, then whatever the verifier's `Expand` returns
-/// (see [`solana_vector_verifier`]). Vector checks nothing about either: an identity
+/// (see [`vector_verifier`]). Vector checks nothing about either: an identity
 /// the verifier cannot read only strands the account of whoever created it.
 ///
 /// An account grows [`MAX_PERMITTED_DATA_INCREASE`] bytes an instruction. A

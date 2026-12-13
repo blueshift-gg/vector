@@ -1,7 +1,7 @@
 //! Vector: one program for every signing scheme, and no cryptography.
 //!
 //! A vector account is controlled by a key, and names a verifier: the program
-//! that checks that key's signatures ([`solana_vector_verifier`]). Its owner signs a
+//! that checks that key's signatures ([`vector_verifier`]). Its owner signs a
 //! whole transaction off-chain. In that transaction:
 //!
 //! 1. the verifier's `Verify` checks the signature, over a 32-byte message;

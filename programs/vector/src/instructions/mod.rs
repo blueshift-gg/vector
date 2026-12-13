@@ -7,7 +7,7 @@ use pinocchio::{
 };
 use pinocchio_system::instructions::Transfer;
 use solana_nostd_sha256::hashv;
-use solana_vector_verifier::EXPAND_LEN;
+use vector_verifier::EXPAND_LEN;
 
 use crate::{
     state::{latest_slot_hash, NonceAccount, VectorAccount},

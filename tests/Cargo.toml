@@ -14,7 +14,7 @@ path = "lib.rs"
 # Every module is a test.
 [dev-dependencies]
 solana-vector-sdk = { workspace = true, features = ["client"] }
-solana-vector-testing = { workspace = true }
+vector-testing = { workspace = true }
 solana-instructions-sysvar = "3.0.0"
 sha2 = "0.10"
 sha3 = "0.10"

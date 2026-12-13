@@ -140,6 +140,6 @@ mod signer;
 
 /// What a key signs: `"vector:" || message`.
 #[cfg(feature = "client")]
-pub use solana_vector_verifier::signed;
+pub use vector_verifier::signed;
 #[cfg(feature = "client")]
 pub use {address::*, execute::*, instructions::*, signer::*};

@@ -4,7 +4,7 @@ use pinocchio::{
     AccountView, ProgramResult,
 };
 use solana_nostd_sha256::hashv;
-use solana_vector_verifier::Entry;
+use vector_verifier::Entry;
 
 use crate::{
     instructions::{
@@ -22,7 +22,7 @@ pub const VALID_UNTIL_LEN: usize = 8;
 /// Check that every listed account signed this transaction, and move each to
 /// its next nonce. It checks no signature itself: the instructions right
 /// before it are the verifiers' `Verify`s, one for each signer, in order (see
-/// [`solana_vector_verifier`]). It runs no CPI: pair it with `Passthrough`.
+/// [`vector_verifier`]). It runs no CPI: pair it with `Passthrough`.
 ///
 /// A signer's nonce is its vector account's. If one of its nonce accounts is
 /// listed right after it, it signs over that one instead, as [`NonceAccount`]

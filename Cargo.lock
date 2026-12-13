@@ -3138,31 +3138,7 @@ dependencies = [
  "solana-address 2.9.0",
  "solana-instruction 3.5.1",
  "solana-instructions-sysvar 3.0.0",
- "solana-vector-verifier",
-]
-
-[[package]]
-name = "solana-vector-testing"
-version = "0.2.0-rc.1"
-dependencies = [
- "mollusk-svm",
- "mollusk-svm-programs-token",
- "sha2 0.10.9",
- "solana-account",
- "solana-address 2.9.0",
- "solana-instruction 3.5.1",
- "solana-program-error",
- "solana-program-option",
- "solana-program-pack",
- "solana-vector-sdk",
- "spl-token-interface",
-]
-
-[[package]]
-name = "solana-vector-verifier"
-version = "0.2.0-rc.1"
-dependencies = [
- "pinocchio",
+ "vector-verifier",
 ]
 
 [[package]]
@@ -3428,7 +3404,24 @@ dependencies = [
  "solana-address 2.9.0",
  "solana-nostd-sha256",
  "solana-vector-sdk",
- "solana-vector-verifier",
+ "vector-verifier",
+]
+
+[[package]]
+name = "vector-testing"
+version = "0.2.0-rc.1"
+dependencies = [
+ "mollusk-svm",
+ "mollusk-svm-programs-token",
+ "sha2 0.10.9",
+ "solana-account",
+ "solana-address 2.9.0",
+ "solana-instruction 3.5.1",
+ "solana-program-error",
+ "solana-program-option",
+ "solana-program-pack",
+ "solana-vector-sdk",
+ "spl-token-interface",
 ]
 
 [[package]]
@@ -3454,10 +3447,17 @@ dependencies = [
  "solana-program-runtime",
  "solana-system-interface",
  "solana-vector-sdk",
- "solana-vector-testing",
  "solana-winternitz",
  "solana-xmss",
  "tempfile",
+ "vector-testing",
+]
+
+[[package]]
+name = "vector-verifier"
+version = "0.2.0-rc.1"
+dependencies = [
+ "pinocchio",
 ]
 
 [[package]]

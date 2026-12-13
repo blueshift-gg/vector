@@ -133,7 +133,7 @@ Each one lives in a repository of its own, with its program, its SDK and its tes
 
 The compute units are one signer's `Verify` and `Advance`, measured in Mollusk on the verifiable builds. They vary a little with the key and the transaction.
 
-**Write your own:** one function, on the [`solana-vector-verifier`](crates/verifier/) crate, and a test harness that runs it against Vector. Copy [vector-ed25519](https://github.com/blueshift-gg/vector-ed25519).
+**Write your own:** one function, on the [`vector-verifier`](crates/verifier/) crate, and a test harness that runs it against Vector. Copy [vector-ed25519](https://github.com/blueshift-gg/vector-ed25519).
 
 **Know whom you trust:** an account trusts its verifier and whoever can upgrade it. A verifier that accepts a bad signature gives its accounts away. It can't touch anyone else's: an account names its verifier, only its own key can change that, and Vector listens to no other.
 
@@ -143,7 +143,7 @@ The compute units are one signer's `Verify` and `Advance`, measured in Mollusk o
 programs/vector/    the Vector program
 sdk/rust/           solana-vector-sdk: signers, transactions and accounts
 sdk/ts/             @blueshift-gg/vector: the same, with signers for every verifier but MAYO-2
-crates/verifier/    solana-vector-verifier: what Vector and a verifier agree on
+crates/verifier/    vector-verifier: what Vector and a verifier agree on
 crates/testing/     the harness verifiers are tested with
 tests/              the program's tests, against real verifiers
 ```
