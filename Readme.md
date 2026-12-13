@@ -70,7 +70,7 @@ The same in Rust, with an Ed25519 key:
 ```rust
 use solana_vector_sdk::{create_withdraw_instruction, execute, Options};
 
-let mut signer = solana_vector_ed25519_sdk::signer(&public_key, |bytes| Ok(key.sign(bytes).to_bytes()));
+let mut signer = vector_ed25519::signer(&public_key, |bytes| Ok(key.sign(bytes).to_bytes()));
 let withdraw = create_withdraw_instruction(&signer.address(), &receiver, 1_000_000);
 
 let executed = execute(
