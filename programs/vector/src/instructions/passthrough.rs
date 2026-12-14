@@ -28,7 +28,7 @@ use crate::{
 /// Each signer signs as the vector account, or as its system PDA: the address
 /// `[vector address, system_bump]` under this program, which the System
 /// program owns. The system PDA is for what only a system account can do,
-/// such as `Transfer`, `Allocate` or `Assign`.
+/// such as `Transfer`, and it stays the System program's: see [`invoke`].
 ///
 /// It checks no signature. It requires the transaction's first `Advance` to
 /// come earlier and list every signer: `Advance` verified a signature from
@@ -146,6 +146,7 @@ impl<'a> Passthrough<'a> {
                     // 0 - The vector account.
                     0 => Authority {
                         address: *vector,
+                        system: false,
                         seeds: [
                             Seed::from(VECTOR_SEED),
                             Seed::from(&header.seed),
@@ -161,6 +162,7 @@ impl<'a> Passthrough<'a> {
                                 &[vector.as_ref(), bump],
                                 &crate::ID,
                             )?,
+                            system: true,
                             seeds: [
                                 Seed::from(&[]),
                                 Seed::from(vector.as_ref()),
@@ -213,11 +215,17 @@ impl<'a> Passthrough<'a> {
 /// copy of the account's header.
 struct Authority<'a> {
     address: Address,
+    /// Whether it is a system PDA, rather than a vector account.
+    system: bool,
     seeds: [Seed<'a>; 3],
 }
 
 /// Invokes one instruction, each authority signing wherever it appears: at
 /// most `MAX_STATIC_CPI_ACCOUNTS` (64) accounts, all on the stack.
+///
+/// Afterwards each system PDA is still the System program's, which assigns
+/// one to any program if asked. A vector account needs no such check: only
+/// this program can change its owner.
 #[inline(never)]
 fn invoke(
     program: &AccountView,
@@ -258,7 +266,17 @@ fn invoke(
         },
         accounts,
         signers,
-    )
+    )?;
+    let given_away = accounts.iter().any(|account| {
+        authorities
+            .iter()
+            .any(|authority| authority.system && named(authority, account))
+            && !account.owned_by(&pinocchio_system::ID)
+    });
+    if given_away {
+        return Err(ProgramError::IllegalOwner);
+    }
+    Ok(())
 }
 
 /// The call itself. pinocchio lays its accounts out on the stack, so this

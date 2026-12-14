@@ -6,9 +6,9 @@ use mollusk_svm::{
 };
 use solana_account::Account;
 use solana_address::Address;
-use solana_instruction::Instruction;
+use solana_instruction::{error::InstructionError, Instruction};
 use solana_program_error::ProgramError;
-use solana_system_interface::instruction::transfer;
+use solana_system_interface::instruction::{assign, transfer};
 use vector_signer::{create_withdraw_instruction, execute, Options, VectorError, VectorSigner};
 
 use crate::common::{
@@ -128,6 +128,38 @@ fn system_passthrough_signs_as_the_system_pda() {
     let (result, accounts) = world.run(vec![wrong], 0);
     assert!(matches!(result, TransactionProgramResult::Failure(2, _)));
     assert_eq!(World::lamports(&accounts, &other), 1_000_000);
+}
+
+/// The system PDA stays the System program's. The System program assigns it
+/// to any program if asked, this one included, so `Passthrough` refuses it
+/// afterwards. The vector account is Vector's, so the runtime refuses the
+/// System program's change of its owner. Each leaves both where they were.
+#[test]
+fn passthrough_keeps_the_system_pda_the_system_programs() {
+    let world = World::new();
+    let thief = Address::new_unique();
+    for (account, owner, refused) in [
+        (
+            world.system,
+            thief,
+            TransactionProgramResult::Failure(2, ProgramError::IllegalOwner),
+        ),
+        (
+            world.system,
+            vector_signer::ID,
+            TransactionProgramResult::Failure(2, ProgramError::IllegalOwner),
+        ),
+        (
+            world.vector,
+            thief,
+            TransactionProgramResult::UnknownError(2, InstructionError::ModifiedProgramId),
+        ),
+    ] {
+        let given = world.passthrough(&[assign(&account, &owner)]);
+        let (result, accounts) = world.run(vec![given], 0);
+        assert_eq!(result, refused);
+        assert_eq!(accounts, world.accounts);
+    }
 }
 
 #[test]
