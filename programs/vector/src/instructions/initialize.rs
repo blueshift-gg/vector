@@ -6,7 +6,7 @@ use pinocchio::{
     error::ProgramError,
     AccountView, Address, ProgramResult,
 };
-use pinocchio_system::create_program_account_with_minimum_balance_signed;
+use pinocchio_system::instructions::CreateAccountAllowPrefund;
 use solana_nostd_sha256::hashv;
 
 use crate::{
@@ -139,23 +139,21 @@ impl<'a> Initialize<'a> {
             return Err(ProgramError::InvalidSeeds);
         }
 
-        // Anyone can send lamports to the address before the account exists,
-        // and a plain `CreateAccount` refuses an address that holds any. This
-        // call funds only the shortfall. It still fails on an account that
-        // has data.
+        // Anyone can send lamports to the address before the account exists:
+        // this funds only the shortfall. It fails on an account with data.
         let seeds = [
             Seed::from(VECTOR_SEED),
             Seed::from(&seed),
             Seed::from(from_ref(&bump)),
         ];
-        create_program_account_with_minimum_balance_signed(
-            self.vector,
-            VectorAccount::HEADER_LEN + self.key.len(),
-            &crate::ID,
+        CreateAccountAllowPrefund::with_minimum_balance(
             self.payer,
+            self.vector,
+            (VectorAccount::HEADER_LEN + self.key.len()) as u64,
+            &crate::ID,
             None,
-            &[Signer::from(&seeds)],
-        )?;
+        )?
+        .invoke_signed(&[Signer::from(&seeds)])?;
 
         // Writes the key and the rest of the header.
 

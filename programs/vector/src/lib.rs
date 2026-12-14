@@ -19,7 +19,7 @@ pub use instructions::*;
 
 pub mod state;
 
-pinocchio::program_entrypoint!(process_instruction);
+pinocchio::program_entrypoint_with_r2!(process_instruction);
 // Nothing allocates: every buffer is on the stack. An allocation panics.
 pinocchio::no_allocator!();
 pinocchio::nostd_panic_handler!();
