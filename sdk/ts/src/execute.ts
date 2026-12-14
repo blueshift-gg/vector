@@ -200,7 +200,8 @@ export function prepare(params: ExecuteParams): Prepared {
  *
  * Accounts: `[instructions sysvar, vector..., {program, accounts...}...]`.
  * Data: `[VectorInstruction.Passthrough, signers (u8), system (u8)...,
- * instructions (u8), {accounts (u8), data length (u16 LE), data}...]`.
+ * instructions (u8), {accounts (u8), signer mask (u64 LE), data length
+ * (u16 LE), data}...]`. Bit `i` of the mask: account `i` signs.
  */
 function passthrough(
   signers: Approval[],
@@ -249,7 +250,12 @@ function passthrough(
         ...acting.map(({ system }) => system),
         instructions.length
       ),
-      ...instructions.flatMap((ix) => [Uint8Array.of(ix.keys.length), u16(ix.data.length), ix.data])
+      ...instructions.flatMap((ix) => [
+        Uint8Array.of(ix.keys.length),
+        u64(ix.keys.reduce((mask, key, i) => mask | (BigInt(key.isSigner) << BigInt(i)), 0n)),
+        u16(ix.data.length),
+        ix.data,
+      ])
     ),
   });
 }
@@ -257,3 +263,9 @@ function passthrough(
 const readonly = (pubkey: PublicKey) => ({ pubkey, isSigner: false, isWritable: false });
 
 const u16 = (value: number) => Uint8Array.of(value & 0xff, value >> 8);
+
+const u64 = (value: bigint) => {
+  const bytes = new Uint8Array(8);
+  view(bytes).setBigUint64(0, value, true);
+  return bytes;
+};

@@ -26,7 +26,7 @@ test("XMSS account and rotation message match Rust", async () => {
     });
   const { instructions, nextNonce } = await run();
   expect(Buffer.from(nextNonce).toString("hex")).toBe(
-    "7e8c0a5f9ae276bee3f044745a52240452a8f4aeeca2fdf8598780e3d84ee4f4"
+    "75ca94f0b1e19efe1624b8af2b1deb9d4d3ce7de8c2f13a46a29c6afd15ab0c0"
   );
 
   // The Verify names the message and carries the next key and the

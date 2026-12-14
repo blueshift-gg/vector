@@ -303,6 +303,15 @@
                   },
                   {
                     "kind": "structFieldTypeNode",
+                    "name": "signerMask",
+                    "type": {
+                      "kind": "numberTypeNode",
+                      "format": "u64",
+                      "endian": "le"
+                    }
+                  },
+                  {
+                    "kind": "structFieldTypeNode",
                     "name": "data",
                     "type": {
                       "kind": "sizePrefixTypeNode",

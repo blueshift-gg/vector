@@ -56,7 +56,7 @@ pub enum VectorInstruction {
         feature = "idl",
         codama(account(name = "instructions_sysvar", default_value = sysvar("instructions"))),
         codama(argument("signers", array(boolean, prefixed_count(number(u8))), docs = "How each signer signs: 0 as its vector account, 1 as its system PDA")),
-        codama(argument("instructions", array(struct(field("account_count", number(u8)), field("data", size_prefix(bytes, number(u16)))), prefixed_count(number(u8))))),
+        codama(argument("instructions", array(struct(field("account_count", number(u8)), field("signer_mask", number(u64)), field("data", size_prefix(bytes, number(u16)))), prefixed_count(number(u8))))),
         codama(remaining_accounts(argument("accounts"), docs = "Each signer's vector account; then for each instruction, its program and its accounts")),
     )]
     Passthrough,

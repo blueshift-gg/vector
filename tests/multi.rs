@@ -272,6 +272,8 @@ fn advance_errors() {
     outer.accounts.extend(called.accounts.iter().cloned());
     outer.data.truncate(4);
     outer.data.push(called.accounts.len() as u8);
+    // No account of the `Advance` signs.
+    outer.data.extend_from_slice(&0u64.to_le_bytes());
     outer
         .data
         .extend_from_slice(&(called.data.len() as u16).to_le_bytes());

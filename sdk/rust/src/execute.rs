@@ -263,7 +263,8 @@ pub fn prepare(
 ///
 /// Accounts: `[instructions sysvar, vector..., {program, accounts...}...]`.
 /// Data: `[VectorInstruction::Passthrough, signers (u8), system (u8)...,
-/// instructions (u8), {accounts (u8), data length (u16 LE), data}...]`.
+/// instructions (u8), {accounts (u8), signer mask (u64 LE), data length
+/// (u16 LE), data}...]`. Bit `i` of the mask: account `i` signs.
 fn passthrough(
     signers: &[Approval],
     instructions: &[Instruction],
@@ -305,7 +306,11 @@ fn passthrough(
             meta.is_signer &= !acting.iter().any(|(_, signs_as)| signs_as == &meta.pubkey);
             meta
         }));
+        let signer_mask = (ix.accounts.iter().enumerate()).fold(0u64, |mask, (i, meta)| {
+            mask | u64::from(meta.is_signer) << i
+        });
         data.push(ix.accounts.len() as u8);
+        data.extend_from_slice(&signer_mask.to_le_bytes());
         data.extend_from_slice(&len.to_le_bytes());
         data.extend_from_slice(&ix.data);
     }

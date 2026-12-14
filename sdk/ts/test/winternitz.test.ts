@@ -26,7 +26,7 @@ test("Winternitz account and rotation message match Rust", async () => {
     });
   const { instructions, nextNonce } = await run();
   expect(Buffer.from(nextNonce).toString("hex")).toBe(
-    "b7a9896530a7a7cb3e793db1465816fdeb559165f8de82dc8bedfd97ff498d12"
+    "44aa98ba906b59249f759aa3bee12a748d24cb711ca99a6f6b1e9006d1ac1a3b"
   );
 
   // The Verify names the message and carries the next key and the
