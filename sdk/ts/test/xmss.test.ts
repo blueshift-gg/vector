@@ -3,8 +3,8 @@ import { PublicKey } from "@solana/web3.js";
 import { createWithdrawInstruction, execute, initialize } from "../src/index.js";
 import { XMSS, xmssNextKey, xmssSigner } from "../src/schemes/xmss.js";
 
-// The address and the message are as the Rust SDK makes them.
-test("XMSS account and rotation message match Rust", async () => {
+// The address and the digest are as the Rust SDK makes them.
+test("XMSS account and rotation digest match Rust", async () => {
   const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
   const nextKey = xmssNextKey(new Uint8Array(41).fill(7), 0);
   const signature = new Uint8Array(1037).fill(5);
@@ -26,10 +26,10 @@ test("XMSS account and rotation message match Rust", async () => {
     });
   const { instructions, nextNonce } = await run();
   expect(Buffer.from(nextNonce).toString("hex")).toBe(
-    "75ca94f0b1e19efe1624b8af2b1deb9d4d3ce7de8c2f13a46a29c6afd15ab0c0"
+    "ad1c54b99bb88fe46910d27363b786c584d75987a4fd5188f476f377c6940d80"
   );
 
-  // The Verify names the message and carries the next key and the
+  // The Verify names the digest and carries the next key and the
   // signature; the advance only the expiry (u64 LE, here never).
   const [verify, advance] = instructions;
   expect(verify.programId.equals(XMSS)).toBe(true);

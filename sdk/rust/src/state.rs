@@ -27,7 +27,7 @@ pub struct VectorAccount {
     /// What the next signature must be made over.
     ///
     /// It is a SHA-256: of the seed and a slot hash at first, then of each
-    /// advance's message. It is zero until `Initialize` has finished writing
+    /// advance's digest. It is zero until `Initialize` has finished writing
     /// the identity.
     pub nonce: [u8; 32],
 

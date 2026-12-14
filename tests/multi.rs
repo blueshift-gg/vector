@@ -1,4 +1,4 @@
-//! Several signers in one `Advance`. Each signs the same message: the
+//! Several signers in one `Advance`. Each signs the same digest: the
 //! transaction without the `Verify`s, which hold the signatures.
 
 use ed25519_dalek::SigningKey;
@@ -62,7 +62,7 @@ impl World {
 
     /// Alice and Bob sign one `Advance`; each then withdraws from their own
     /// account. Returns the transaction, `[Alice's Verify, Bob's Verify,
-    /// Advance, withdraw, withdraw]`, and its message.
+    /// Advance, withdraw, withdraw]`, and its digest.
     fn alice_and_bob(&self) -> (Vec<Instruction>, [u8; 32]) {
         self.alice_and_bob_until(u64::MAX)
     }
@@ -113,7 +113,7 @@ impl World {
 #[test]
 fn two_schemes_sign_one_advance() {
     let world = World::new();
-    let (transaction, message) = world.alice_and_bob();
+    let (transaction, digest) = world.alice_and_bob();
     let (result, after) = world.run(&transaction, &world.accounts);
     assert_eq!(result, TransactionProgramResult::Success);
 
@@ -122,21 +122,21 @@ fn two_schemes_sign_one_advance() {
     let bob = ed25519_pubkey(&world.bob);
     let (alice_vector, _) = find_vector_pda(&ED25519, &alice);
     let (bob_vector, _) = find_vector_pda(&ED25519, &bob);
-    // Both accounts' next nonce is the one message both signed.
+    // Both accounts' next nonce is the one digest both signed.
     assert_eq!(
         account(&alice_vector).data,
-        expected_advanced_data(message, &ED25519, &alice, &alice)
+        expected_advanced_data(digest, &ED25519, &alice, &alice)
     );
     assert_eq!(
         account(&bob_vector).data,
-        expected_advanced_data(message, &ED25519, &bob, &bob)
+        expected_advanced_data(digest, &ED25519, &bob, &bob)
     );
     assert_eq!(account(&alice_vector).lamports, FUNDS - 1_000_000_000);
     assert_eq!(account(&bob_vector).lamports, FUNDS - 2_000_000_000);
     assert_eq!(account(&world.receiver).lamports, 1_000_000 + 3_000_000_000);
 
     // Both nonces moved, so the same transaction cannot land twice: the
-    // signatures are over a message of the nonces the accounts held.
+    // signatures are over a digest of the nonces the accounts held.
     let (replay, _) = world.run(&transaction, &after);
     assert_eq!(
         replay,
@@ -144,9 +144,9 @@ fn two_schemes_sign_one_advance() {
     );
 }
 
-/// The message takes in every signer's nonce. Once Alice's moves, in a
+/// The digest takes in every signer's nonce. Once Alice's moves, in a
 /// transaction of her own, the one she and Bob signed is void for both:
-/// Bob's nonce has not moved, and his signature is over a message that is
+/// Bob's nonce has not moved, and his signature is over a digest that is
 /// no longer this transaction's.
 #[test]
 fn one_signers_nonce_moving_voids_the_transaction_for_every_signer() {
@@ -164,9 +164,9 @@ fn one_signers_nonce_moving_voids_the_transaction_for_every_signer() {
     assert_eq!(after, moved);
 }
 
-/// The message covers every instruction but the `Verify`s, and of each
-/// `Verify` all but its signature; a `Verify` is on that message and its
-/// signer's account, and its signature only verifies as it is. So no
+/// The digest covers the whole instructions sysvar but, in each `Verify`,
+/// the digest's address and the signature; a `Verify` is on that digest and
+/// its signer's account, and its signature only verifies as it is. So no
 /// single change to the transaction survives.
 #[test]
 fn every_change_to_the_transaction_is_rejected() {

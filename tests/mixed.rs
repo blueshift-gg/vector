@@ -1,5 +1,5 @@
 //! Signers of different verifiers in one `Advance`: each `Verify` runs in a
-//! program of its own, and all of them name the one message.
+//! program of its own, and all of them name the one digest.
 
 use fips204::{
     ml_dsa_44,
@@ -19,8 +19,8 @@ use vector_signer::{create_withdraw_instruction, execute, signed, Options, Vecto
 
 use crate::common::{advance, build_vector_account, mollusk, process_transaction, stored, NONCE};
 use crate::keys::{
-    ed25519, ed25519_pubkey, falcon512_identity, ED25519, FALCON512, FALCON512_SIGNATURE_LEN,
-    MLDSA44, MLDSA44_IDENTITY_LEN,
+    ed25519, ed25519_pubkey, falcon512_identity, signature_len, ED25519, FALCON512,
+    FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN,
 };
 
 type Accounts = Vec<(Address, Account)>;
@@ -53,8 +53,8 @@ impl World {
     }
 
     fn signer(&self) -> VectorSigner<'_> {
-        VectorSigner::new(MLDSA44, &self.identity, |message| {
-            Ok(self.sk.try_sign(&signed(message), &[]).unwrap().to_vec())
+        VectorSigner::new(MLDSA44, &self.identity, signature_len(&MLDSA44), |digest| {
+            Ok(self.sk.try_sign(&signed(digest), &[]).unwrap().to_vec())
         })
         .with_identity_len(MLDSA44_IDENTITY_LEN)
     }
@@ -65,20 +65,25 @@ impl World {
 fn falcon512_signer() -> (VectorSigner<'static>, Vec<u8>) {
     let (pk, sk) = falcon512::keypair();
     let identity = falcon512_identity(pk.as_bytes().try_into().unwrap()).to_vec();
-    let signer = VectorSigner::new(FALCON512, &identity, move |message| {
-        let mut signature = falcon512::detached_sign(&signed(message), &sk)
-            .as_bytes()
-            .to_vec();
-        signature.resize(FALCON512_SIGNATURE_LEN, 0);
-        Ok(signature)
-    });
+    let signer = VectorSigner::new(
+        FALCON512,
+        &identity,
+        FALCON512_SIGNATURE_LEN,
+        move |digest| {
+            let mut signature = falcon512::detached_sign(&signed(digest), &sk)
+                .as_bytes()
+                .to_vec();
+            signature.resize(FALCON512_SIGNATURE_LEN, 0);
+            Ok(signature)
+        },
+    );
     (signer, identity)
 }
 
 /// The account and an Ed25519 account sign one `Advance`, and one
 /// `Passthrough` withdraws from both. Returns the accounts, the transaction
 /// `[ML-DSA-44 Verify, Ed25519 Verify, Advance, Passthrough]`, and its
-/// message.
+/// digest.
 fn with_ed25519(world: &World) -> (Accounts, Vec<Instruction>, [u8; 32]) {
     let key = ed25519_dalek::SigningKey::from_bytes(&[1; 32]);
     let identity = ed25519_pubkey(&key);
@@ -110,11 +115,11 @@ fn with_ed25519(world: &World) -> (Accounts, Vec<Instruction>, [u8; 32]) {
 }
 
 /// Two schemes, two verifier programs, one `Advance`: each `Verify` names
-/// the same message, each key signed it, and each account moves to it.
+/// the same digest, each key signed it, and each account moves to it.
 #[test]
 fn mldsa44_and_ed25519_sign_one_advance() {
     let world = World::new();
-    let (accounts, transaction, message) = with_ed25519(&world);
+    let (accounts, transaction, digest) = with_ed25519(&world);
     assert_eq!(transaction[0].accounts[1], transaction[1].accounts[1]);
 
     let landed = process_transaction(&world.mollusk, &transaction, &accounts, &[]);
@@ -129,14 +134,14 @@ fn mldsa44_and_ed25519_sign_one_advance() {
     let [mldsa44, ed25519, receiver] = &landed.resulting_accounts[..] else {
         panic!("three accounts");
     };
-    assert_eq!(transaction[0].accounts[1].pubkey.to_bytes(), message);
-    assert_eq!(mldsa44.1.data[..32], message);
-    assert_eq!(ed25519.1.data[..32], message);
+    assert_eq!(transaction[0].accounts[1].pubkey.to_bytes(), digest);
+    assert_eq!(mldsa44.1.data[..32], digest);
+    assert_eq!(ed25519.1.data[..32], digest);
     assert_eq!(mldsa44.1.lamports, accounts[0].1.lamports - 1_000_000_000);
     assert_eq!(ed25519.1.lamports, FUNDS - 2_000_000_000);
     assert_eq!(receiver.1.lamports, 1_000_000 + 3_000_000_000);
 
-    // Both nonces moved: both signatures still verify, over a message of
+    // Both nonces moved: both signatures still verify, over a digest of
     // the old ones, and the `Advance` refuses it.
     let replayed = process_transaction(
         &world.mollusk,
@@ -210,17 +215,17 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
     });
 
     let executed = advance(&mut [alice.at(NONCE), bob.at(NONCE), carol.at(NONCE)], &[]);
-    let message = executed.next_nonce;
+    let digest = executed.next_nonce;
     let [alices, bobs, carols, advance] = &executed.instructions[..] else {
         panic!("one Verify for each signer, then the advance");
     };
 
     let mut checks = vec![Check::success()];
-    // Every account moves to the one message.
+    // Every account moves to the one digest.
     checks.extend(
         accounts
             .iter()
-            .map(|(vector, _)| Check::account(vector).data_slice(0, &message).build()),
+            .map(|(vector, _)| Check::account(vector).data_slice(0, &digest).build()),
     );
     process_transaction(
         &mollusk,

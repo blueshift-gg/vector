@@ -6,15 +6,15 @@ import { findSystemPda, findVectorPda } from "./address.js";
 import { concatBytes, sha256 } from "./bytes.js";
 
 /**
- * What a key signs for a transaction's `message`: `"vector:" || message`,
- * never the message alone, so a signature made for some other purpose over 32
+ * What a key signs for a transaction's `digest`: `"vector:" || digest`,
+ * never the digest alone, so a signature made for some other purpose over 32
  * bytes (a login challenge, say) is not an authorization.
  */
-export const signed = (message: Uint8Array): Uint8Array =>
-  concatBytes(new TextEncoder().encode("vector:"), message);
+export const signed = (digest: Uint8Array): Uint8Array =>
+  concatBytes(new TextEncoder().encode("vector:"), digest);
 
 /** The SHA-256 of {@link signed}: what a scheme that signs 32 bytes signs. */
-export const signedHash = (message: Uint8Array): Uint8Array => sha256(signed(message));
+export const signedHash = (digest: Uint8Array): Uint8Array => sha256(signed(digest));
 
 /** Signs bytes: a local key, a wallet, or a device that answers later. */
 export type SignBytes = (bytes: Uint8Array) => Uint8Array | Promise<Uint8Array>;
@@ -41,18 +41,22 @@ export interface VectorSigner {
   readonly identityLength: number;
   /** What the account stores next, for a key that rotates. Empty for one that does not. */
   readonly nextKey: Uint8Array;
-  /** Sign a transaction's message: the signature as the verifier reads it. */
+  /** Length of its signatures: the digest covers it. */
+  readonly signatureLength: number;
+  /** Sign a transaction's digest: the signature as the verifier reads it. */
   readonly sign: SignBytes;
 }
 
 /**
  * The signer of a key of any verifier, for one that has no client here.
- * `sign` signs a transaction's message as the verifier checks it: most are
+ * `sign` signs a transaction's digest as the verifier checks it: most are
  * over {@link signed} of it.
  */
 export function vectorSigner(key: {
   verifier: PublicKey;
   identity: Uint8Array;
+  /** Length of its signatures: the digest covers it. */
+  signatureLength: number;
   sign: SignBytes;
   /** Default: that of `identity`, for a verifier that adds nothing to it. */
   identityLength?: number;

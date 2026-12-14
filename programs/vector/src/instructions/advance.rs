@@ -4,7 +4,8 @@ use pinocchio::{
     AccountView, ProgramResult,
 };
 use solana_nostd_sha256::hashv;
-use vector_interface::Entry;
+use vector_interface::{signed_parts, Entry};
+use vector_signer::MAX_PASSTHROUGH_SIGNERS;
 
 use crate::{
     instructions::{
@@ -29,12 +30,14 @@ pub const VALID_UNTIL_LEN: usize = 8;
 /// describes, and only the nonce account moves.
 ///
 /// > Check the slot is not past `valid_until`
-/// > `m = SHA256(the transaction's instructions, without the Verifys)`
+/// > `transaction = SHA256(the instructions sysvar, but each Verify's digest
+/// >   address and signature)` (see [`signed_parts`])
 /// > For each signer, check that its `Verify` is of its verifier, on its
-/// >   account and on the one message. Then
-/// >   `m = SHA256(m || its nonce || its Verify's data without the signature)`,
-/// >   and store the message as its next nonce, and its next key if it sent one
-/// > Check that `m` is the message every signer signed, or fail the transaction
+/// >   account and on the one digest. Store the digest as its next nonce, and
+/// >   its next key if it sent one
+/// > `digest = transaction`, then `digest = SHA256(digest || nonce)` for each
+/// >   signer's nonce
+/// > Check that this is the digest every signer signed, or fail the transaction
 ///
 /// Accounts:
 ///
@@ -45,7 +48,7 @@ pub const VALID_UNTIL_LEN: usize = 8;
 /// Parameters:
 ///
 /// - valid_until: u64 LE, the last slot the transaction may land in, for
-///   every signer; `u64::MAX` for none. The message covers it
+///   every signer; `u64::MAX` for none. The digest covers it
 ///
 /// Account Checks:
 /// - Vector: at least one, each a vector account, each listed once
@@ -113,11 +116,14 @@ impl<'a> Advance<'a> {
         if signers > index {
             return Err(ProgramError::MissingRequiredSignature);
         }
+        if signers > MAX_PASSTHROUGH_SIGNERS {
+            return Err(ProgramError::InvalidArgument);
+        }
         // Note: The subtraction cannot underflow, since `signers` is at most
         // `index`.
         let mut verify = index - signers;
 
-        // Reads the message every `Verify` names, from the first. It is only a
+        // Reads the digest every `Verify` names, from the first. It is only a
         // claim until the hash below is complete and equal to it. The accounts
         // are written before that comparison: if it fails, the transaction fails
         // and none of those writes is kept.
@@ -127,13 +133,24 @@ impl<'a> Advance<'a> {
             .key
             .to_bytes();
 
-        // Hashes the transaction, without the `Verify`s.
+        // What the digest hashes: the instructions sysvar up to the first
+        // `Verify`, two parts of each (see `signed_parts`), and from this
+        // instruction on; then each signer's nonce. A `Verify`'s parts are
+        // known once its signer's identity is: its signature starts after it.
 
         let sysvar = self.instructions_sysvar.try_borrow()?;
-        let Some(transaction) = without_verifies(&sysvar, verify, index) else {
+        let first = verify;
+        let mut parts: [&[u8]; 2 + 2 * MAX_PASSTHROUGH_SIGNERS] =
+            [&[]; 2 + 2 * MAX_PASSTHROUGH_SIGNERS];
+        let mut nonces = [[0; 32]; MAX_PASSTHROUGH_SIGNERS];
+        let (Some(before), Some(after)) = (
+            start(&sysvar, first).and_then(|end| sysvar.get(..end)),
+            start(&sysvar, index).and_then(|from| sysvar.get(from..)),
+        ) else {
             return Err(ProgramError::InvalidInstructionData);
         };
-        let mut message = hashv(&transaction);
+        parts[0] = before;
+        parts[1 + 2 * signers] = after;
 
         // Validates and advances each signer.
 
@@ -173,12 +190,15 @@ impl<'a> Advance<'a> {
             let (header, identity) =
                 unsafe { VectorAccount::load_mut(vector.borrow_unchecked_mut())? };
 
-            // Validates this signer's `Verify`. The `Verify`s are not part of
-            // what is hashed, so each part of one is either checked here or
-            // hashed below. Accounts after the first two are the verifier's own
-            // business.
+            // Validates this signer's `Verify`: that the account's verifier
+            // checked a signature of it over the digest. The rest of it is
+            // hashed.
 
             let verified = instructions.load_instruction_at(verify)?;
+            let signer = verify - first;
+            let bytes = start(&sysvar, verify)
+                .zip(start(&sysvar, verify + 1))
+                .and_then(|(from, end)| sysvar.get(from..end));
             verify += 1;
 
             // It is an instruction of this account's verifier.
@@ -189,12 +209,11 @@ impl<'a> Advance<'a> {
             if !is_account(&verified, 0, &address) {
                 return Err(ProgramError::MissingRequiredSignature);
             }
-            // Its second account is the message. The writable flag is not
-            // hashed, so it must be off.
+            // Its second account is the digest.
             let Ok(account) = verified.get_instruction_account_at(1) else {
                 return Err(ProgramError::MissingRequiredSignature);
             };
-            if account.key.as_array() != &named || account.is_writable() {
+            if account.key.as_array() != &named {
                 return Err(ProgramError::MissingRequiredSignature);
             }
 
@@ -221,14 +240,14 @@ impl<'a> Advance<'a> {
                 None => (header.nonce, &mut header.nonce),
             };
 
-            // Hashes in that nonce and the `Verify`'s data without the
-            // signature. A next key is part of that data, so the message covers
-            // it.
-            //
-            // Note: The subtraction cannot underflow, since the signature is a
-            // part of `data`.
-            let signed = &data[..data.len() - entry.signature.len()];
-            message = hashv(&[&message, &nonce, signed]);
+            // Keeps its `Verify`'s signed parts, and that nonce.
+            let Some([head, tail]) =
+                bytes.and_then(|bytes| signed_parts(bytes, entry.signature.len()))
+            else {
+                return Err(ProgramError::InvalidInstructionData);
+            };
+            [parts[1 + 2 * signer], parts[2 + 2 * signer]] = [head, tail];
+            nonces[signer] = nonce;
 
             // Stores the next key, if one was sent, and the next nonce.
 
@@ -240,9 +259,14 @@ impl<'a> Advance<'a> {
             *next = named;
         }
 
-        // Validates that the hash is the message every signer signed.
+        // Validates that the hash is the digest every signer signed.
 
-        if message != named {
+        let transaction = hashv(&parts[..2 + 2 * signers]);
+        let mut digest = transaction;
+        for nonce in &nonces[..signers] {
+            digest = hashv(&[&digest, nonce]);
+        }
+        if digest != named {
             return Err(ProgramError::MissingRequiredSignature);
         }
 
@@ -250,20 +274,11 @@ impl<'a> Advance<'a> {
     }
 }
 
-/// Returns the transaction as the instructions sysvar holds it, without the
-/// instructions from `first_verify` up to `advance`.
-///
-/// The sysvar starts with the number of instructions and the offset of each
-/// (u16 LE each). The instructions follow, and the index of the one that is
-/// running comes last. So the two parts are: from the first instruction up to
-/// the first `Verify`, and from `advance` to the end.
-fn without_verifies(sysvar: &[u8], first_verify: usize, advance: usize) -> Option<[&[u8]; 2]> {
-    let start = |index: usize| {
-        let offset = sysvar.get(2 + 2 * index..)?.first_chunk()?;
-        Some(usize::from(u16::from_le_bytes(*offset)))
-    };
-    Some([
-        sysvar.get(start(0)?..start(first_verify)?)?,
-        sysvar.get(start(advance)?..)?,
-    ])
+/// Returns where the instruction at `index` starts in the instructions
+/// sysvar: after the number of instructions, the offset of each (u16 LE
+/// each). The instructions follow, and the index of the running one comes
+/// last.
+fn start(sysvar: &[u8], index: usize) -> Option<usize> {
+    let offset = sysvar.get(2 + 2 * index..)?.first_chunk()?;
+    Some(usize::from(u16::from_le_bytes(*offset)))
 }

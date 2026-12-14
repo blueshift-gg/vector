@@ -121,7 +121,7 @@ fn nothing_to_run_moves_the_nonce() {
 fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     let asked = RefCell::new(vec![]);
     let fake = |name: &'static str, next_key: &[u8], refuses: bool| {
-        VectorSigner::new(ED25519, name.as_bytes(), {
+        VectorSigner::new(ED25519, name.as_bytes(), 64, {
             let asked = &asked;
             move |_| {
                 asked.borrow_mut().push(name);
@@ -170,7 +170,8 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
 /// the other's key that cannot sign, and one of them puts both signatures in.
 #[test]
 fn keys_on_separate_machines_sign_one_transaction() {
-    let absent = |seed| VectorSigner::new(ED25519, &ed25519_pubkey(&key(seed)), |_| unreachable!());
+    let absent =
+        |seed| VectorSigner::new(ED25519, &ed25519_pubkey(&key(seed)), 64, |_| unreachable!());
     let (payer, receiver) = (Address::new_unique(), Address::new_unique());
     let (mut one, mut two) = (ed25519(&key(1)), ed25519(&key(2)));
     let withdraw = [create_withdraw_instruction(&one.address(), &receiver, 1)];
@@ -179,10 +180,10 @@ fn keys_on_separate_machines_sign_one_transaction() {
 
     let first = prepared(&[one.at(NONCE), absent(2).at(NONCE)]);
     let second = prepared(&[absent(1).at(NONCE), two.at(NONCE)]);
-    assert_eq!(first.message, second.message);
+    assert_eq!(first.digest, second.digest);
     let signatures = [
-        one.sign(&first.message).unwrap(),
-        two.sign(&second.message).unwrap(),
+        one.sign(&first.digest).unwrap(),
+        two.sign(&second.digest).unwrap(),
     ];
     first.clone().finish(&signatures[..1]).unwrap_err();
     let mut world = [accounts(&key(1)), accounts(&key(2))].concat();

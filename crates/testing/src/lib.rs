@@ -55,16 +55,19 @@ pub fn passthrough(signers: &[Approval], instructions: &[Instruction]) -> Instru
 
 /// The transaction that runs `instructions` as the account of `verifier` and
 /// `identity`, at `nonce`, for a test that signs it by hand, or badly: see
-/// [`Prepared::finish`]. An empty `next_key` is none.
+/// [`Prepared::finish`]. An empty `next_key` is none. The digest covers
+/// `signature_len`, the length of the signature to come.
 pub fn unsigned(
     verifier: &Address,
     identity: &[u8],
+    signature_len: usize,
     next_key: &[u8],
     nonce: [u8; 32],
     instructions: &[Instruction],
 ) -> Prepared {
     let mut signer =
-        VectorSigner::new(*verifier, identity, |_| Err("no key".into())).with_next_key(next_key);
+        VectorSigner::new(*verifier, identity, signature_len, |_| Err("no key".into()))
+            .with_next_key(next_key);
     let payer = Address::new_unique();
     prepare(
         &[signer.at(nonce)],
@@ -75,7 +78,7 @@ pub fn unsigned(
     .unwrap()
 }
 
-/// Initial nonce used for advance/close messages across the suite.
+/// Initial nonce used for advance/close digests across the suite.
 pub const NONCE: [u8; 32] = [0xff; 32];
 
 /// Rent of a small account, for the tests that only need some.
@@ -136,7 +139,7 @@ pub fn account_len(identity: &[u8]) -> usize {
 /// instructions sysvar then holds all of them with message-level flags, as
 /// on a cluster; Mollusk's instruction chains give each instruction a sysvar
 /// of its own. The fee payer is an account of none of the instructions and
-/// is left out of the resulting accounts. So is the message a `Verify`
+/// is left out of the resulting accounts. So is the digest a `Verify`
 /// names, its second account: an address where no account is, which Mollusk
 /// still wants one for.
 pub fn process_transaction<'a>(
@@ -151,14 +154,14 @@ pub fn process_transaction<'a>(
     let given = accounts.len();
     for instruction in &instructions {
         let verify = instruction.program_id != PROGRAM_ID;
-        let message = instruction.accounts.get(1).map(|meta| meta.pubkey);
-        if let Some(message) = message
-            .filter(|message| verify && accounts.iter().all(|(address, _)| address != message))
+        let digest = instruction.accounts.get(1).map(|meta| meta.pubkey);
+        if let Some(digest) =
+            digest.filter(|digest| verify && accounts.iter().all(|(address, _)| address != digest))
         {
-            accounts.push((message, Account::default()));
+            accounts.push((digest, Account::default()));
         }
     }
-    let messages: Vec<Address> = accounts[given..].iter().map(|(key, _)| *key).collect();
+    let digests: Vec<Address> = accounts[given..].iter().map(|(key, _)| *key).collect();
     accounts.push((payer, Account::new(10_000_000_000, 0, &Address::default())));
     let mut result = mollusk.process_and_validate_transaction_instructions(
         &instructions,
@@ -168,7 +171,7 @@ pub fn process_transaction<'a>(
     );
     result
         .resulting_accounts
-        .retain(|(key, _)| *key != payer && !messages.contains(key));
+        .retain(|(key, _)| *key != payer && !digests.contains(key));
     result
 }
 
@@ -272,7 +275,7 @@ impl Key<'_> {
         println!("{} initialize: {units} CUs", self.name);
     }
 
-    /// An advance with nothing around it moves the nonce to its message.
+    /// An advance with nothing around it moves the nonce to its digest.
     pub fn advance_empty(mut self) {
         let (mollusk, vector, account) = self.vector(0);
         let executed = self.execute(&[], &[]);
@@ -292,7 +295,7 @@ impl Key<'_> {
         );
     }
 
-    /// The verifier refuses a signature of another message or of another
+    /// The verifier refuses a signature of another digest or of another
     /// length, a next key where the key stays and none where it rotates, and
     /// an account whose identity is not as long as it should be.
     pub fn refusals(mut self) {

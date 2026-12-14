@@ -3,6 +3,9 @@ import { PublicKey } from "@solana/web3.js";
 import { concatBytes, exactly, fits, view } from "../bytes.js";
 import { signedHash, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
 
+/** Length of an XMSS signature. */
+export const XMSS_SIGNATURE_LEN = 1037;
+
 /** Length of an XMSS public key. */
 export const XMSS_PUBLIC_KEY_LEN = 41;
 
@@ -38,7 +41,7 @@ export function xmssNextKey(publicKey: Uint8Array, nextLeaf: number): Uint8Array
  * `@blueshift-gg/solana-xmss/signer`, and never a copy of its key file. Bring
  * it up to the account's leaf first (`requireNextLeafAtLeast`). The signature
  * spends its leaf even if the transaction never lands: send the same one
- * again, and never sign another message with that leaf.
+ * again, and never sign another digest with that leaf.
  */
 export function xmssSigner(
   firstKey: Uint8Array,
@@ -47,9 +50,10 @@ export function xmssSigner(
 ): VectorSigner {
   return vectorSigner({
     verifier: XMSS,
+    signatureLength: XMSS_SIGNATURE_LEN,
     // The first key, with every leaf unused.
     identity: xmssNextKey(firstKey, 0),
     nextKey: exactly(XMSS_PUBLIC_KEY_LEN + 4, nextKey, "The next XMSS key and leaf"),
-    sign: (message) => sign(signedHash(message)),
+    sign: (digest) => sign(signedHash(digest)),
   });
 }

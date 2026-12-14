@@ -20,9 +20,8 @@ use crate::common::{
     account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
 };
 use crate::keys::{
-    ED25519, EIP191, FALCON512, FALCON512_IDENTITY_LEN, FALCON512_PUBLIC_KEY_LEN,
-    FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
-    XMSS_PUBLIC_KEY_LEN,
+    signature_len, ED25519, EIP191, FALCON512, FALCON512_IDENTITY_LEN, FALCON512_PUBLIC_KEY_LEN,
+    MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS, XMSS_PUBLIC_KEY_LEN,
 };
 
 const KEY: [u8; 32] = [7; 32];
@@ -40,7 +39,7 @@ const SCHEMES: [(&str, Address); 7] = [
 
 /// A signer with `KEY`. No signature of it is ever read.
 fn signer(verifier: &Address) -> VectorSigner<'static> {
-    VectorSigner::new(*verifier, &KEY, |_| Ok(vec![]))
+    VectorSigner::new(*verifier, &KEY, 0, |_| Ok(vec![]))
 }
 
 /// `Initialize` of `KEY` under `verifier`.
@@ -176,10 +175,15 @@ fn the_program_fixture_is_the_programs() {
         ("mldsa44IdentityLen", MLDSA44_IDENTITY_LEN),
         ("falcon512PublicKeyLen", FALCON512_PUBLIC_KEY_LEN),
         ("falcon512IdentityLen", FALCON512_IDENTITY_LEN),
-        ("falcon512SignatureLen", FALCON512_SIGNATURE_LEN),
         ("xmssPublicKeyLen", XMSS_PUBLIC_KEY_LEN),
     ]
+    .map(|(name, number)| (name.to_string(), number))
+    .into_iter()
+    .chain(
+        SCHEMES.map(|(name, verifier)| (format!("{name}SignatureLen"), signature_len(&verifier))),
+    )
     .map(|(name, number)| format!(r#"  "{name}": {number}"#))
+    .collect::<Vec<_>>()
     .join(",\n");
     let expected = format!("{{\n{numbers},\n  \"verifiers\": {{\n{verifiers}\n  }}\n}}\n");
     let fixture = std::fs::read_to_string(concat!(

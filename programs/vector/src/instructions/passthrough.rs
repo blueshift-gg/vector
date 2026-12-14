@@ -34,7 +34,7 @@ use crate::{
 /// come earlier and list every signer: `Advance` verified a signature from
 /// each account it lists, over the whole transaction, this instruction
 /// included. Only one `Advance` can succeed in a transaction, because each
-/// one's message would cover the other's signatures.
+/// one's digest would cover the other's signatures.
 ///
 /// > Find the first `Advance`, and check it lists each signer
 /// > Invoke each instruction, its accounts signing where its signer mask says

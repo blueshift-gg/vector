@@ -28,6 +28,22 @@ pub const XMSS: Address = Address::from_str_const("xmssJw63Hfa9EfEjaWf4ukGsBp2XN
 
 /// What an ML-DSA-44 account is created with, and what it holds once its
 /// verifier has added the key prepared.
+/// The length of a signature of `verifier`'s scheme: what a signer of it
+/// says, for the digest to cover.
+pub fn signature_len(verifier: &Address) -> usize {
+    match *verifier {
+        ED25519 => ed25519_dalek::SIGNATURE_LENGTH,
+        // r || s; EIP-191 adds the recovery id.
+        SECP256K1 => 64,
+        EIP191 => 65,
+        FALCON512 => FALCON512_SIGNATURE_LEN,
+        MLDSA44 => fips204::ml_dsa_44::SIG_LEN,
+        WINTERNITZ => solana_winternitz::SIGNATURE_LEN,
+        XMSS => solana_xmss::SIGNATURE_LEN,
+        _ => unreachable!("no verifier at {verifier}"),
+    }
+}
+
 pub const MLDSA44_PUBLIC_KEY_LEN: usize = 1_312;
 pub const MLDSA44_IDENTITY_LEN: usize = MLDSA44_PUBLIC_KEY_LEN + 20_544;
 
@@ -60,9 +76,12 @@ pub fn ed25519_pubkey(signing_key: &SigningKey) -> [u8; 32] {
 
 pub fn ed25519(key: &SigningKey) -> VectorSigner<'static> {
     let key = key.clone();
-    VectorSigner::new(ED25519, &ed25519_pubkey(&key), move |message| {
-        Ok(key.sign(&signed(message)).to_vec())
-    })
+    VectorSigner::new(
+        ED25519,
+        &ed25519_pubkey(&key),
+        signature_len(&ED25519),
+        move |digest| Ok(key.sign(&signed(digest)).to_vec()),
+    )
 }
 
 /// The identity of a plain secp256k1 key: its compressed point.
@@ -80,11 +99,11 @@ pub fn eip191_eth_address(signing_key: &Secp256k1SigningKey) -> [u8; 20] {
     hash[12..].try_into().expect("20 bytes")
 }
 
-/// What a wallet's `personal_sign` of `"vector:" || message` signs.
-pub fn eip191_envelope_hash(message: &[u8; 32]) -> [u8; 32] {
+/// What a wallet's `personal_sign` of `"vector:" || digest` signs.
+pub fn eip191_envelope_hash(digest: &[u8; 32]) -> [u8; 32] {
     Keccak256::new()
         .chain_update(b"\x19Ethereum Signed Message:\n39")
-        .chain_update(signed(message))
+        .chain_update(signed(digest))
         .finalize()
         .into()
 }

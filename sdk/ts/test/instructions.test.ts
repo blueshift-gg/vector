@@ -16,18 +16,18 @@ import {
 } from "../src/index.js";
 import { MAX_PASSTHROUGH_SIGNERS } from "../src/execute.js";
 import { MAX_PERMITTED_DATA_INCREASE } from "../src/signer.js";
-import { ED25519, ed25519Signer } from "../src/schemes/ed25519.js";
-import { EIP191 } from "../src/schemes/eip191.js";
+import { ED25519, ED25519_SIGNATURE_LEN, ed25519Signer } from "../src/schemes/ed25519.js";
+import { EIP191, EIP191_SIGNATURE_LEN } from "../src/schemes/eip191.js";
 import {
   FALCON512_IDENTITY_LEN,
   FALCON512_PUBLIC_KEY_LEN,
   FALCON512_SIGNATURE_LEN,
   FALCON512,
 } from "../src/schemes/falcon512.js";
-import { MLDSA44_IDENTITY_LEN, MLDSA44 } from "../src/schemes/mldsa44.js";
-import { SECP256K1 } from "../src/schemes/secp256k1.js";
-import { WINTERNITZ, winternitzSigner } from "../src/schemes/winternitz.js";
-import { XMSS_PUBLIC_KEY_LEN, XMSS, xmssNextKey } from "../src/schemes/xmss.js";
+import { MLDSA44_IDENTITY_LEN, MLDSA44_SIGNATURE_LEN, MLDSA44 } from "../src/schemes/mldsa44.js";
+import { SECP256K1, SECP256K1_SIGNATURE_LEN } from "../src/schemes/secp256k1.js";
+import { WINTERNITZ, WINTERNITZ_SIGNATURE_LEN, winternitzSigner } from "../src/schemes/winternitz.js";
+import { XMSS_PUBLIC_KEY_LEN, XMSS_SIGNATURE_LEN, XMSS, xmssNextKey } from "../src/schemes/xmss.js";
 
 const read = (path: string) =>
   JSON.parse(readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"));
@@ -55,8 +55,14 @@ test("the SDK's lengths and verifiers are the program's", () => {
     mldsa44IdentityLen: MLDSA44_IDENTITY_LEN,
     falcon512PublicKeyLen: FALCON512_PUBLIC_KEY_LEN,
     falcon512IdentityLen: FALCON512_IDENTITY_LEN,
-    falcon512SignatureLen: FALCON512_SIGNATURE_LEN,
     xmssPublicKeyLen: XMSS_PUBLIC_KEY_LEN,
+    ed25519SignatureLen: ED25519_SIGNATURE_LEN,
+    mldsa44SignatureLen: MLDSA44_SIGNATURE_LEN,
+    falcon512SignatureLen: FALCON512_SIGNATURE_LEN,
+    secp256k1SignatureLen: SECP256K1_SIGNATURE_LEN,
+    eip191SignatureLen: EIP191_SIGNATURE_LEN,
+    winternitzSignatureLen: WINTERNITZ_SIGNATURE_LEN,
+    xmssSignatureLen: XMSS_SIGNATURE_LEN,
     verifiers: Object.fromEntries(
       Object.entries({
         ed25519: ED25519,
@@ -105,6 +111,7 @@ test("a one-time key signs last, and nothing that does not check out", async () 
       verifier: ED25519,
       identity: new Uint8Array(32).fill(byte),
       nextKey,
+      signatureLength: 64,
       sign: () => {
         asked.push(name);
         if (refuses) throw new Error("refused");

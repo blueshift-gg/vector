@@ -32,7 +32,7 @@ declare_id!("vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV");
 #[cfg_attr(feature = "idl", derive(codama::CodamaInstructions))]
 #[repr(u8)]
 pub enum VectorInstruction {
-    /// Move the nonce of every signer to the message their keys signed. The
+    /// Move the nonce of every signer to the digest their keys signed. The
     /// `Verify` of each comes right before it, in the same order. The
     /// accounts are each signer's vector account, writable, followed by its
     /// nonce account if it signs over one, and then the instructions sysvar.
@@ -138,7 +138,7 @@ mod instructions;
 #[cfg(feature = "client")]
 mod signer;
 
-/// What a key signs: `"vector:" || message`.
+/// What a key signs: `"vector:" || digest`.
 #[cfg(feature = "client")]
 pub use vector_interface::signed;
 #[cfg(feature = "client")]

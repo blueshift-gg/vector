@@ -3,8 +3,8 @@ import { PublicKey } from "@solana/web3.js";
 import { createCloseInstruction, execute, initialize } from "../src/index.js";
 import { WINTERNITZ, winternitzSigner } from "../src/schemes/winternitz.js";
 
-// The address and the message are as the Rust SDK makes them.
-test("Winternitz account and rotation message match Rust", async () => {
+// The address and the digest are as the Rust SDK makes them.
+test("Winternitz account and rotation digest match Rust", async () => {
   const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
   const nextKey = new Uint8Array(41).fill(7);
   const signature = new Uint8Array(849).fill(5);
@@ -26,10 +26,10 @@ test("Winternitz account and rotation message match Rust", async () => {
     });
   const { instructions, nextNonce } = await run();
   expect(Buffer.from(nextNonce).toString("hex")).toBe(
-    "44aa98ba906b59249f759aa3bee12a748d24cb711ca99a6f6b1e9006d1ac1a3b"
+    "dc643c0128675ff361a8340af11409d665b79dad32b9aeb69715bbc45dd53f1a"
   );
 
-  // The Verify names the message and carries the next key and the
+  // The Verify names the digest and carries the next key and the
   // signature; the advance only the expiry (u64 LE, here never).
   const [verify, advance] = instructions;
   expect(verify.programId.equals(WINTERNITZ)).toBe(true);

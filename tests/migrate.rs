@@ -22,7 +22,8 @@ use vector_signer::{
 
 use crate::common::{at, build_vector_account, process_transaction, NONCE};
 use crate::keys::{
-    ed25519, ed25519_pubkey, ED25519, MLDSA44, MLDSA44_IDENTITY_LEN, MLDSA44_PUBLIC_KEY_LEN,
+    ed25519, ed25519_pubkey, signature_len, ED25519, MLDSA44, MLDSA44_IDENTITY_LEN,
+    MLDSA44_PUBLIC_KEY_LEN,
 };
 
 const HEADER: usize = VectorAccount::HEADER_LEN;
@@ -31,11 +32,16 @@ const FUNDS: u64 = 10_000_000_000;
 fn mldsa44(seed: u8) -> VectorSigner<'static> {
     use fips204::traits::KeyGen;
     let (public_key, key) = ml_dsa_44::KG::keygen_from_seed(&[seed; 32]);
-    VectorSigner::new(MLDSA44, &public_key.into_bytes(), move |message| {
-        Ok(key
-            .try_sign_with_seed(&[0; 32], &signed(message), &[])?
-            .to_vec())
-    })
+    VectorSigner::new(
+        MLDSA44,
+        &public_key.into_bytes(),
+        signature_len(&MLDSA44),
+        move |digest| {
+            Ok(key
+                .try_sign_with_seed(&[0; 32], &signed(digest), &[])?
+                .to_vec())
+        },
+    )
     .with_identity_len(MLDSA44_IDENTITY_LEN)
 }
 
@@ -227,7 +233,7 @@ fn a_migration_to_a_key_of_another_length_leaves_the_account() {
     let mut world = World::new(&key);
     let accounts = world.accounts.clone();
     for len in [MLDSA44_PUBLIC_KEY_LEN - 1, MLDSA44_PUBLIC_KEY_LEN + 1] {
-        let new = VectorSigner::new(MLDSA44, &vec![7; len], |_| unreachable!())
+        let new = VectorSigner::new(MLDSA44, &vec![7; len], 0, |_| unreachable!())
             .with_address(world.vector);
         let migrate = world.migrate(&mut ed25519(&key), &new);
         assert_eq!(

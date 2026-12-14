@@ -3,6 +3,9 @@ import { PublicKey } from "@solana/web3.js";
 import { exactly } from "../bytes.js";
 import { signedHash, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
 
+/** Length of a Winternitz signature. */
+export const WINTERNITZ_SIGNATURE_LEN = 849;
+
 /** The verifier program's own errors, as `ProgramError::Custom(code)`. */
 export enum WinternitzError {
   /** The next key is the key that just signed. */
@@ -20,7 +23,7 @@ export const WINTERNITZ = new PublicKey("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1Ujcd
  * records the key as used before it returns, such as the `SigningKey` of
  * `@blueshift-gg/solana-winternitz/signer`, and never a copy of its key file.
  * The signature spends the key even if the transaction never lands: send the
- * same one again, and never sign another message with that key.
+ * same one again, and never sign another digest with that key.
  */
 export function winternitzSigner(
   identity: Uint8Array,
@@ -29,8 +32,9 @@ export function winternitzSigner(
 ): VectorSigner {
   return vectorSigner({
     verifier: WINTERNITZ,
+    signatureLength: WINTERNITZ_SIGNATURE_LEN,
     identity: exactly(41, identity, "A Winternitz public key"),
     nextKey: exactly(41, nextKey, "The next Winternitz public key"),
-    sign: (message) => sign(signedHash(message)),
+    sign: (digest) => sign(signedHash(digest)),
   });
 }

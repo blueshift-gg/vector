@@ -18,7 +18,9 @@ use vector_signer::{
 };
 
 use crate::common::{at, build_vector_account, process_transaction, NONCE};
-use crate::keys::{ed25519, ed25519_pubkey, xmss_identity, xmss_next_key, ED25519, XMSS};
+use crate::keys::{
+    ed25519, ed25519_pubkey, signature_len, xmss_identity, xmss_next_key, ED25519, XMSS,
+};
 use crate::rotation::fill;
 
 const ITERATIONS: usize = 1_500;
@@ -56,8 +58,8 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     let bob_next = xmss_next_key(&bob_key, 1);
     let mut one = ed25519(&alice_key);
     let alice_vector = one.address();
-    let mut two = VectorSigner::new(XMSS, &bob, |message| {
-        let signature = xmss.sign_at(0, &signed_hash(message), fill(&mut state));
+    let mut two = VectorSigner::new(XMSS, &bob, signature_len(&XMSS), |digest| {
+        let signature = xmss.sign_at(0, &signed_hash(digest), fill(&mut state));
         Ok(signature.unwrap().as_bytes().to_vec())
     })
     .with_next_key(&bob_next);
@@ -99,7 +101,7 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     let withdraw = create_withdraw_instruction(&alice_vector, &receiver, 1_000);
     let payer = Address::new_unique();
     let executed = execute(signers, &payer, &[withdraw], &Options::default()).unwrap();
-    let (transaction, message) = (executed.instructions, executed.next_nonce);
+    let (transaction, digest) = (executed.instructions, executed.next_nonce);
 
     let mollusk = at(1);
     let run =
@@ -111,8 +113,8 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     for (holder, what) in [(2, "Alice's nonce account"), (3, "Bob's vector")] {
         assert_eq!(
             result.resulting_accounts[holder].1.data[..32],
-            message,
-            "{what} moves to the message"
+            digest,
+            "{what} moves to the digest"
         );
     }
 

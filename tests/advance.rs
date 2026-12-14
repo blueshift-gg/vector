@@ -102,8 +102,8 @@ fn a_key_signs_the_prefix_and_never_the_bare_message() {
     process_transaction(&mollusk, &good, &world.accounts, &[Check::success()]);
 
     // What a login challenge would have the key sign: 32 bytes, no prefix.
-    let signer = VectorSigner::new(ED25519, &world.identity, |message| {
-        Ok(world.key.sign(message).to_vec())
+    let signer = VectorSigner::new(ED25519, &world.identity, 64, |digest| {
+        Ok(world.key.sign(digest).to_vec())
     });
     let options = Options {
         after: &[close],
@@ -178,7 +178,7 @@ fn a_signature_is_good_through_its_valid_until_slot() {
         &[Check::err(VectorError::Expired.into())],
     );
 
-    // No one else can extend it: the message covers `valid_until`.
+    // No one else can extend it: the digest covers `valid_until`.
     let mut extended = transaction.clone();
     extended[1].data[1..9].copy_from_slice(&100u64.to_le_bytes());
     process_transaction(
@@ -219,7 +219,7 @@ fn advance_refuses_a_signer_with_no_verify_before_it() {
 }
 
 /// A verifier called with the account alone answers `Expand`, and succeeds
-/// without checking a signature. It names no message, so it is no `Verify`.
+/// without checking a signature. It names no digest, so it is no `Verify`.
 #[test]
 fn advance_refuses_an_expand_where_its_verify_should_be() {
     let world = World::new();
@@ -257,8 +257,8 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
     let world = World::new();
     // An account that stores an Ed25519 key, and names another verifier.
     let other = SECP256K1;
-    let signer = VectorSigner::new(other, &world.identity, |message| {
-        ed25519(&world.key).sign(message)
+    let signer = VectorSigner::new(other, &world.identity, 64, |digest| {
+        ed25519(&world.key).sign(digest)
     });
     let vector = signer.address();
     let accounts = [(
@@ -287,7 +287,7 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
 }
 
 /// A `Verify` on another account of the same key passes: the key did sign
-/// this message. It says nothing about the account the `Advance` lists.
+/// this digest. It says nothing about the account the `Advance` lists.
 #[test]
 fn advance_refuses_a_verify_about_another_account() {
     let world = World::new();
@@ -314,7 +314,7 @@ fn advance_refuses_a_verify_about_another_account() {
     );
 }
 
-/// The message is of the transaction as it was signed: its instructions, in
+/// The digest is of the transaction as it was signed: its instructions, in
 /// their order, and where the `Advance` is among them.
 #[test]
 fn advance_refuses_another_order_of_the_instructions_than_was_signed() {
@@ -347,8 +347,8 @@ fn advance_refuses_another_order_of_the_instructions_than_was_signed() {
     assert_eq!(world.run(&twice, &accounts), failure(1));
 }
 
-/// The nonce moves to the message, so a transaction lands once: afterwards
-/// its `Verify` still passes, and the `Advance` makes another message, of
+/// The nonce moves to the digest, so a transaction lands once: afterwards
+/// its `Verify` still passes, and the `Advance` makes another digest, of
 /// the nonce the account holds now.
 #[test]
 fn advance_refuses_a_transaction_replayed_after_the_nonce_moved() {
@@ -392,5 +392,73 @@ fn verify_refuses_an_unknown_next_key_tag() {
     assert_eq!(
         world.run(&transaction, &world.accounts),
         TransactionProgramResult::Failure(0, ProgramError::InvalidInstructionData)
+    );
+}
+
+/// A verifier that takes any signature: what `Advance` refuses through it,
+/// it refuses whatever the verifier.
+const ANY_SIGNATURE: Address = Address::new_from_array([0xaa; 32]);
+
+solana_program_runtime::declare_process_instruction!(AnySignature, 1, |_invoke_context| { Ok(()) });
+
+/// The digest covers every byte of a `Verify` but its own address and the
+/// signature. So another signature of the same length is the same approval,
+/// and a longer one, or another account, is refused: here through a verifier
+/// that takes any signature, so that nothing but `Advance` refuses them.
+#[test]
+fn the_digest_covers_a_verify_but_its_address_and_the_signature() {
+    use mollusk_svm::program::{create_keyed_account_for_builtin_program, Builtin};
+    use solana_instruction::AccountMeta;
+    use solana_program_runtime::solana_sbpf::program::BuiltinFunctionDefinition;
+
+    let mut mollusk = at(1);
+    mollusk.program_cache.add_builtin(Builtin {
+        program_id: ANY_SIGNATURE,
+        name: "any_signature",
+        register_fn: AnySignature::register,
+    });
+    let identity = [5; 32];
+    let mut signer = VectorSigner::new(ANY_SIGNATURE, &identity, 8, |_| Ok(vec![1; 8]));
+    let vector = signer.address();
+    let accounts = [
+        (
+            vector,
+            build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity),
+        ),
+        (
+            ANY_SIGNATURE,
+            create_keyed_account_for_builtin_program(&ANY_SIGNATURE, "any_signature").1,
+        ),
+    ];
+    let signed = execute(
+        &mut [signer.at(NONCE)],
+        &Address::new_unique(),
+        &[],
+        &Options::default(),
+    )
+    .unwrap()
+    .instructions;
+    let run = |change: fn(&mut Instruction)| {
+        let mut transaction = signed.clone();
+        change(&mut transaction[0]);
+        let result = process_transaction(&mollusk, &transaction, &accounts, &[]);
+        (result.program_result, result.resulting_accounts == accounts)
+    };
+
+    let refused = (
+        TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature),
+        true,
+    );
+    assert_eq!(run(|_| {}).0, TransactionProgramResult::Success);
+    assert_eq!(
+        run(|verify| verify.data[1..].fill(2)).0,
+        TransactionProgramResult::Success
+    );
+    assert_eq!(run(|verify| verify.data.push(1)), refused);
+    assert_eq!(
+        run(|verify| verify
+            .accounts
+            .push(AccountMeta::new_readonly(ANY_SIGNATURE, false))),
+        refused
     );
 }

@@ -39,7 +39,7 @@ export type V1Limits = {
  * with the highest limits unless `limits` says otherwise. Sign it
  * with the fee payer (and any other signers): `await tx.sign([feePayer])`.
  *
- * The `advance`'s message covers the instructions in this order and the fee
+ * The `advance`'s digest covers the instructions in this order and the fee
  * payer's flags, so build the signatures over the same `instructions` and
  * `feePayer`.
  */

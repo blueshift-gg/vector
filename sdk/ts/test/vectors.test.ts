@@ -45,6 +45,7 @@ const listed = fixture.signers.map((signer: any, i: number) => ({
     verifier: SCHEMES[i],
     identity: bytes(signer.identity),
     nextKey: bytes(signer.nextKey),
+    signatureLength: bytes(signer.signature).length,
     sign: () => {
       throw new Error("no key");
     },
@@ -54,9 +55,9 @@ const listed = fixture.signers.map((signer: any, i: number) => ({
 }));
 const [{ signer: ed25519 }] = listed;
 
-test("every scheme's account, message and instruction bytes match Rust", () => {
+test("every scheme's account, digest and instruction bytes match Rust", () => {
   expect(listed.map((s: any) => s.json.verifier)).toEqual(SCHEMES.map((s) => s.toBase58()));
-  const { message, finish } = prepare({
+  const { digest, finish } = prepare({
     // Each signs over its own nonce, or for Ed25519 its nonce account's with its own.
     signers: listed.map(({ signer, nonce }: any, i: number) => ({
       signer,
@@ -67,7 +68,7 @@ test("every scheme's account, message and instruction bytes match Rust", () => {
     instructions: [createWithdrawInstruction(ed25519.address, feePayer, 1_000n)],
     validUntil,
   });
-  expect(hex(message)).toBe(fixture.message);
+  expect(hex(digest)).toBe(fixture.digest);
   const transaction = finish(listed.map((s: any) => bytes(s.json.signature)));
   const [advance, passthrough] = transaction.slice(-2);
   expect(transaction.slice(0, -2).map(json)).toEqual(fixture.verifies);
@@ -80,6 +81,6 @@ test("every scheme's account, message and instruction bytes match Rust", () => {
     expect(bump).toBe(json.bump);
     expect(findSystemPda(vector)[0].toBase58()).toBe(json.systemPda);
     const alone = prepare({ signers: [{ signer, nonce }], feePayer, instructions: [], after: [passthrough] });
-    expect(hex(alone.message)).toBe(json.aloneMessage);
+    expect(hex(alone.digest)).toBe(json.aloneDigest);
   }
 });

@@ -14,9 +14,9 @@ use crate::{find_system_pda, find_vector_pda, Approval, VectorAccount, VectorIns
 pub type SignError = Box<dyn Error + Send + Sync>;
 
 /// What a key that signs 32 bytes (Winternitz, XMSS, plain secp256k1) signs
-/// for `message`: the SHA-256 of [`signed`] of it.
-pub fn signed_hash(message: &[u8; 32]) -> [u8; 32] {
-    Sha256::digest(signed(message)).into()
+/// for `digest`: the SHA-256 of [`signed`] of it.
+pub fn signed_hash(digest: &[u8; 32]) -> [u8; 32] {
+    Sha256::digest(signed(digest)).into()
 }
 
 type Sign<'a> = dyn FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a;
@@ -30,6 +30,7 @@ pub struct VectorSigner<'a> {
     pub(crate) next_key: Vec<u8>,
     identity: Vec<u8>,
     identity_len: usize,
+    pub(crate) signature_len: usize,
     address: Address,
     system_address: Address,
     sign: Box<Sign<'a>>,
@@ -37,11 +38,13 @@ pub struct VectorSigner<'a> {
 
 impl<'a> VectorSigner<'a> {
     /// The key `identity`, as its verifier reads it, of the account created
-    /// with it. `sign` signs a transaction's message, as the verifier checks
-    /// it: most are over [`signed`] of it.
+    /// with it. `sign` signs a transaction's digest, as the verifier checks
+    /// it: most are over [`signed`] of it. Its signatures are
+    /// `signature_len` bytes: the digest covers that length.
     pub fn new(
         verifier: Address,
         identity: &[u8],
+        signature_len: usize,
         sign: impl FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a,
     ) -> Self {
         let (address, _) = find_vector_pda(&verifier, identity);
@@ -50,6 +53,7 @@ impl<'a> VectorSigner<'a> {
             next_key: vec![],
             identity: identity.to_vec(),
             identity_len: identity.len(),
+            signature_len,
             address,
             system_address: find_system_pda(&address).0,
             sign: Box::new(sign),
@@ -144,9 +148,9 @@ impl<'a> VectorSigner<'a> {
         instructions
     }
 
-    /// Sign a transaction's message: the signature as the verifier reads it.
-    pub fn sign(&mut self, message: &[u8; 32]) -> Result<Vec<u8>, SignError> {
-        (self.sign)(message)
+    /// Sign a transaction's digest: the signature as the verifier reads it.
+    pub fn sign(&mut self, digest: &[u8; 32]) -> Result<Vec<u8>, SignError> {
+        (self.sign)(digest)
     }
 
     /// Sign at `nonce`, the account's.

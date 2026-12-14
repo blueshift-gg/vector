@@ -15,7 +15,7 @@ use crate::common::{
     account_len, advance, build_vector_account, expected_advanced_data, mollusk, passthrough,
     process_transaction, NONCE,
 };
-use crate::keys::{xmss_identity, WINTERNITZ, XMSS};
+use crate::keys::{signature_len, xmss_identity, WINTERNITZ, XMSS};
 
 /// The identity of the account whose first key is `key`: what it stores,
 /// and what an advance replaces. The key, and for XMSS its lowest leaf that
@@ -54,10 +54,10 @@ fn signer<'a, K: OneTime>(
     next_key: &[u8],
     wire: fn(K::Signature) -> Vec<u8>,
 ) -> VectorSigner<'a> {
-    let sign = move |message: &[u8; 32]| -> Result<Vec<u8>, SignError> {
-        Ok(wire(key.sign(&signed_hash(message)).unwrap()))
+    let sign = move |digest: &[u8; 32]| -> Result<Vec<u8>, SignError> {
+        Ok(wire(key.sign(&signed_hash(digest)).unwrap()))
     };
-    VectorSigner::new(*verifier, identity, sign).with_next_key(next_key)
+    VectorSigner::new(*verifier, identity, signature_len(verifier), sign).with_next_key(next_key)
 }
 
 fn round_trip<K: OneTime>(
@@ -95,7 +95,7 @@ fn round_trip<K: OneTime>(
     // account.
     let options = Options::default();
     let executed = execute(&mut [one.at(NONCE)], &payer, &[withdraw], &options).unwrap();
-    let (transaction, message) = (executed.instructions, executed.next_nonce);
+    let (transaction, digest) = (executed.instructions, executed.next_nonce);
 
     // Without an `Advance`, nothing rotates and nothing moves.
     let result = process_transaction(&mollusk, &transaction[2..], &accounts, &[]);
@@ -110,7 +110,7 @@ fn round_trip<K: OneTime>(
     let account = &rotated.iter().find(|(key, _)| *key == vector).unwrap().1;
     assert_eq!(
         account.data,
-        expected_advanced_data(message, verifier, &identity, &stored_second)
+        expected_advanced_data(digest, verifier, &identity, &stored_second)
     );
     assert_eq!(account.lamports, rent + 2_000_000);
     assert_eq!(
@@ -134,7 +134,7 @@ fn round_trip<K: OneTime>(
     // the new key and nonce, allowing these exact bytes to be retried.
     // More than the account holds.
     let withdraw = create_withdraw_instruction(&vector, &receiver, rent + 3_000_000);
-    let executed = execute(&mut [two.at(message)], &payer, &[withdraw], &options).unwrap();
+    let executed = execute(&mut [two.at(digest)], &payer, &[withdraw], &options).unwrap();
     let (next_transaction, next_message) = (executed.instructions, executed.next_nonce);
     let failed = process_transaction(&mollusk, &next_transaction, &rotated, &[]);
     assert_eq!(
@@ -197,19 +197,24 @@ pub(crate) fn fill(
     }
 }
 
-/// The message covers each signer's next key. A relayer that puts another
+/// The digest covers each signer's next key. A relayer that puts another
 /// one in the `Verify` leaves a signature that still verifies, over a
-/// message that is no longer the transaction's: the `Advance`, the second
+/// digest that is no longer the transaction's: the `Advance`, the second
 /// instruction, refuses, and the key stays.
 #[test]
 fn advance_refuses_a_next_key_changed_after_signing() {
     let mut state = 7;
     let key = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
     let identity = key.verifying_key().to_bytes();
-    let mut signer = VectorSigner::new(WINTERNITZ, &identity, |message| {
-        let signature = key.sign_at(0, &signed_hash(message), fill(&mut state));
-        Ok(signature.unwrap().as_bytes().to_vec())
-    })
+    let mut signer = VectorSigner::new(
+        WINTERNITZ,
+        &identity,
+        signature_len(&WINTERNITZ),
+        |digest| {
+            let signature = key.sign_at(0, &signed_hash(digest), fill(&mut state));
+            Ok(signature.unwrap().as_bytes().to_vec())
+        },
+    )
     .with_next_key(&[7; 41]);
     let vector = signer.address();
     let accounts = [(
@@ -237,10 +242,15 @@ fn a_key_rotates_over_a_nonce_account_and_its_second_signature_is_refused() {
     let key = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
     let identity = key.verifying_key().to_bytes();
     let next_key = [7; 41];
-    let mut signer = VectorSigner::new(WINTERNITZ, &identity, |message| {
-        let signature = key.sign_at(0, &signed_hash(message), fill(&mut state));
-        Ok(signature.unwrap().as_bytes().to_vec())
-    })
+    let mut signer = VectorSigner::new(
+        WINTERNITZ,
+        &identity,
+        signature_len(&WINTERNITZ),
+        |digest| {
+            let signature = key.sign_at(0, &signed_hash(digest), fill(&mut state));
+            Ok(signature.unwrap().as_bytes().to_vec())
+        },
+    )
     .with_next_key(&next_key);
     let vector = signer.address();
     // Past the slot the nonce accounts were created in.

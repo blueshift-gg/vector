@@ -39,7 +39,7 @@ const FUNDS: u64 = 10_000_000_000;
 
 /// The `Initialize` of the account of `verifier` and `key`.
 fn initialize(payer: &Address, verifier: Address, key: &[u8]) -> Instruction {
-    VectorSigner::new(verifier, key, |_| unreachable!())
+    VectorSigner::new(verifier, key, 0, |_| unreachable!())
         .initialize(payer)
         .remove(0)
 }
@@ -321,7 +321,7 @@ fn an_unfinished_account_acts_for_no_one() {
     let accounts = [(vector, account), (receiver, Account::default())];
 
     // The client signs at no zero nonce, so this is signed at another. The
-    // `Advance` reads the account before it makes the message.
+    // `Advance` reads the account before it makes the digest.
     let withdraw = create_withdraw_instruction(&vector, &receiver, 1);
     let passthrough = passthrough(&[signer.at(NONCE)], &[withdraw]);
     let transaction =

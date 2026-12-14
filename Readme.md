@@ -16,8 +16,8 @@ An account acts only if its key approved *this exact transaction*, *once*. That 
 
 | | Asks | Knows |
 |---|---|---|
-| **Verifier** | Did this key sign this message? | One signing scheme. Nothing about transactions. |
-| **Vector** | Is that message this transaction, at this account's nonce? | Transactions and nonces. No cryptography. |
+| **Verifier** | Did this key sign this digest? | One signing scheme. Nothing about transactions. |
+| **Vector** | Is that digest this transaction, at this account's nonce? | Transactions and nonces. No cryptography. |
 
 Both run in the transaction being approved, one right before the other:
 
@@ -27,18 +27,18 @@ sequenceDiagram
     participant R as Relayer
     participant V as Verifier
     participant P as Vector
-    S->>S: message = hash(transaction, nonce)
-    S->>R: signature of the message
+    S->>S: digest = hash(transaction, nonce)
+    S->>R: signature of the digest
     R->>V: Verify
-    V->>V: the account's key signed this message
+    V->>V: the account's key signed this digest
     R->>P: Advance
-    P->>P: the message is this transaction, at this nonce
-    P->>P: nonce = message
+    P->>P: the digest is this transaction, at this nonce
+    P->>P: nonce = digest
     R->>P: Passthrough
     P->>P: run the instructions the key approved
 ```
 
-A Solana transaction lands whole or not at all, so if `Advance` succeeded, the `Verify` before it did too. The message becomes the account's next nonce, so the signature can't be used again.
+A Solana transaction lands whole or not at all, so if `Advance` succeeded, the `Verify` before it did too. The digest becomes the account's next nonce, so the signature can't be used again.
 
 ## Use it
 
@@ -90,7 +90,7 @@ The code doesn't change with the key:
 - **Cancel a signature** by moving the nonce: an `execute` with no instructions, sent alone.
 - **It never sends, and never sees a private key.** You get instructions back, to send in any transaction in that order. `nextNonce` signs the transaction after it before this one lands.
 - **Nothing is signed until everything checks out:** the keys, the nonces, a signer listed twice, the limits. A one-time key is never spent on a transaction that can't be built.
-- **Keys on separate machines** use the two halves of `execute`. Everyone calls `prepare` with the same arguments and signs its `message`; whoever has all the signatures calls `finish`.
+- **Keys on separate machines** use the two halves of `execute`. Everyone calls `prepare` with the same arguments and signs its `digest`; whoever has all the signatures calls `finish`.
 
 Other languages can generate a client from [`idl.json`](idl.json).
 

@@ -11,8 +11,8 @@
 use crate::common::{at, build_vector_account, mollusk, stored, RENT};
 use crate::keys::{
     ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity,
-    secp256k1_compressed_pubkey, xmss_identity, xmss_next_key, ED25519, EIP191, FALCON512,
-    FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
+    secp256k1_compressed_pubkey, signature_len, xmss_identity, xmss_next_key, ED25519, EIP191,
+    FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
 };
 use crate::rotation::fill;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -82,8 +82,13 @@ impl Signer {
     /// It holds no key: the signatures come from the fixture, or the
     /// reference signers.
     fn client(&self) -> VectorSigner<'static> {
-        let client = VectorSigner::new(self.verifier, &self.identity, |_| unreachable!())
-            .with_next_key(&self.next_key);
+        let client = VectorSigner::new(
+            self.verifier,
+            &self.identity,
+            signature_len(&self.verifier),
+            |_| unreachable!(),
+        )
+        .with_next_key(&self.next_key);
         match self.verifier == MLDSA44 {
             true => client.with_identity_len(MLDSA44_IDENTITY_LEN),
             false => client,
@@ -93,7 +98,7 @@ impl Signer {
 
 /// The accounts, the `Passthrough` and the nonces every vector shares.
 struct Setup {
-    /// The fee payer is also the withdrawal's receiver, so the message
+    /// The fee payer is also the withdrawal's receiver, so the digest
     /// covers the flags the runtime gives it.
     fee_payer: Address,
     nonce_account: Address,
@@ -130,13 +135,13 @@ impl Setup {
 
     fn json(&self, signers: &[Signer], signatures: &[Vec<u8>]) -> Value {
         let prepared = self.prepare(signers);
-        let message = prepared.message;
+        let digest = prepared.digest;
         // The `Verify` of each signer, in order, then the advance.
         let transaction = prepared.finish(signatures).unwrap();
         let [verifies @ .., advance, passthrough] = &transaction[..] else {
             panic!("an advance and a passthrough");
         };
-        // The message each signer would sign alone, over its own nonce.
+        // The digest each signer would sign alone, over its own nonce.
         let alone = |signer: &Signer| {
             let options = Options {
                 after: std::slice::from_ref(passthrough),
@@ -145,7 +150,7 @@ impl Setup {
             let mut client = signer.client();
             prepare(&[client.at(signer.nonce)], &self.fee_payer, &[], &options)
                 .unwrap()
-                .message
+                .digest
         };
         json!({
             "validUntil": VALID_UNTIL.to_string(),
@@ -155,7 +160,7 @@ impl Setup {
             "verifies": verifies.iter().map(instruction_json).collect::<Vec<_>>(),
             "passthrough": instruction_json(passthrough),
             "advance": instruction_json(advance),
-            "message": hex(&message),
+            "digest": hex(&digest),
             "signers": signers.iter().enumerate().map(|(i, signer)| {
                 let (vector, bump) = find_vector_pda(&signer.verifier, &signer.identity);
                 json!({
@@ -171,7 +176,7 @@ impl Setup {
                         0 => Sha256::digest([self.nonce_account_nonce, signer.nonce].concat()).into(),
                         _ => signer.nonce,
                     }),
-                    "aloneMessage": hex(&alone(signer)),
+                    "aloneDigest": hex(&alone(signer)),
                     "signature": hex(&signatures[i]),
                 })
             }).collect::<Vec<_>>(),
@@ -226,12 +231,12 @@ fn regenerate_vectors() {
         })
         .collect();
 
-    let message = setup.prepare(&signers).message;
+    let digest = setup.prepare(&signers).digest;
     let signatures = vec![
-        ed25519.sign(&signed(&message)).to_bytes().to_vec(),
+        ed25519.sign(&signed(&digest)).to_bytes().to_vec(),
         {
             let (signature, recovery) = eip191
-                .sign_prehash_recoverable(&eip191_envelope_hash(&message))
+                .sign_prehash_recoverable(&eip191_envelope_hash(&digest))
                 .unwrap();
             [&signature.to_bytes()[..], &[recovery.to_byte()]].concat()
         },
@@ -239,26 +244,26 @@ fn regenerate_vectors() {
             let signature: Secp256k1Signature =
                 k256::ecdsa::signature::hazmat::PrehashSigner::sign_prehash(
                     &secp256k1,
-                    &vector_signer::signed_hash(&message),
+                    &vector_signer::signed_hash(&digest),
                 )
                 .unwrap();
             signature.to_bytes().to_vec()
         },
         {
-            let mut wire = falcon512::detached_sign(&signed(&message), &falcon_sk)
+            let mut wire = falcon512::detached_sign(&signed(&digest), &falcon_sk)
                 .as_bytes()
                 .to_vec();
             wire.resize(FALCON512_SIGNATURE_LEN, 0);
             wire
         },
-        mldsa_sk.try_sign(&signed(&message), &[]).unwrap().to_vec(),
+        mldsa_sk.try_sign(&signed(&digest), &[]).unwrap().to_vec(),
         winternitz
-            .sign_at(0, &vector_signer::signed_hash(&message), fill(&mut state))
+            .sign_at(0, &vector_signer::signed_hash(&digest), fill(&mut state))
             .unwrap()
             .as_bytes()
             .to_vec(),
         // A leaf past 0, so the leaf field is not all zeros.
-        xmss.sign_at(5, &vector_signer::signed_hash(&message), fill(&mut state))
+        xmss.sign_at(5, &vector_signer::signed_hash(&digest), fill(&mut state))
             .unwrap()
             .as_bytes()
             .to_vec(),
@@ -303,10 +308,10 @@ fn vectors_are_what_the_program_and_sdk_compute() {
     assert_eq!(setup.json(&signers, &signatures), fixture);
 
     // And the programs take it: the transaction lands as the fixture has
-    // it, and moves every signer to the message, Ed25519 by its nonce
+    // it, and moves every signer to the digest, Ed25519 by its nonce
     // account.
     let prepared = setup.prepare(&signers);
-    let message = prepared.message;
+    let digest = prepared.digest;
     let mut accounts: Vec<(Address, Account)> = signers
         .iter()
         .map(|signer| {
@@ -334,7 +339,7 @@ fn vectors_are_what_the_program_and_sdk_compute() {
     };
     accounts.extend([
         (setup.nonce_account, nonce_account),
-        (Address::from(message), Account::default()),
+        (Address::from(digest), Account::default()),
         (setup.fee_payer, Account::new(RENT, 0, &Address::default())),
     ]);
     // The last slot it may land in.
@@ -359,10 +364,10 @@ fn vectors_are_what_the_program_and_sdk_compute() {
             .unwrap();
         account.data[..32].to_vec()
     };
-    assert_eq!(nonce_of(&setup.nonce_account), message);
+    assert_eq!(nonce_of(&setup.nonce_account), digest);
     assert_eq!(nonce_of(&accounts[0].0), signers[0].nonce);
     for (vector, _) in &accounts[1..signers.len()] {
-        assert_eq!(nonce_of(vector), message);
+        assert_eq!(nonce_of(vector), digest);
     }
 
     // A signature moved to another signer's place does not verify.
