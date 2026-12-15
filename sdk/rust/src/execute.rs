@@ -24,8 +24,7 @@ use vector_interface::transaction_parts;
 
 use crate::{SignError, VectorInstruction, VectorSigner, ID, MAX_PASSTHROUGH_SIGNERS};
 
-/// The instructions sysvar.
-pub const INSTRUCTIONS_SYSVAR: Address = address!("Sysvar1nstructions1111111111111111111111111");
+const INSTRUCTIONS_SYSVAR: Address = address!("Sysvar1nstructions1111111111111111111111111");
 
 /// Most accounts of one instruction that `Passthrough` runs: what pinocchio
 /// lays out on the stack (`MAX_STATIC_CPI_ACCOUNTS`).
@@ -199,18 +198,10 @@ pub fn prepare(
         .iter()
         .map(|Approval { signer, .. }| Instruction {
             program_id: signer.verifier,
-            accounts: [
+            accounts: vec![
                 AccountMeta::new_readonly(signer.address(), false),
                 AccountMeta::new_readonly(Address::default(), false),
-            ]
-            .into_iter()
-            .chain(
-                signer
-                    .accounts
-                    .iter()
-                    .map(|&account| AccountMeta::new_readonly(account, false)),
-            )
-            .collect(),
+            ],
             data: vec![0; signer.signature_len],
         })
         .collect();

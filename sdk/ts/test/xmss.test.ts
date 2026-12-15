@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 import { createWithdrawInstruction, execute, initialize } from "../src/index.js";
 import { XMSS, xmssIdentity, xmssSigner } from "../src/schemes/xmss.js";
 
@@ -26,18 +26,17 @@ test("XMSS account and rotation digest match Rust", async () => {
     });
   const { instructions, nextNonce } = await run();
   expect(Buffer.from(nextNonce).toString("hex")).toBe(
-    "d9123e96ff373c069ca5929b61efd3cc6390dfa105e263949a13ed62c7e0140f"
+    "9334bf36593e9f8419c1f1a918976282c22b1751b8f4a0e4647c5af338c80159"
   );
 
-  // The Verify names the digest and the instructions sysvar, and carries the
-  // key, the lowest leaf and the signature; the advance the expiry (u64 LE,
+  // The Verify names the digest, and carries the key, the lowest leaf and the
+  // signature; the advance the expiry (u64 LE,
   // here never), then the identity of leaf 3.
   const [verify, advance] = instructions;
   expect(verify.programId.equals(XMSS)).toBe(true);
   expect(verify.keys.map((key) => key.pubkey)).toEqual([
     signer.address,
     new PublicKey(nextNonce),
-    SYSVAR_INSTRUCTIONS_PUBKEY,
   ]);
   expect(verify.keys.some((key) => key.isSigner || key.isWritable)).toBe(false);
   expect(Array.from(verify.data)).toEqual([...publicKey, 0, 0, 0, 0, ...signature]);

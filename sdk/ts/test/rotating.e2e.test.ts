@@ -142,11 +142,6 @@ describe("vector-rotating", () => {
     // Nor does it sign by claiming the lowest leaf is still 0.
     await expect(run(signer(0, 5))).rejects.toThrow();
 
-    // The lowest leaf moves to the one after the leaf that signed, no other.
-    await expect(
-      run({ ...signer(4, 5), next: xmssIdentity(firstKey, 5) })
-    ).rejects.toThrow();
-
     // Leaf 4 migrates the account to the second key, with a withdrawal.
     const next = atAddress(vector, xmssSigner(secondKey, 0, 0, at(second, 0)));
     const nextNonce = await run(signer(4, 4), [

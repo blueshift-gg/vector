@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 import { createCloseInstruction, execute, initialize } from "../src/index.js";
 import { WINTERNITZ, winternitzIdentity, winternitzSigner } from "../src/schemes/winternitz.js";
 
@@ -26,18 +26,16 @@ test("Winternitz account and rotation digest match Rust", async () => {
     });
   const { instructions, nextNonce } = await run();
   expect(Buffer.from(nextNonce).toString("hex")).toBe(
-    "2a014ddf9a861c9f389d7f0597f00272e5cfaddae7c028730d192b0a65d4cdcd"
+    "631b221d45eca3ba146fc268752d8a353437cb4b908a6984344dfe89f4d59765"
   );
 
-  // The Verify names the digest and the instructions sysvar, and carries the
-  // key and the signature; the advance the expiry (u64 LE, here never), then
+  // The Verify names the digest, and carries the key and the signature; the advance the expiry (u64 LE, here never), then
   // the next key's hash.
   const [verify, advance] = instructions;
   expect(verify.programId.equals(WINTERNITZ)).toBe(true);
   expect(verify.keys.map((key) => key.pubkey)).toEqual([
     signer.address,
     new PublicKey(nextNonce),
-    SYSVAR_INSTRUCTIONS_PUBKEY,
   ]);
   expect(verify.keys.some((key) => key.isSigner || key.isWritable)).toBe(false);
   expect(Array.from(verify.data)).toEqual([...publicKey, ...signature]);

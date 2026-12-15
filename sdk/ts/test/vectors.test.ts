@@ -6,7 +6,7 @@
  * The SDK must rebuild every byte of it.
  */
 import { expect, test } from "vitest";
-import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@solana/web3.js";
+import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { readFileSync } from "fs";
 import { createWithdrawInstruction, prepare, vectorSigner } from "../src/index.js";
 import { findSystemPda, findVectorPda } from "../src/address.js";
@@ -45,7 +45,6 @@ const listed = fixture.signers.map((signer: any, i: number) => ({
     verifier: SCHEMES[i],
     identity: bytes(signer.identity),
     next: signer.next === null ? undefined : bytes(signer.next),
-    accounts: signer.next === null ? undefined : [SYSVAR_INSTRUCTIONS_PUBKEY],
     signatureLength: bytes(signer.signature).length,
     sign: () => {
       throw new Error("no key");

@@ -34,7 +34,7 @@ use solana_program_error::ProgramError;
 use solana_winternitz::hazmat;
 use vector_signer::{
     create_withdraw_instruction, find_system_pda, find_vector_pda, prepare, signed, Options,
-    Prepared, VectorAccount, VectorSigner, ID as PROGRAM_ID, INSTRUCTIONS_SYSVAR,
+    Prepared, VectorAccount, VectorSigner, ID as PROGRAM_ID,
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
@@ -91,9 +91,7 @@ impl Signer {
             |_| unreachable!(),
         );
         let client = match self.next {
-            Some(next) => client
-                .with_next(next)
-                .with_accounts(vec![INSTRUCTIONS_SYSVAR]),
+            Some(next) => client.with_next(next),
             None => client,
         };
         match self.verifier == MLDSA44 {

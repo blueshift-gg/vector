@@ -28,7 +28,6 @@ type Sign<'a> = dyn FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a;
 pub struct VectorSigner<'a> {
     pub(crate) verifier: Address,
     pub(crate) next: Option<[u8; 32]>,
-    pub(crate) accounts: Vec<Address>,
     identity: Vec<u8>,
     identity_len: usize,
     pub(crate) signature_len: usize,
@@ -52,7 +51,6 @@ impl<'a> VectorSigner<'a> {
         Self {
             verifier,
             next: None,
-            accounts: vec![],
             identity: identity.to_vec(),
             identity_len: identity.len(),
             signature_len,
@@ -74,14 +72,6 @@ impl<'a> VectorSigner<'a> {
     /// identity. A key that rotates signs last.
     pub fn with_next(mut self, next: [u8; 32]) -> Self {
         self.next = Some(next);
-        self
-    }
-
-    /// For a verifier with accounts of its own, which it reads: they follow
-    /// the digest in its `Verify`. A key that rotates names
-    /// [`INSTRUCTIONS_SYSVAR`](crate::INSTRUCTIONS_SYSVAR), to read its next.
-    pub fn with_accounts(mut self, accounts: Vec<Address>) -> Self {
-        self.accounts = accounts;
         self
     }
 

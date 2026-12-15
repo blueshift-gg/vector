@@ -45,12 +45,6 @@ export interface VectorSigner {
    * covers it. Unset for most.
    */
   readonly next?: Uint8Array;
-  /**
-   * For a verifier with accounts of its own, which it reads: they follow the
-   * digest in its `Verify`. A key that rotates names the instructions sysvar,
-   * to read its next.
-   */
-  readonly accounts?: PublicKey[];
   /** Length of its signatures: the digest covers it. */
   readonly signatureLength: number;
   /** Sign a transaction's digest: the signature as the verifier reads it. */
@@ -71,7 +65,6 @@ export function vectorSigner(key: {
   /** Default: that of `identity`, for a verifier that adds nothing to it. */
   identityLength?: number;
   next?: Uint8Array;
-  accounts?: PublicKey[];
 }): VectorSigner {
   const [address] = findVectorPda(key.verifier, key.identity);
   return {

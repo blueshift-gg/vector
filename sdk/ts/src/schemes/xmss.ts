@@ -1,4 +1,4 @@
-import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 
 import { concatBytes, exactly, sha256, view } from "../bytes.js";
 import { signedHash, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
@@ -59,7 +59,6 @@ export function xmssSigner(
     // `Verify` data: the key, the lowest leaf that may sign, the signature.
     signatureLength: XMSS_PUBLIC_KEY_LEN + 4 + XMSS_SIGNATURE_LEN,
     next: xmssIdentity(key, leaf + 1),
-    accounts: [SYSVAR_INSTRUCTIONS_PUBKEY],
     sign: async (digest) => concatBytes(key, u32(lowest), await sign(signedHash(digest))),
   });
 }

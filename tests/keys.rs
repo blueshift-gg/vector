@@ -13,7 +13,7 @@ pub use solana_falcon512::{
     FALCON_512_SIGNATURE_LEN as FALCON512_SIGNATURE_LEN,
 };
 pub use solana_xmss::PUBLIC_KEY_LEN as XMSS_PUBLIC_KEY_LEN;
-use vector_signer::{signed, signed_hash, SignError, VectorSigner, INSTRUCTIONS_SYSVAR};
+use vector_signer::{signed, signed_hash, SignError, VectorSigner};
 
 // The address each verifier in `verifiers/` is built for.
 pub const ED25519: Address = Address::from_str_const("ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG");
@@ -87,7 +87,6 @@ pub fn winternitz<'a>(
         move |digest| Ok([&key[..], &sign(&signed_hash(digest))?].concat()),
     )
     .with_next(winternitz_identity(next_key))
-    .with_accounts(vec![INSTRUCTIONS_SYSVAR])
 }
 
 /// An XMSS signer of `key`, whose lowest leaf that may sign is `lowest`.
@@ -106,7 +105,6 @@ pub fn xmss<'a>(
         Ok([&key[..], &lowest.to_le_bytes(), &signature].concat())
     })
     .with_next(next)
-    .with_accounts(vec![INSTRUCTIONS_SYSVAR])
 }
 
 /// The identity of an Ed25519 key.

@@ -7,7 +7,7 @@
 //! ```text
 //! account:  header (112 bytes, the verifier's address in it) || identity
 //! Verify:   data: the signature, as the verifier reads it
-//!           accounts: vector, digest, then the verifier's own
+//!           accounts: vector, digest
 //! Expand:   data: none
 //!           accounts: vector
 //! ```
@@ -31,16 +31,12 @@
 //! for other bytes of the same length: so a verifier reads from it only what
 //! it binds itself, to the signature it checks or to the identity.
 //!
-//! Any accounts after the digest are the verifier's own (a table, say): the
-//! digest covers them, and the verifier checks they are the ones it trusts,
-//! and refuses accounts it has no use for. It writes nothing: a `Verify` sent
-//! without its `Advance`, with a signature copied from a broadcast
-//! transaction, changes nothing.
+//! A verifier writes nothing: a `Verify` sent without its `Advance`, with a
+//! signature copied from a broadcast transaction, changes nothing.
 //!
 //! The `Advance` can give a signer a new 32-byte identity, which the digest
-//! covers. A key that signs once, or once per leaf (Winternitz, XMSS), has a
-//! hash that commits to the key as its identity, and its verifier reads the
-//! next one with [`next`] and accepts only one that may follow it.
+//! covers: a key that signs once, or once per leaf (Winternitz, XMSS), has a
+//! hash that commits to the key as its identity, and names the next one.
 //!
 //! Check the length of everything. `Initialize` stores any key as given, so
 //! the verifier is what refuses a malformed one.
@@ -59,9 +55,7 @@
 //! already under way.
 #![no_std]
 
-use pinocchio::{
-    error::ProgramError, sysvars::instructions::Instructions, AccountView, Address, ProgramResult,
-};
+use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 use solana_address::declare_id;
 
 // The Vector program.
@@ -115,26 +109,6 @@ fn u16_at(bytes: &[u8], at: usize) -> Option<usize> {
     Some(u16::from_le_bytes(*bytes.get(at..)?.first_chunk()?).into())
 }
 
-/// Where `instruction`'s data starts: after its accounts, its program and the
-/// data's length.
-fn data_at(instruction: &[u8]) -> Option<usize> {
-    Some(2 + 33 * u16_at(instruction, 0)? + 32 + 2)
-}
-
-/// Where instruction `index` starts in `sysvar`, and the instruction.
-fn instruction(sysvar: &[u8], index: usize) -> Option<(usize, &[u8])> {
-    if index >= u16_at(sysvar, 0)? {
-        return None;
-    }
-    let start = u16_at(sysvar, 2 + 2 * index)?;
-    let instruction = sysvar.get(start..)?;
-    let data = data_at(instruction)?;
-    Some((
-        start,
-        instruction.get(..data + u16_at(instruction, data - 2)?)?,
-    ))
-}
-
 /// The parts of the instructions sysvar `sysvar` that the digest covers, for
 /// the `Verify`s at `verifies`, in order: all of it but the digest's address
 /// in each, which is the digest itself, and its data, which is made over it.
@@ -150,13 +124,20 @@ pub fn transaction_parts<'a>(
     const DIGEST: usize = 2 + 1 + 32 + 1;
     let mut from = 0;
     for (index, &verify) in verifies.iter().enumerate() {
-        let (start, instruction) = instruction(sysvar, verify)?;
+        if verify >= u16_at(sysvar, 0)? {
+            return None;
+        }
+        let start = u16_at(sysvar, 2 + 2 * verify)?;
+        let instruction = sysvar.get(start..)?;
+        // Its data starts after its accounts, its program and the data's length.
+        let data = 2 + 33 * u16_at(instruction, 0)? + 32 + 2;
+        let instruction = instruction.get(..data + u16_at(instruction, data - 2)?)?;
         let [gap, head, tail] = parts.get_mut(3 * index..3 * index + 3)? else {
             return None;
         };
         *gap = sysvar.get(from..start)?;
         *head = instruction.get(..DIGEST)?;
-        *tail = instruction.get(DIGEST + 32..data_at(instruction)?)?;
+        *tail = instruction.get(DIGEST + 32..data)?;
         from = start + instruction.len();
     }
     *parts.get_mut(3 * verifies.len())? = sysvar.get(from..)?;
@@ -170,15 +151,13 @@ pub struct Entry<'a> {
     pub digest: &'a [u8; 32],
     /// The `Verify`'s data.
     pub signature: &'a [u8],
-    /// The `Verify`'s accounts after the digest: the verifier's own.
-    pub accounts: &'a [AccountView],
 }
 
 /// The body of a verifier's entrypoint: `check` the identity of the vector
 /// account against the [`Entry`] that `data` and the accounts make.
 ///
-/// Accounts: the vector account, the digest, whose address is what the key
-/// signed, then the verifier's own.
+/// Accounts: the vector account, then the digest, whose address is what the
+/// key signed. Any more is refused.
 ///
 /// The vector account is Vector's and names `program_id` as its verifier, or
 /// this fails: so the identity is that of the one vector account of this
@@ -206,74 +185,16 @@ pub fn verify(
     }
     match rest {
         [] => Ok(()),
-        [digest, accounts @ ..] => {
+        [digest] => {
             let identity = account
                 .get(IDENTITY..)
                 .ok_or(ProgramError::InvalidAccountData)?;
             let entry = Entry {
                 digest: digest.address().as_array(),
                 signature: data,
-                accounts,
             };
             check(identity, entry)
         }
+        _ => Err(ProgramError::InvalidArgument),
     }
-}
-
-/// Vector's `Advance`: the first byte of its data.
-pub const ADVANCE: u8 = 0;
-
-/// Take one signer's next identity off the front of `nexts`, what follows
-/// `valid_until` in an `Advance`'s data: for each signer, in order, `0` if
-/// its identity stays, or `1` and the 32 bytes it becomes. `None` if `nexts`
-/// starts with neither.
-pub fn next_identity<'a>(nexts: &mut &'a [u8]) -> Option<Option<&'a [u8; 32]>> {
-    let (next, rest) = match nexts.split_first()? {
-        (0, rest) => (None, rest),
-        (1, rest) => {
-            let (next, rest) = rest.split_first_chunk()?;
-            (Some(next), rest)
-        }
-        _ => return None,
-    };
-    *nexts = rest;
-    Some(next)
-}
-
-/// The identity that the `Advance` after the running `Verify` stores for its
-/// signer, for a verifier that checks it (a key that signs once). It takes
-/// the instructions sysvar as its own account.
-///
-/// That `Advance` is the first instruction of Vector after this one, and the
-/// `Verify`s right before it are one per signer, in order: so this one is
-/// the signer that many from the last.
-pub fn next(sysvar: &AccountView) -> Result<Option<[u8; 32]>, ProgramError> {
-    let instructions = Instructions::try_from(sysvar)?;
-    let index = usize::from(instructions.load_current_index());
-    let mut at = index + 1;
-    let advance = loop {
-        let instruction = instructions.load_instruction_at(at)?;
-        if instruction.get_program_id() == &ID {
-            break instruction;
-        }
-        at += 1;
-    };
-    let Some((&ADVANCE, data)) = advance.get_instruction_data().split_first() else {
-        return Err(ProgramError::InvalidArgument);
-    };
-    let mut nexts = data.get(8..).ok_or(ProgramError::InvalidInstructionData)?;
-    let mut signers = 0usize;
-    let mut rest = nexts;
-    while !rest.is_empty() {
-        next_identity(&mut rest).ok_or(ProgramError::InvalidInstructionData)?;
-        signers += 1;
-    }
-    let signer = signers
-        .checked_sub(at - index)
-        .ok_or(ProgramError::InvalidArgument)?;
-    let mut next = None;
-    for _ in 0..=signer {
-        next = next_identity(&mut nexts).ok_or(ProgramError::InvalidInstructionData)?;
-    }
-    Ok(next.copied())
 }

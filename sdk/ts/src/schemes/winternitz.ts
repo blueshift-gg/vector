@@ -1,4 +1,4 @@
-import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 
 import { concatBytes, exactly, sha256 } from "../bytes.js";
 import { signedHash, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
@@ -8,12 +8,6 @@ export const WINTERNITZ_PUBLIC_KEY_LEN = 41;
 
 /** Length of a Winternitz signature. */
 export const WINTERNITZ_SIGNATURE_LEN = 849;
-
-/** The verifier program's own errors, as `ProgramError::Custom(code)`. */
-export enum WinternitzError {
-  /** The next key is the key that just signed. */
-  KeyReused = 0,
-}
 
 /** The Winternitz verifier. */
 export const WINTERNITZ = new PublicKey("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
@@ -46,7 +40,6 @@ export function winternitzSigner(
     // `Verify` data: the key, then the signature.
     signatureLength: WINTERNITZ_PUBLIC_KEY_LEN + WINTERNITZ_SIGNATURE_LEN,
     next: winternitzIdentity(nextKey),
-    accounts: [SYSVAR_INSTRUCTIONS_PUBKEY],
     sign: async (digest) => concatBytes(key, await sign(signedHash(digest))),
   });
 }

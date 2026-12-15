@@ -40,7 +40,7 @@ sequenceDiagram
 
 A Solana transaction lands whole or not at all, so if `Advance` succeeded, the `Verify` before it did too. The digest becomes the account's next nonce, so the signature can't be used again.
 
-A key that signs once (Winternitz, XMSS) names the hash of the key after it in `Advance`, which stores it as the account's identity; its verifier reads it through the instructions sysvar to check it. Everything in a `Verify` after the digest belongs to its verifier (a table, say): Vector never reads it, and the digest covers it.
+A key that signs once (Winternitz, XMSS) names the hash of the key after it in `Advance`, which stores it as the account's identity. The digest covers it, so only the key's owner picks it.
 
 ## Use it
 

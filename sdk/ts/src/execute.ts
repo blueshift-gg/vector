@@ -148,11 +148,7 @@ export function prepare(params: ExecuteParams): Prepared {
     ({ signer }) =>
       new TransactionInstruction({
         programId: signer.verifier,
-        keys: [
-          readonly(signer.address),
-          readonly(PublicKey.default),
-          ...(signer.accounts ?? []).map(readonly),
-        ],
+        keys: [readonly(signer.address), readonly(PublicKey.default)],
         data: new Uint8Array(signer.signatureLength),
       })
   );
@@ -220,7 +216,7 @@ export function prepare(params: ExecuteParams): Prepared {
         (verify, i) =>
           new TransactionInstruction({
             ...verify,
-            keys: [verify.keys[0], readonly(new PublicKey(digest)), ...verify.keys.slice(2)],
+            keys: [verify.keys[0], readonly(new PublicKey(digest))],
             data: signatures[i],
           })
       );

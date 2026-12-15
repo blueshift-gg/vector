@@ -462,8 +462,7 @@ fn advance_stores_the_next_identity_it_gives() {
 
 /// The digest covers every byte of a `Verify` but its own address and the
 /// data. So other data of the same length is the same approval, and longer
-/// data is refused. So is any change to the accounts after the digest, which
-/// are the verifier's: another one, one fewer, or one made writable. Here
+/// data is refused. So is an account added, or the digest made writable. Here
 /// through a verifier that takes any signature, so that nothing but `Advance`
 /// refuses them.
 #[test]
@@ -472,10 +471,7 @@ fn the_digest_covers_a_verify_but_its_address_and_the_data() {
 
     let (mollusk, any_signature) = any_signature();
     let identity = [5; 32];
-    // An account of the verifier's, which it reads.
-    let state = Address::new_unique();
-    let mut signer = VectorSigner::new(ANY_SIGNATURE, &identity, 8, |_| Ok(vec![1; 8]))
-        .with_accounts(vec![state]);
+    let mut signer = VectorSigner::new(ANY_SIGNATURE, &identity, 8, |_| Ok(vec![1; 8]));
     let vector = signer.address();
     let accounts = [
         (
@@ -515,11 +511,5 @@ fn the_digest_covers_a_verify_but_its_address_and_the_data() {
             .push(AccountMeta::new_readonly(ANY_SIGNATURE, false))),
         refused
     );
-    assert_eq!(
-        run(|verify| {
-            verify.accounts.pop();
-        }),
-        refused
-    );
-    assert_eq!(run(|verify| verify.accounts[2].is_writable = true), refused);
+    assert_eq!(run(|verify| verify.accounts[1].is_writable = true), refused);
 }

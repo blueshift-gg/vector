@@ -4,7 +4,7 @@ use pinocchio::{
     AccountView, ProgramResult,
 };
 use solana_nostd_sha256::hashv;
-use vector_interface::{next_identity, transaction_parts, ADVANCE};
+use vector_interface::transaction_parts;
 use vector_signer::MAX_PASSTHROUGH_SIGNERS;
 
 use crate::{
@@ -17,9 +17,6 @@ use crate::{
 
 /// Length of `Advance` data: `valid_until`, a slot (u64 LE).
 pub const VALID_UNTIL_LEN: usize = 8;
-
-// Verifiers find the `Advance` by its first byte.
-const _: () = assert!(crate::VectorInstruction::Advance as u8 == ADVANCE);
 
 /// # Advance
 ///
@@ -58,7 +55,7 @@ const _: () = assert!(crate::VectorInstruction::Advance as u8 == ADVANCE);
 ///   every signer; `u64::MAX` for none. The digest covers it
 /// - nexts: for each signer, in order, `0` if its identity stays, or `1` and
 ///   the 32 bytes it becomes: only an identity of 32 bytes can. The digest
-///   covers them (see [`next_identity`])
+///   covers them
 ///
 /// Account Checks:
 /// - Vector: at least one, each a vector account, each listed once
@@ -68,7 +65,9 @@ pub struct Advance<'a> {
     vectors: &'a mut [AccountView],
     instructions_sysvar: &'a AccountView,
     valid_until: u64,
-    nexts: &'a [u8],
+    /// Each signer's next identity, if it has one, for the first `listed`.
+    nexts: [Option<&'a [u8; 32]>; MAX_PASSTHROUGH_SIGNERS],
+    listed: usize,
 }
 
 impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Advance<'a> {
@@ -89,15 +88,35 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Advance<'a> {
 
         // Validates the instruction data.
 
-        let Some((valid_until, nexts)) = data.split_first_chunk::<VALID_UNTIL_LEN>() else {
+        let Some((valid_until, mut rest)) = data.split_first_chunk::<VALID_UNTIL_LEN>() else {
             return Err(ProgramError::InvalidInstructionData);
         };
+        let mut nexts = [None; MAX_PASSTHROUGH_SIGNERS];
+        let mut listed = 0;
+        while let Some((&tag, after)) = rest.split_first() {
+            let Some(slot) = nexts.get_mut(listed) else {
+                return Err(ProgramError::InvalidInstructionData);
+            };
+            rest = match tag {
+                0 => after,
+                1 => {
+                    let Some((next, after)) = after.split_first_chunk() else {
+                        return Err(ProgramError::InvalidInstructionData);
+                    };
+                    *slot = Some(next);
+                    after
+                }
+                _ => return Err(ProgramError::InvalidInstructionData),
+            };
+            listed += 1;
+        }
 
         Ok(Self {
             vectors,
             instructions_sysvar,
             valid_until: u64::from_le_bytes(*valid_until),
             nexts,
+            listed,
         })
     }
 }
@@ -168,6 +187,7 @@ impl<'a> Advance<'a> {
         // Validates and advances each signer.
 
         let mut accounts = self.vectors.iter_mut().peekable();
+        let mut nexts = self.nexts.iter();
         while let Some(vector) = accounts.next() {
             // A nonce account right after the vector is the one it signs over.
             let nonce = accounts.next_if(|next| is_nonce_account(next));
@@ -251,20 +271,17 @@ impl<'a> Advance<'a> {
 
             // Stores its next identity, if it has one.
 
-            let Some(next) = next_identity(&mut self.nexts) else {
-                return Err(ProgramError::InvalidInstructionData);
-            };
-            if let Some(next) = next {
+            if let Some(Some(next)) = nexts.next() {
                 let Ok(identity) = <&mut [u8; 32]>::try_from(identity) else {
                     return Err(ProgramError::InvalidAccountData);
                 };
-                *identity = *next;
+                *identity = **next;
             }
         }
 
-        // Validates that every next identity is a signer's.
+        // Validates that the data gave each signer one next identity, or none.
 
-        if !self.nexts.is_empty() {
+        if self.listed != signers {
             return Err(ProgramError::InvalidInstructionData);
         }
 
