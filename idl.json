@@ -201,6 +201,16 @@
               "format": "u64",
               "endian": "le"
             }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "nexts",
+            "docs": [
+              "For each signer, in order: 0 if its identity stays, or 1 and the 32 bytes it becomes"
+            ],
+            "type": {
+              "kind": "bytesTypeNode"
+            }
           }
         ],
         "remainingAccounts": [

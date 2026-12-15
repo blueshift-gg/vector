@@ -27,7 +27,8 @@ type Sign<'a> = dyn FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a;
 /// signs bytes, so the code that uses it never depends on the scheme.
 pub struct VectorSigner<'a> {
     pub(crate) verifier: Address,
-    pub(crate) next_key: Vec<u8>,
+    pub(crate) next: Option<[u8; 32]>,
+    pub(crate) accounts: Vec<Address>,
     identity: Vec<u8>,
     identity_len: usize,
     pub(crate) signature_len: usize,
@@ -50,7 +51,8 @@ impl<'a> VectorSigner<'a> {
         let (address, _) = find_vector_pda(&verifier, identity);
         Self {
             verifier,
-            next_key: vec![],
+            next: None,
+            accounts: vec![],
             identity: identity.to_vec(),
             identity_len: identity.len(),
             signature_len,
@@ -67,9 +69,19 @@ impl<'a> VectorSigner<'a> {
         self
     }
 
-    /// For a key that rotates: what the account stores next.
-    pub fn with_next_key(mut self, next_key: &[u8]) -> Self {
-        self.next_key = next_key.to_vec();
+    /// For a key that rotates (see `vector_interface`): `next`, the hash that
+    /// commits to the key after this one, which the `Advance` stores as the
+    /// identity. A key that rotates signs last.
+    pub fn with_next(mut self, next: [u8; 32]) -> Self {
+        self.next = Some(next);
+        self
+    }
+
+    /// For a verifier with accounts of its own, which it reads: they follow
+    /// the digest in its `Verify`. A key that rotates names
+    /// [`INSTRUCTIONS_SYSVAR`](crate::INSTRUCTIONS_SYSVAR), to read its next.
+    pub fn with_accounts(mut self, accounts: Vec<Address>) -> Self {
+        self.accounts = accounts;
         self
     }
 

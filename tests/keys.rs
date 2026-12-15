@@ -3,6 +3,7 @@
 
 use ed25519_dalek::{Signer, SigningKey};
 use k256::ecdsa::SigningKey as Secp256k1SigningKey;
+use sha2::Sha256;
 use sha3::{Digest, Keccak256};
 use solana_address::Address;
 use solana_falcon512::Falcon512Pubkey;
@@ -12,7 +13,7 @@ pub use solana_falcon512::{
     FALCON_512_SIGNATURE_LEN as FALCON512_SIGNATURE_LEN,
 };
 pub use solana_xmss::PUBLIC_KEY_LEN as XMSS_PUBLIC_KEY_LEN;
-use vector_signer::{signed, VectorSigner};
+use vector_signer::{signed, signed_hash, SignError, VectorSigner, INSTRUCTIONS_SYSVAR};
 
 // The address each verifier in `verifiers/` is built for.
 pub const ED25519: Address = Address::from_str_const("ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG");
@@ -38,8 +39,10 @@ pub fn signature_len(verifier: &Address) -> usize {
         EIP191 => 65,
         FALCON512 => FALCON512_SIGNATURE_LEN,
         MLDSA44 => fips204::ml_dsa_44::SIG_LEN,
-        WINTERNITZ => solana_winternitz::SIGNATURE_LEN,
-        XMSS => solana_xmss::SIGNATURE_LEN,
+        // The key, which the identity commits to, then the signature; XMSS
+        // has the lowest leaf that may sign in between.
+        WINTERNITZ => solana_winternitz::PUBLIC_KEY_LEN + solana_winternitz::SIGNATURE_LEN,
+        XMSS => XMSS_PUBLIC_KEY_LEN + 4 + solana_xmss::SIGNATURE_LEN,
         _ => unreachable!("no verifier at {verifier}"),
     }
 }
@@ -55,18 +58,55 @@ pub fn falcon512_identity(wire: &[u8; FALCON512_PUBLIC_KEY_LEN]) -> [u8; FALCON5
         .as_bytes()
 }
 
-/// What an XMSS account holds: its key, and the lowest leaf that may sign
-/// next.
-pub fn xmss_next_key(public_key: &[u8; XMSS_PUBLIC_KEY_LEN], next_leaf: u32) -> [u8; 45] {
-    let mut next_key = [0; 45];
-    next_key[..XMSS_PUBLIC_KEY_LEN].copy_from_slice(public_key);
-    next_key[XMSS_PUBLIC_KEY_LEN..].copy_from_slice(&next_leaf.to_le_bytes());
-    next_key
+/// The identity of a Winternitz key: its SHA-256.
+pub fn winternitz_identity(key: &[u8]) -> [u8; 32] {
+    Sha256::digest(key).into()
 }
 
-/// The identity of an XMSS account: its first key, with every leaf unused.
-pub fn xmss_identity(public_key: &[u8; XMSS_PUBLIC_KEY_LEN]) -> [u8; 45] {
-    xmss_next_key(public_key, 0)
+/// The identity of an XMSS key whose lowest leaf that may sign is `leaf`.
+pub fn xmss_identity(key: &[u8], leaf: u32) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(key)
+        .chain_update(leaf.to_le_bytes())
+        .finalize()
+        .into()
+}
+
+/// A Winternitz signer of `key`, of its own account, which names
+/// `next_key`. `sign` signs once, the SHA-256 of what Vector signs.
+pub fn winternitz<'a>(
+    key: &[u8],
+    next_key: &[u8],
+    mut sign: impl FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a,
+) -> VectorSigner<'a> {
+    let key = key.to_vec();
+    VectorSigner::new(
+        WINTERNITZ,
+        &winternitz_identity(&key),
+        signature_len(&WINTERNITZ),
+        move |digest| Ok([&key[..], &sign(&signed_hash(digest))?].concat()),
+    )
+    .with_next(winternitz_identity(next_key))
+    .with_accounts(vec![INSTRUCTIONS_SYSVAR])
+}
+
+/// An XMSS signer of `key`, whose lowest leaf that may sign is `lowest`.
+/// `sign` signs at `leaf`, the SHA-256 of what Vector signs.
+pub fn xmss<'a>(
+    key: &[u8],
+    lowest: u32,
+    leaf: u32,
+    mut sign: impl FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a,
+) -> VectorSigner<'a> {
+    let next = xmss_identity(key, leaf + 1);
+    let first = xmss_identity(key, 0);
+    let key = key.to_vec();
+    VectorSigner::new(XMSS, &first, signature_len(&XMSS), move |digest| {
+        let signature = sign(&signed_hash(digest))?;
+        Ok([&key[..], &lowest.to_le_bytes(), &signature].concat())
+    })
+    .with_next(next)
+    .with_accounts(vec![INSTRUCTIONS_SYSVAR])
 }
 
 /// The identity of an Ed25519 key.

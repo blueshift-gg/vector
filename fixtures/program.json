@@ -12,8 +12,8 @@
   "falcon512SignatureLen": 666,
   "secp256k1SignatureLen": 64,
   "eip191SignatureLen": 65,
-  "winternitzSignatureLen": 849,
-  "xmssSignatureLen": 1037,
+  "winternitzSignatureLen": 890,
+  "xmssSignatureLen": 1082,
   "verifiers": {
     "ed25519": "ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG",
     "mldsa44": "MLDSA44TaUaTDm3hyxNPM5JTq4ZnjVLeRKicWeXuWzA",

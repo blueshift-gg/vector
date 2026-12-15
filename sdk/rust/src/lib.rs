@@ -15,8 +15,6 @@
 //! transactions.
 #![cfg_attr(not(feature = "client"), no_std)]
 
-use solana_address::declare_id;
-
 mod error;
 mod state;
 
@@ -24,8 +22,11 @@ pub use error::VectorError;
 pub use state::{NonceAccount, VectorAccount, VECTOR_SEED};
 
 #[cfg(feature = "idl")]
-codama::codama_program!(name = "vector");
-declare_id!("vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV");
+codama::codama_program!(
+    name = "vector",
+    address = "vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV"
+);
+pub use vector_interface::ID;
 
 /// The program's instructions: the first byte of an instruction's data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +43,11 @@ pub enum VectorInstruction {
             "valid_until",
             number(u64),
             docs = "The last slot the transaction may land in; u64::MAX for none"
+        )),
+        codama(argument(
+            "nexts",
+            bytes,
+            docs = "For each signer, in order: 0 if its identity stays, or 1 and the 32 bytes it becomes"
         )),
         codama(remaining_accounts(
             argument("signers"),

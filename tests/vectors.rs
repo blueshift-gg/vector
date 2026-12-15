@@ -11,8 +11,9 @@
 use crate::common::{at, build_vector_account, mollusk, stored, RENT};
 use crate::keys::{
     ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity,
-    secp256k1_compressed_pubkey, signature_len, xmss_identity, xmss_next_key, ED25519, EIP191,
-    FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
+    secp256k1_compressed_pubkey, signature_len, winternitz_identity, xmss_identity, ED25519,
+    EIP191, FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1,
+    WINTERNITZ, XMSS,
 };
 use crate::rotation::fill;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -33,7 +34,7 @@ use solana_program_error::ProgramError;
 use solana_winternitz::hazmat;
 use vector_signer::{
     create_withdraw_instruction, find_system_pda, find_vector_pda, prepare, signed, Options,
-    Prepared, VectorSigner, ID as PROGRAM_ID,
+    Prepared, VectorAccount, VectorSigner, ID as PROGRAM_ID, INSTRUCTIONS_SYSVAR,
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
@@ -75,7 +76,8 @@ struct Signer {
     verifier: Address,
     identity: Vec<u8>,
     nonce: [u8; 32],
-    next_key: Vec<u8>,
+    /// What a key that rotates rotates to.
+    next: Option<[u8; 32]>,
 }
 
 impl Signer {
@@ -87,8 +89,13 @@ impl Signer {
             &self.identity,
             signature_len(&self.verifier),
             |_| unreachable!(),
-        )
-        .with_next_key(&self.next_key);
+        );
+        let client = match self.next {
+            Some(next) => client
+                .with_next(next)
+                .with_accounts(vec![INSTRUCTIONS_SYSVAR]),
+            None => client,
+        };
         match self.verifier == MLDSA44 {
             true => client.with_identity_len(MLDSA44_IDENTITY_LEN),
             false => client,
@@ -171,7 +178,7 @@ impl Setup {
                     "seed": hex(&Sha256::digest([signer.verifier.as_ref(), &signer.identity].concat())),
                     "systemPda": find_system_pda(&vector).0.to_string(),
                     "nonce": hex(&signer.nonce),
-                    "nextKey": hex(&signer.next_key),
+                    "next": signer.next.map(|next| hex(&next)),
                     "signedOver": hex(&match i {
                         0 => Sha256::digest([self.nonce_account_nonce, signer.nonce].concat()).into(),
                         _ => signer.nonce,
@@ -204,30 +211,32 @@ fn regenerate_vectors() {
         secp256k1_compressed_pubkey(&secp256k1).to_vec(),
         falcon512_identity(falcon_pk.as_bytes().try_into().unwrap()).to_vec(),
         mldsa_pk.to_vec(),
-        winternitz.verifying_key().to_bytes().to_vec(),
-        xmss_identity(&xmss.verifying_key().to_bytes()).to_vec(),
+        winternitz_identity(&winternitz.verifying_key().to_bytes()).to_vec(),
+        xmss_identity(&xmss.verifying_key().to_bytes(), 0).to_vec(),
     ];
-    let next_keys: [Vec<u8>; 7] = [
-        vec![],
-        vec![],
-        vec![],
-        vec![],
-        vec![],
-        winternitz_next.verifying_key().to_bytes().to_vec(),
-        // XMSS keeps its key: leaf 5 signs, so leaf 6 is next.
-        xmss_next_key(&xmss.verifying_key().to_bytes(), 6).to_vec(),
+    let nexts: [Option<[u8; 32]>; 7] = [
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(winternitz_identity(
+            &winternitz_next.verifying_key().to_bytes(),
+        )),
+        // XMSS keeps its key: leaf 5 signs, so leaf 6 is the lowest next.
+        Some(xmss_identity(&xmss.verifying_key().to_bytes(), 6)),
     ];
     let setup = Setup::new();
     let signers: Vec<Signer> = SCHEMES
         .iter()
         .zip(identities)
-        .zip(next_keys)
+        .zip(nexts)
         .enumerate()
-        .map(|(i, ((verifier, identity), next_key))| Signer {
+        .map(|(i, ((verifier, identity), next))| Signer {
             verifier: *verifier,
             identity,
             nonce: [0x10 + i as u8; 32],
-            next_key,
+            next,
         })
         .collect();
 
@@ -257,16 +266,25 @@ fn regenerate_vectors() {
             wire
         },
         mldsa_sk.try_sign(&signed(&digest), &[]).unwrap().to_vec(),
-        winternitz
-            .sign_at(0, &vector_signer::signed_hash(&digest), fill(&mut state))
-            .unwrap()
-            .as_bytes()
-            .to_vec(),
-        // A leaf past 0, so the leaf field is not all zeros.
-        xmss.sign_at(5, &vector_signer::signed_hash(&digest), fill(&mut state))
-            .unwrap()
-            .as_bytes()
-            .to_vec(),
+        // The key, then the signature.
+        [
+            &winternitz.verifying_key().to_bytes()[..],
+            winternitz
+                .sign_at(0, &vector_signer::signed_hash(&digest), fill(&mut state))
+                .unwrap()
+                .as_bytes(),
+        ]
+        .concat(),
+        // The key, the lowest leaf that may sign, then the signature: at a
+        // leaf past 0, so the leaf field is not all zeros.
+        [
+            &xmss.verifying_key().to_bytes()[..],
+            &0u32.to_le_bytes(),
+            xmss.sign_at(5, &vector_signer::signed_hash(&digest), fill(&mut state))
+                .unwrap()
+                .as_bytes(),
+        ]
+        .concat(),
     ];
     let json = setup.json(&signers, &signatures);
     std::fs::write(FILE, serde_json::to_string_pretty(&json).unwrap() + "\n").unwrap();
@@ -295,7 +313,8 @@ fn vectors_are_what_the_program_and_sdk_compute() {
                 verifier,
                 identity: unhex(&signer["identity"]),
                 nonce: unhex(&signer["nonce"]).try_into().unwrap(),
-                next_key: unhex(&signer["nextKey"]),
+                next: (!signer["next"].is_null())
+                    .then(|| unhex(&signer["next"]).try_into().unwrap()),
             }
         })
         .collect();
@@ -340,8 +359,8 @@ fn vectors_are_what_the_program_and_sdk_compute() {
     accounts.extend([
         (setup.nonce_account, nonce_account),
         (Address::from(digest), Account::default()),
-        (setup.fee_payer, Account::new(RENT, 0, &Address::default())),
     ]);
+    accounts.extend([(setup.fee_payer, Account::new(RENT, 0, &Address::default()))]);
     // The last slot it may land in.
     let mut mollusk = at(VALID_UNTIL);
     mollusk.compute_budget.compute_unit_limit = 1_400_000;
@@ -368,6 +387,17 @@ fn vectors_are_what_the_program_and_sdk_compute() {
     assert_eq!(nonce_of(&accounts[0].0), signers[0].nonce);
     for (vector, _) in &accounts[1..signers.len()] {
         assert_eq!(nonce_of(vector), digest);
+    }
+    // And the keys that rotate hold the next one.
+    for (signer, (vector, _)) in signers.iter().zip(&accounts) {
+        if let Some(next) = signer.next {
+            let (_, account) = landed
+                .resulting_accounts
+                .iter()
+                .find(|(key, _)| key == vector)
+                .unwrap();
+            assert_eq!(account.data[VectorAccount::HEADER_LEN..], next);
+        }
     }
 
     // A signature moved to another signer's place does not verify.

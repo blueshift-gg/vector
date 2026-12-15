@@ -3460,6 +3460,7 @@ name = "vector-interface"
 version = "0.2.0-rc.1"
 dependencies = [
  "pinocchio",
+ "solana-address 2.9.1",
 ]
 
 [[package]]

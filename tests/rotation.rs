@@ -1,92 +1,97 @@
-//! Full transaction execution: stable PDA, current-key authority and rollback.
+//! Full transaction execution: stable PDA, current-key authority and rollback,
+//! for the keys that rotate.
 
 use mollusk_svm::result::{types::TransactionProgramResult, Check};
 use solana_account::Account;
 use solana_address::Address;
 use solana_program_error::ProgramError;
-use solana_winternitz::hazmat::{self, OneTime, SigningKey};
+use solana_winternitz::hazmat;
 use solana_xmss as xmss;
 use vector_signer::{
-    create_close_instruction, create_withdraw_instruction, execute, signed_hash, Approval, Options,
-    SignError, VectorAccount, VectorError, VectorSigner, ID as PROGRAM_ID,
+    create_close_instruction, create_withdraw_instruction, execute, Approval, Options,
+    VectorAccount, VectorError, VectorSigner, ID as PROGRAM_ID,
 };
 
 use crate::common::{
-    account_len, advance, build_vector_account, expected_advanced_data, mollusk, passthrough,
-    process_transaction, NONCE,
+    account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
 };
-use crate::keys::{signature_len, xmss_identity, WINTERNITZ, XMSS};
-
-/// The identity of the account whose first key is `key`: what it stores,
-/// and what an advance replaces. The key, and for XMSS its lowest leaf that
-/// may sign next.
-type Identity = fn(key: &[u8]) -> Vec<u8>;
+use crate::keys::{winternitz, winternitz_identity, xmss_identity, WINTERNITZ, XMSS};
 
 /// Where the identity starts in the account: after the header.
 const KEY: usize = VectorAccount::HEADER_LEN;
 
-fn winternitz(key: &[u8]) -> Vec<u8> {
-    key.to_vec()
+/// What that account holds once it moved to `nonce`, holding `stored`.
+fn data(nonce: [u8; 32], verifier: &Address, identity: &[u8], stored: &[u8]) -> Vec<u8> {
+    build_vector_account(nonce, verifier, identity, 0, stored).data
 }
 
-fn xmss(key: &[u8]) -> Vec<u8> {
-    xmss_identity(key.try_into().unwrap()).to_vec()
+/// Three Winternitz keys, from the stream at `seed`.
+fn winternitz_keys(seed: &mut u64) -> [(hazmat::SecretKey, [u8; 41]); 3] {
+    [(); 3].map(|()| {
+        let key = hazmat::SecretKey::generate(fill(seed)).unwrap();
+        let public = key.verifying_key().to_bytes();
+        (key, public)
+    })
 }
 
 #[test]
 fn winternitz_rotates_without_moving_the_account() {
-    round_trip::<hazmat::SecretKey>(&WINTERNITZ, winternitz, |signature| {
-        signature.as_bytes().to_vec()
+    let mut seed = 1;
+    let [(one, first), (two, second), (_, third)] = winternitz_keys(&mut seed);
+    let [mut r1, mut r2] = [2, 3];
+    let one = winternitz(&first, &second, |digest| {
+        Ok(one.sign_at(0, digest, fill(&mut r1))?.as_bytes().to_vec())
     });
+    let vector = one.address();
+    let two = winternitz(&second, &third, |digest| {
+        Ok(two.sign_at(0, digest, fill(&mut r2))?.as_bytes().to_vec())
+    })
+    .with_address(vector);
+    round_trip(
+        &WINTERNITZ,
+        &winternitz_identity(&first),
+        [one, two],
+        [winternitz_identity(&second), winternitz_identity(&third)],
+    );
 }
 
 #[test]
-fn xmss_rotates_without_moving_the_account() {
-    round_trip::<xmss::hazmat::SecretKey>(&XMSS, xmss, |signature| signature.as_bytes().to_vec());
+fn xmss_moves_its_leaf_without_moving_the_account() {
+    let mut seed = 1;
+    let key = xmss::hazmat::SecretKey::generate(fill(&mut seed)).unwrap();
+    let public = key.verifying_key().to_bytes();
+    let [mut r1, mut r2] = [2, 3];
+    let one = crate::keys::xmss(&public, 0, 0, |digest| {
+        Ok(key.sign_at(0, digest, fill(&mut r1))?.as_bytes().to_vec())
+    });
+    let two = crate::keys::xmss(&public, 1, 1, |digest| {
+        Ok(key.sign_at(1, digest, fill(&mut r2))?.as_bytes().to_vec())
+    });
+    round_trip(
+        &XMSS,
+        &xmss_identity(&public, 0),
+        [one, two],
+        [xmss_identity(&public, 1), xmss_identity(&public, 2)],
+    );
 }
 
-/// The signer of the account created with `identity`: `key` signs, once, and
-/// the account then stores `next_key`.
-fn signer<'a, K: OneTime>(
+/// `one` signs a withdrawal, and the account then holds `stored[0]`; `two`
+/// signs after it, and the account then holds `stored[1]`.
+fn round_trip(
     verifier: &Address,
     identity: &[u8],
-    key: &'a mut SigningKey<K>,
-    next_key: &[u8],
-    wire: fn(K::Signature) -> Vec<u8>,
-) -> VectorSigner<'a> {
-    let sign = move |digest: &[u8; 32]| -> Result<Vec<u8>, SignError> {
-        Ok(wire(key.sign(&signed_hash(digest)).unwrap()))
-    };
-    VectorSigner::new(*verifier, identity, signature_len(verifier), sign).with_next_key(next_key)
-}
-
-fn round_trip<K: OneTime>(
-    verifier: &Address,
-    identity: Identity,
-    wire: fn(K::Signature) -> Vec<u8>,
+    [mut one, mut two]: [VectorSigner; 2],
+    [stored_second, stored_third]: [[u8; 32]; 2],
 ) {
-    let directory = tempfile::tempdir().unwrap();
-    let mut first = SigningKey::<K>::create(directory.path().join("first.key")).unwrap();
-    let mut second = SigningKey::<K>::create(directory.path().join("second.key")).unwrap();
-    let third = SigningKey::<K>::create(directory.path().join("third.key")).unwrap();
-    // What the account holds once `key` is its key: a new XMSS key starts
-    // at leaf 0.
-    let store = identity;
-    // The first key names the account for good.
-    let identity = store(first.verifying_key().as_ref());
-    let stored_second = store(second.verifying_key().as_ref());
-    let stored_third = store(third.verifying_key().as_ref());
-    let mut one = signer(verifier, &identity, &mut first, &stored_second, wire);
-    let mut two = signer(verifier, &identity, &mut second, &stored_third, wire);
     let vector = one.address();
     let payer = Address::new_unique();
     let mollusk = mollusk();
-    let rent = mollusk.sysvars.rent.minimum_balance(account_len(&identity));
+    let rent = mollusk.sysvars.rent.minimum_balance(account_len(identity));
     let receiver = Address::new_unique();
     let accounts = vec![
         (
             vector,
-            build_vector_account(NONCE, verifier, &identity, rent + 5_000_000, &identity),
+            build_vector_account(NONCE, verifier, identity, rent + 5_000_000, identity),
         ),
         (receiver, Account::new(1_000_000, 0, &Address::default())),
     ];
@@ -110,7 +115,7 @@ fn round_trip<K: OneTime>(
     let account = &rotated.iter().find(|(key, _)| *key == vector).unwrap().1;
     assert_eq!(
         account.data,
-        expected_advanced_data(digest, verifier, &identity, &stored_second)
+        data(digest, verifier, identity, &stored_second)
     );
     assert_eq!(account.lamports, rent + 2_000_000);
     assert_eq!(
@@ -161,7 +166,7 @@ fn round_trip<K: OneTime>(
         .1;
     assert_eq!(
         account.data,
-        expected_advanced_data(next_message, verifier, &identity, &stored_third)
+        data(next_message, verifier, identity, &stored_third)
     );
     assert_eq!(account.lamports, rent + 1_000_000);
 
@@ -174,7 +179,7 @@ fn round_trip<K: OneTime>(
         .unwrap()
         .1
         .data[KEY..]
-        .copy_from_slice(&identity);
+        .copy_from_slice(identity);
     let rejected = process_transaction(&mollusk, &next_transaction, &wrong_key, &[]);
     assert_eq!(
         rejected.program_result,
@@ -197,32 +202,25 @@ pub(crate) fn fill(
     }
 }
 
-/// The digest covers each signer's next key. A relayer that puts another
-/// one in the `Verify` leaves a signature that still verifies, over a
-/// digest that is no longer the transaction's: the `Advance`, the second
+/// The digest covers each signer's next key. A relayer that puts another one
+/// in the `Advance` leaves a signature that still verifies, over a digest
+/// that is no longer the transaction's: the `Advance`, the second
 /// instruction, refuses, and the key stays.
 #[test]
-fn advance_refuses_a_next_key_changed_after_signing() {
-    let mut state = 7;
-    let key = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
-    let identity = key.verifying_key().to_bytes();
-    let mut signer = VectorSigner::new(
-        WINTERNITZ,
-        &identity,
-        signature_len(&WINTERNITZ),
-        |digest| {
-            let signature = key.sign_at(0, &signed_hash(digest), fill(&mut state));
-            Ok(signature.unwrap().as_bytes().to_vec())
-        },
-    )
-    .with_next_key(&[7; 41]);
+fn advance_refuses_a_next_changed_after_signing() {
+    let mut seed = 7;
+    let [(key, first), (_, next_key), _] = winternitz_keys(&mut seed);
+    let identity = winternitz_identity(&first);
+    let mut signer = winternitz(&first, &next_key, |digest| {
+        Ok(key.sign_at(0, digest, fill(&mut seed))?.as_bytes().to_vec())
+    });
     let vector = signer.address();
     let accounts = [(
         vector,
         build_vector_account(NONCE, &WINTERNITZ, &identity, 10_000_000, &identity),
     )];
     let mut advance = advance(&mut [signer.at(NONCE)], &[]).instructions;
-    advance[0].data[1..42].copy_from_slice(&[8; 41]);
+    advance[1].data[10..].copy_from_slice(&[9; 32]);
     let result = process_transaction(&mollusk(), &advance, &accounts, &[]);
     assert_eq!(
         result.program_result,
@@ -231,27 +229,19 @@ fn advance_refuses_a_next_key_changed_after_signing() {
     assert_eq!(result.resulting_accounts, accounts);
 }
 
-/// A next key signed over a nonce account lands: the key is replaced and
-/// only the nonce account moves. The program cannot see a second signature
-/// by the same one-time key over another nonce account, so a signer must
-/// never make one; once the first has landed, its verifier refuses the
-/// second, by the key the account holds now.
+/// A key signed over a nonce account rotates too: the key is replaced and
+/// the nonce account moves. The program cannot see a second signature by the
+/// same one-time key over another nonce account, so a signer must never make
+/// one; once the first has landed, its verifier refuses the second, by the
+/// key the account holds now.
 #[test]
 fn a_key_rotates_over_a_nonce_account_and_its_second_signature_is_refused() {
-    let mut state = 7;
-    let key = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
-    let identity = key.verifying_key().to_bytes();
-    let next_key = [7; 41];
-    let mut signer = VectorSigner::new(
-        WINTERNITZ,
-        &identity,
-        signature_len(&WINTERNITZ),
-        |digest| {
-            let signature = key.sign_at(0, &signed_hash(digest), fill(&mut state));
-            Ok(signature.unwrap().as_bytes().to_vec())
-        },
-    )
-    .with_next_key(&next_key);
+    let mut seed = 7;
+    let [(key, public), (_, next_key), _] = winternitz_keys(&mut seed);
+    let identity = winternitz_identity(&public);
+    let mut signer = winternitz(&public, &next_key, |digest| {
+        Ok(key.sign_at(0, digest, fill(&mut seed))?.as_bytes().to_vec())
+    });
     let vector = signer.address();
     // Past the slot the nonce accounts were created in.
     let mollusk = crate::common::at(5);
@@ -288,7 +278,12 @@ fn a_key_rotates_over_a_nonce_account_and_its_second_signature_is_refused() {
     let after = result.resulting_accounts;
     assert_eq!(
         after[0].1.data,
-        expected_advanced_data(NONCE, &WINTERNITZ, &identity, &next_key)
+        data(
+            NONCE,
+            &WINTERNITZ,
+            &identity,
+            &winternitz_identity(&next_key)
+        )
     );
     assert_eq!(after[1].1.data[..32], landed.1);
     assert_eq!(after[2], accounts[2]);
@@ -303,35 +298,33 @@ fn a_key_rotates_over_a_nonce_account_and_its_second_signature_is_refused() {
 
 #[test]
 fn winternitz_account_closes() {
-    closes::<hazmat::SecretKey>(&WINTERNITZ, winternitz, |signature| {
-        signature.as_bytes().to_vec()
+    let mut seed = 8;
+    let [(key, public), (_, next_key), _] = winternitz_keys(&mut seed);
+    let signer = winternitz(&public, &next_key, |digest| {
+        Ok(key.sign_at(0, digest, fill(&mut seed))?.as_bytes().to_vec())
     });
+    closes(&WINTERNITZ, &winternitz_identity(&public), signer);
 }
 
 #[test]
 fn xmss_account_closes() {
-    closes::<xmss::hazmat::SecretKey>(&XMSS, xmss, |signature| signature.as_bytes().to_vec());
+    let mut seed = 8;
+    let key = xmss::hazmat::SecretKey::generate(fill(&mut seed)).unwrap();
+    let public = key.verifying_key().to_bytes();
+    let signer = crate::keys::xmss(&public, 0, 0, |digest| {
+        Ok(key.sign_at(0, digest, fill(&mut seed))?.as_bytes().to_vec())
+    });
+    closes(&XMSS, &xmss_identity(&public, 0), signer);
 }
 
-/// `Close` empties the account like any other. Created again, it starts over at its first key (and, for XMSS,
-/// leaf 0) with a fresh nonce, so no advance signed before verifies: only a
-/// signer that kept its record of used keys and leaves may sign for it.
-fn closes<K: OneTime>(verifier: &Address, identity: Identity, wire: fn(K::Signature) -> Vec<u8>) {
-    let store = identity;
-    let directory = tempfile::tempdir().unwrap();
+/// `Close` empties the account like any other. Created again, it starts over
+/// at its first key (and, for XMSS, leaf 0) with a fresh nonce, so no advance
+/// signed before verifies: only a signer that kept its record of used keys
+/// and leaves may sign for it.
+fn closes(verifier: &Address, identity: &[u8], mut signer: VectorSigner) {
     let mollusk = mollusk();
-    let next = SigningKey::<K>::create(directory.path().join("next.key")).unwrap();
-    let lamports = mollusk
-        .sysvars
-        .rent
-        .minimum_balance(account_len(&store(next.verifying_key().as_ref())))
-        + 5_000_000;
+    let lamports = mollusk.sysvars.rent.minimum_balance(account_len(identity)) + 5_000_000;
     let receiver = Address::new_unique();
-    let next_key = store(next.verifying_key().as_ref()).to_vec();
-
-    let mut key = SigningKey::<K>::create(directory.path().join("close.key")).unwrap();
-    let identity = store(key.verifying_key().as_ref());
-    let mut signer = signer(verifier, &identity, &mut key, &next_key, wire);
     let vector = signer.address();
     let close = passthrough(
         &[signer.at(NONCE)],
@@ -343,7 +336,7 @@ fn closes<K: OneTime>(verifier: &Address, identity: Identity, wire: fn(K::Signat
         &[
             (
                 vector,
-                build_vector_account(NONCE, verifier, &identity, lamports, &identity),
+                build_vector_account(NONCE, verifier, identity, lamports, identity),
             ),
             (receiver, Account::new(1_000_000, 0, &Address::default())),
         ],
@@ -374,6 +367,6 @@ fn closes<K: OneTime>(verifier: &Address, identity: Identity, wire: fn(K::Signat
         &[Check::success()],
     );
     let data = &created.get_account(&vector).unwrap().data;
-    assert_eq!(&data[KEY..], &identity[..]);
+    assert_eq!(&data[KEY..], identity);
     assert_ne!(&data[..32], &NONCE[..]);
 }

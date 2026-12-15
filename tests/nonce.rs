@@ -352,9 +352,10 @@ fn advance_refuses_a_signature_over_another_nonce_than_it_moves() {
     refused(&world.sign(Some((zero, NONCE)), &[]).instructions);
 }
 
-/// The digest covers a `Verify`'s accounts, and which accounts a verifier
-/// reads is its own to check. So `Advance` refuses one added after signing, over
-/// the vector's nonce or a nonce account, and nothing changes.
+/// A `Verify` lists the vector and the digest, then the verifier's own
+/// accounts: a verifier that has none refuses one more, over the vector's
+/// nonce or a nonce account, and nothing changes. The digest covers them too
+/// (see `the_digest_covers_a_verify_but_its_address_and_the_data`).
 #[test]
 fn advance_refuses_an_account_added_to_a_verify() {
     let world = World::new();
@@ -372,7 +373,7 @@ fn advance_refuses_an_account_added_to_a_verify() {
         let (result, accounts) = world.run(&with_more, &world.accounts);
         assert_eq!(
             result,
-            TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature)
+            TransactionProgramResult::Failure(0, ProgramError::InvalidArgument)
         );
         assert_eq!(accounts, world.accounts);
     }

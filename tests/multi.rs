@@ -251,13 +251,13 @@ fn advance_errors() {
         failure(ADVANCE, ProgramError::UnsupportedSysvar)
     );
 
-    // An account the program does not own. Its verifier does not care whose
-    // it is: `Advance` does.
+    // An account the program does not own: its verifier refuses it, before
+    // `Advance` would.
     let mut foreign = world.accounts.clone();
     foreign[1].1.owner = Address::new_unique();
     assert_eq!(
         world.run(&transaction, &foreign).0,
-        failure(ADVANCE, ProgramError::InvalidAccountOwner)
+        failure(0, ProgramError::IllegalOwner)
     );
 
     // Called from inside another instruction, where the instruction list is

@@ -26,8 +26,8 @@ use mollusk_svm::{
 use mollusk_svm_programs_token::token::{self, keyed_account};
 use sha2::{Digest, Sha256};
 use solana_account::Account;
-use solana_address::Address;
-use solana_instruction::Instruction;
+use solana_address::{address, Address};
+use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use solana_program_option::COption;
 use solana_program_pack::Pack;
@@ -38,7 +38,7 @@ use spl_token_interface::{
 use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, find_system_pda,
     find_vector_pda, prepare, Approval, Executed, Options, Prepared, VectorAccount, VectorSigner,
-    ID as PROGRAM_ID,
+    ID as PROGRAM_ID, INSTRUCTIONS_SYSVAR,
 };
 
 /// The `Passthrough` that runs `instructions` as the accounts of `signers`, to
@@ -55,19 +55,24 @@ pub fn passthrough(signers: &[Approval], instructions: &[Instruction]) -> Instru
 
 /// The transaction that runs `instructions` as the account of `verifier` and
 /// `identity`, at `nonce`, for a test that signs it by hand, or badly: see
-/// [`Prepared::finish`]. An empty `next_key` is none. The digest covers
-/// `signature_len`, the length of the signature to come.
+/// [`Prepared::finish`]. `next` is the hash a key that rotates rotates to,
+/// which its verifier reads through the instructions sysvar.
+/// The digest covers `signature_len`, the length of the signature to come.
 pub fn unsigned(
     verifier: &Address,
     identity: &[u8],
     signature_len: usize,
-    next_key: &[u8],
+    next: Option<[u8; 32]>,
     nonce: [u8; 32],
     instructions: &[Instruction],
 ) -> Prepared {
     let mut signer =
-        VectorSigner::new(*verifier, identity, signature_len, |_| Err("no key".into()))
-            .with_next_key(next_key);
+        VectorSigner::new(*verifier, identity, signature_len, |_| Err("no key".into()));
+    if let Some(next) = next {
+        signer = signer
+            .with_next(next)
+            .with_accounts(vec![INSTRUCTIONS_SYSVAR]);
+    }
     let payer = Address::new_unique();
     prepare(
         &[signer.at(nonce)],
@@ -139,9 +144,9 @@ pub fn account_len(identity: &[u8]) -> usize {
 /// instructions sysvar then holds all of them with message-level flags, as
 /// on a cluster; Mollusk's instruction chains give each instruction a sysvar
 /// of its own. The fee payer is an account of none of the instructions and
-/// is left out of the resulting accounts. So is the digest a `Verify`
-/// names, its second account: an address where no account is, which Mollusk
-/// still wants one for.
+/// is left out of the resulting accounts. So is every address a `Verify`
+/// names that `accounts` does not have, such as the digest: an address where
+/// no account is, which Mollusk still wants one for.
 pub fn process_transaction<'a>(
     mollusk: &Mollusk,
     instructions: impl IntoIterator<Item = &'a Instruction>,
@@ -152,16 +157,17 @@ pub fn process_transaction<'a>(
     let payer = Address::new_unique();
     let mut accounts = accounts.to_vec();
     let given = accounts.len();
-    for instruction in &instructions {
-        let verify = instruction.program_id != PROGRAM_ID;
-        let digest = instruction.accounts.get(1).map(|meta| meta.pubkey);
-        if let Some(digest) =
-            digest.filter(|digest| verify && accounts.iter().all(|(address, _)| address != digest))
-        {
-            accounts.push((digest, Account::default()));
+    // Mollusk keeps the instructions sysvar itself.
+    let sysvar = address!("Sysvar1nstructions1111111111111111111111111");
+    for instruction in instructions.iter().filter(|ix| ix.program_id != PROGRAM_ID) {
+        for meta in &instruction.accounts {
+            if meta.pubkey != sysvar && accounts.iter().all(|(address, _)| *address != meta.pubkey)
+            {
+                accounts.push((meta.pubkey, Account::default()));
+            }
         }
     }
-    let digests: Vec<Address> = accounts[given..].iter().map(|(key, _)| *key).collect();
+    let unbacked: Vec<Address> = accounts[given..].iter().map(|(key, _)| *key).collect();
     accounts.push((payer, Account::new(10_000_000_000, 0, &Address::default())));
     let mut result = mollusk.process_and_validate_transaction_instructions(
         &instructions,
@@ -171,7 +177,7 @@ pub fn process_transaction<'a>(
     );
     result
         .resulting_accounts
-        .retain(|(key, _)| *key != payer && !digests.contains(key));
+        .retain(|(key, _)| *key != payer && !unbacked.contains(key));
     result
 }
 
@@ -216,14 +222,15 @@ pub fn expected_advanced_data(
     .concat()
 }
 
-/// What `account` holds after `executed`: the next nonce, and the next key
-/// if its `Verify` carries one.
+/// What `account` holds after `executed`, its one signer: the next nonce,
+/// and the next identity its `Advance` gives it, if any.
 fn advanced(account: &Account, executed: &Executed) -> Vec<u8> {
     let mut data = account.data.clone();
     data[..32].copy_from_slice(&executed.next_nonce);
-    if let [1, rest @ ..] = &executed.instructions[0].data[..] {
-        let key = &mut data[VectorAccount::HEADER_LEN..];
-        key.copy_from_slice(&rest[..key.len()]);
+    // The `Advance`'s data: its tag, `valid_until`, then `0`, or `1` and the
+    // next identity.
+    if let [1, next @ ..] = &executed.instructions[1].data[9..] {
+        data[VectorAccount::HEADER_LEN..].copy_from_slice(next);
     }
     data
 }
@@ -296,8 +303,10 @@ impl Key<'_> {
     }
 
     /// The verifier refuses a signature of another digest or of another
-    /// length, a next key where the key stays and none where it rotates, and
-    /// an account whose identity is not as long as it should be.
+    /// length, no next key for one that rotates, an account of its own it
+    /// does not use, an account whose identity is not as long as it should be, and any
+    /// but the one vector account of this verifier and identity: one not
+    /// Vector's, or one that names another verifier.
     pub fn refusals(mut self) {
         let (mollusk, vector, account) = self.vector(0);
         let transaction = self.execute(&[], &[]).instructions;
@@ -309,22 +318,43 @@ impl Key<'_> {
         shorter.data.pop();
         let mut longer = verify.clone();
         longer.data.push(0);
-        let mut other_next_key = verify.clone();
-        let next_key = 1..1 + account.data.len() - VectorAccount::HEADER_LEN;
-        if verify.data[0] == 1 {
-            other_next_key.data.drain(next_key);
-        } else {
-            other_next_key.data.splice(1..1, next_key.map(|_| 7));
+        let mut more_accounts = verify.clone();
+        more_accounts
+            .accounts
+            .push(AccountMeta::new_readonly(Address::new_unique(), false));
+        let advance = &transaction[1];
+        let mut cases = vec![
+            (
+                other_message,
+                advance.clone(),
+                ProgramError::MissingRequiredSignature,
+            ),
+            (
+                shorter,
+                advance.clone(),
+                ProgramError::InvalidInstructionData,
+            ),
+            (
+                longer,
+                advance.clone(),
+                ProgramError::InvalidInstructionData,
+            ),
+            (
+                more_accounts,
+                advance.clone(),
+                ProgramError::InvalidArgument,
+            ),
+        ];
+        // A key that rotates: the `Advance` gives it no next key.
+        if advance.data.len() > 10 {
+            let mut no_next = advance.clone();
+            no_next.data.truncate(9);
+            no_next.data.push(0);
+            cases.push((verify.clone(), no_next, ProgramError::InvalidArgument));
         }
-        other_next_key.data[0] ^= 1;
 
-        for (verify, error) in [
-            (other_message, ProgramError::MissingRequiredSignature),
-            (shorter, ProgramError::InvalidInstructionData),
-            (longer, ProgramError::InvalidInstructionData),
-            (other_next_key, ProgramError::InvalidInstructionData),
-        ] {
-            let transaction = [verify, transaction[1].clone()];
+        for (verify, advance, error) in cases {
+            let transaction = [verify, advance];
             let accounts = [(vector, account.clone())];
             let result = process_transaction(&mollusk, &transaction, &accounts, &[]);
             assert_eq!(
@@ -332,6 +362,21 @@ impl Key<'_> {
                 TransactionProgramResult::Failure(0, error)
             );
             assert_eq!(result.resulting_accounts, accounts);
+        }
+
+        let mut not_vectors = account.clone();
+        not_vectors.owner = Address::new_unique();
+        let mut of_another_verifier = account.clone();
+        of_another_verifier.data[64..96].copy_from_slice(Address::new_unique().as_ref());
+        for (account, error) in [
+            (not_vectors, ProgramError::IllegalOwner),
+            (of_another_verifier, ProgramError::InvalidAccountData),
+        ] {
+            let result = process_transaction(&mollusk, &transaction, &[(vector, account)], &[]);
+            assert_eq!(
+                result.program_result,
+                TransactionProgramResult::Failure(0, error)
+            );
         }
 
         // By 8, which keeps it aligned for the verifiers that read it in place.
@@ -354,11 +399,12 @@ impl Key<'_> {
         let eoa = Address::new_unique();
         let eoa_lamports = 10_000_000_000;
 
+        let instructions = self
+            .execute(&[create_close_instruction(&vector, &eoa)], &[])
+            .instructions;
         process_transaction(
             &mollusk,
-            &self
-                .execute(&[create_close_instruction(&vector, &eoa)], &[])
-                .instructions,
+            &instructions,
             &[
                 (vector, account),
                 (eoa, Account::new(eoa_lamports, 0, &Address::default())),
@@ -385,11 +431,12 @@ impl Key<'_> {
         let eoa = Address::new_unique();
         let eoa_lamports = 10_000_000_000;
 
+        let instructions = self
+            .execute(&[create_withdraw_instruction(&vector, &eoa, amount)], &[])
+            .instructions;
         process_transaction(
             &mollusk,
-            &self
-                .execute(&[create_withdraw_instruction(&vector, &eoa, amount)], &[])
-                .instructions,
+            &instructions,
             &[
                 (vector, account),
                 (eoa, Account::new(eoa_lamports, 0, &Address::default())),

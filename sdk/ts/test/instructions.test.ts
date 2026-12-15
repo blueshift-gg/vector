@@ -26,8 +26,8 @@ import {
 } from "../src/schemes/falcon512.js";
 import { MLDSA44_IDENTITY_LEN, MLDSA44_SIGNATURE_LEN, MLDSA44 } from "../src/schemes/mldsa44.js";
 import { SECP256K1, SECP256K1_SIGNATURE_LEN } from "../src/schemes/secp256k1.js";
-import { WINTERNITZ, WINTERNITZ_SIGNATURE_LEN, winternitzSigner } from "../src/schemes/winternitz.js";
-import { XMSS_PUBLIC_KEY_LEN, XMSS_SIGNATURE_LEN, XMSS, xmssNextKey } from "../src/schemes/xmss.js";
+import { WINTERNITZ, winternitzSigner } from "../src/schemes/winternitz.js";
+import { XMSS_PUBLIC_KEY_LEN, XMSS, xmssSigner } from "../src/schemes/xmss.js";
 
 const read = (path: string) =>
   JSON.parse(readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"));
@@ -47,6 +47,7 @@ test("the SDK's address, instructions and errors are the IDL's", () => {
 
 // Pinned by the Rust test `the_program_fixture_is_the_programs`.
 test("the SDK's lengths and verifiers are the program's", () => {
+  const sign = () => new Uint8Array();
   expect({
     headerLen: VECTOR_HEADER_LEN,
     nonceAccountLen: NONCE_ACCOUNT_LEN,
@@ -61,8 +62,10 @@ test("the SDK's lengths and verifiers are the program's", () => {
     falcon512SignatureLen: FALCON512_SIGNATURE_LEN,
     secp256k1SignatureLen: SECP256K1_SIGNATURE_LEN,
     eip191SignatureLen: EIP191_SIGNATURE_LEN,
-    winternitzSignatureLen: WINTERNITZ_SIGNATURE_LEN,
-    xmssSignatureLen: XMSS_SIGNATURE_LEN,
+    // What a `Verify` of a key that rotates carries: the key the identity
+    // commits to (and XMSS's lowest leaf), then the signature.
+    winternitzSignatureLen: winternitzSigner(new Uint8Array(41), new Uint8Array(41), sign).signatureLength,
+    xmssSignatureLen: xmssSigner(new Uint8Array(XMSS_PUBLIC_KEY_LEN), 0, 0, sign).signatureLength,
     verifiers: Object.fromEntries(
       Object.entries({
         ed25519: ED25519,
@@ -106,11 +109,12 @@ test("an instruction keeps the signers that are not vector accounts", () => {
 
 test("a one-time key signs last, and nothing that does not check out", async () => {
   const asked: string[] = [];
-  const signer = (name: string, byte: number, nextKey?: Uint8Array, refuses = false) =>
+  const signer = (name: string, byte: number, rotates = false, refuses = false) =>
     vectorSigner({
       verifier: ED25519,
       identity: new Uint8Array(32).fill(byte),
-      nextKey,
+      // A key that rotates names the hash of the next.
+      next: rotates ? address(7).toBytes() : undefined,
       signatureLength: 64,
       sign: () => {
         asked.push(name);
@@ -118,7 +122,7 @@ test("a one-time key signs last, and nothing that does not check out", async () 
         return new Uint8Array(64);
       },
     });
-  const once = signer("once", 1, new Uint8Array(41));
+  const once = signer("once", 1, true);
   const often = signer("often", 2);
   const run = (signers: Parameters<typeof execute>[0]["signers"], more = {}) =>
     execute({ signers, feePayer: address(1), instructions: [], ...more });
@@ -126,7 +130,7 @@ test("a one-time key signs last, and nothing that does not check out", async () 
   await run([once, often].map((signer) => ({ signer, nonce: NONCE })));
   expect(asked.splice(0)).toEqual(["often", "once"]);
 
-  const refuses = signer("refuses", 3, undefined, true);
+  const refuses = signer("refuses", 3, false, true);
   await expect(run([once, refuses].map((signer) => ({ signer, nonce: NONCE })))).rejects.toThrow("refused");
   expect(asked.splice(0)).toEqual(["refuses"]);
 
@@ -148,6 +152,7 @@ test("a key or an account that is not one is refused where it comes in", async (
   const sign = () => new Uint8Array(64);
   expect(() => ed25519Signer(new Uint8Array(31), sign)).toThrow("32 bytes, got 31");
   expect(() => winternitzSigner(new Uint8Array(41), new Uint8Array(40), sign)).toThrow("41 bytes, got 40");
+  expect(() => xmssSigner(new Uint8Array(40), 0, 0, sign)).toThrow("41 bytes, got 40");
 
   const holding = (owner: PublicKey, data: Uint8Array) =>
     fetchVectorAccount({ getAccountInfo: async () => ({ owner, data }) } as unknown as Connection, address(1));
@@ -162,8 +167,6 @@ test("a number that does not fit is refused, not cut to one that does", () => {
   for (const lamports of [-1n, 2n ** 64n + 5n]) {
     expect(() => createWithdrawInstruction(address(1), address(2), lamports)).toThrow("u64");
   }
-  expect(() => xmssNextKey(new Uint8Array(XMSS_PUBLIC_KEY_LEN), 2 ** 32)).toThrow("u32");
-  expect(() => xmssNextKey(new Uint8Array(XMSS_PUBLIC_KEY_LEN), undefined as any)).toThrow();
 });
 
 test("the nonce account signs its initialization", () => {

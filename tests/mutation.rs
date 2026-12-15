@@ -12,15 +12,10 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_xmss::hazmat::SecretKey;
-use vector_signer::{
-    create_withdraw_instruction, execute, signed_hash, Approval, Options, VectorSigner,
-    ID as PROGRAM_ID,
-};
+use vector_signer::{create_withdraw_instruction, execute, Approval, Options, ID as PROGRAM_ID};
 
 use crate::common::{at, build_vector_account, process_transaction, NONCE};
-use crate::keys::{
-    ed25519, ed25519_pubkey, signature_len, xmss_identity, xmss_next_key, ED25519, XMSS,
-};
+use crate::keys::{ed25519, ed25519_pubkey, xmss_identity, ED25519, XMSS};
 use crate::rotation::fill;
 
 const ITERATIONS: usize = 1_500;
@@ -53,16 +48,16 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     let mut state = 7;
     let xmss = SecretKey::generate(fill(&mut state)).unwrap();
     let bob_key = xmss.verifying_key().to_bytes();
-    let bob = xmss_identity(&bob_key);
-    // Bob keeps his key: leaf 0 signs, leaf 1 is next.
-    let bob_next = xmss_next_key(&bob_key, 1);
+    let bob = xmss_identity(&bob_key, 0);
     let mut one = ed25519(&alice_key);
     let alice_vector = one.address();
-    let mut two = VectorSigner::new(XMSS, &bob, signature_len(&XMSS), |digest| {
-        let signature = xmss.sign_at(0, &signed_hash(digest), fill(&mut state));
-        Ok(signature.unwrap().as_bytes().to_vec())
-    })
-    .with_next_key(&bob_next);
+    // Bob keeps his key: leaf 0 signs, leaf 1 is next.
+    let mut two = crate::keys::xmss(&bob_key, 0, 0, |digest| {
+        Ok(xmss
+            .sign_at(0, digest, fill(&mut state))?
+            .as_bytes()
+            .to_vec())
+    });
     let bob_vector = two.address();
 
     let receiver = Address::new_unique();

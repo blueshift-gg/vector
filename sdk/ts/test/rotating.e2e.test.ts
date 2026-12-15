@@ -15,14 +15,16 @@ import { SecretKey as XmssSecretKey } from "@blueshift-gg/solana-xmss/hazmat";
 import {
   VECTOR_HEADER_LEN,
   VectorSigner,
+  atAddress,
   createCloseInstruction,
   createWithdrawInstruction,
   execute,
   fetchVectorAccount,
   initialize,
+  migrate,
 } from "../src/index.js";
-import { winternitzSigner } from "../src/schemes/winternitz.js";
-import { XmssError, xmssNextKey, xmssSigner } from "../src/schemes/xmss.js";
+import { winternitzIdentity, winternitzSigner } from "../src/schemes/winternitz.js";
+import { XmssError, xmssIdentity, xmssSigner } from "../src/schemes/xmss.js";
 import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
 
 const fill = (bytes: Uint8Array) => {
@@ -35,7 +37,7 @@ const at =
   (digest: Uint8Array): Uint8Array =>
     key.signAt(leaf, digest, fill).toBytes();
 
-/** What the account stores now after its header: its key. */
+/** What the account stores now after its header: its identity. */
 async function onChain(connection: Connection, pda: PublicKey): Promise<Uint8Array> {
   return Uint8Array.from((await connection.getAccountInfo(pda))!.data.subarray(VECTOR_HEADER_LEN));
 }
@@ -87,9 +89,9 @@ describe("vector-rotating", () => {
   test("Winternitz rotates every signature, closes, and starts over when created again", async () => {
     const keys = [0, 1, 2, 3].map(() => WinternitzSecretKey.generate(fill));
     const pub = keys.map((key) => key.verifyingKey().toBytes());
+    const vector = winternitzSigner(pub[0], pub[1], at(keys[0], 0)).address;
     /** The account's signer while it stores key `i`, which hands over to the next. */
-    const signer = (i: number) => winternitzSigner(pub[0], pub[i + 1], at(keys[i], 0));
-    const vector = signer(0).address;
+    const signer = (i: number) => atAddress(vector, winternitzSigner(pub[i], pub[i + 1], at(keys[i], 0)));
     await create(signer(0));
 
     // Key 0 withdraws and hands over to key 1; key 1 hands over to key 2.
@@ -99,7 +101,7 @@ describe("vector-rotating", () => {
     ].entries()) {
       const nextNonce = await run(signer(i), instructions);
       expect((await fetchVectorAccount(connection, vector)).nonce).toEqual(nextNonce);
-      expect(await onChain(connection, vector)).toEqual(pub[i + 1]);
+      expect(await onChain(connection, vector)).toEqual(winternitzIdentity(pub[i + 1]));
     }
 
     // Key 2's one signature: a close.
@@ -110,55 +112,52 @@ describe("vector-rotating", () => {
     // signer that kept its record may sign for it. Its nonce is new, so no
     // advance signed before verifies.
     await create(signer(0));
-    expect(await onChain(connection, vector)).toEqual(pub[0]);
+    expect(await onChain(connection, vector)).toEqual(winternitzIdentity(pub[0]));
     expect((await fetchVectorAccount(connection, vector)).nonce).not.toEqual(last);
   });
 
-  // An XMSS `Verify` is over 1,232 bytes on its own (a 1,037-byte signature
-  // and a 45-byte next key): it only fits a V1 transaction.
-  test("XMSS keeps its key across leaves, refuses a used one, and rotates", async () => {
+  // An XMSS `Verify` is over 1,232 bytes on its own (the key, the lowest
+  // leaf and a 1,037-byte signature): it only fits a V1 transaction.
+  test("XMSS keeps its key across leaves, refuses a used one, and migrates", async () => {
     const first = XmssSecretKey.generate(fill);
     const second = XmssSecretKey.generate(fill);
     const firstKey = first.verifyingKey().toBytes();
     const secondKey = second.verifyingKey().toBytes();
-    /** The account's signer at `leaf` of `key`, which leaves the account at `nextKey`. */
-    const signer = (key: typeof first, leaf: number, nextKey: Uint8Array) =>
-      xmssSigner(firstKey, nextKey, at(key, leaf));
-    const vector = signer(first, 0, xmssNextKey(firstKey, 1)).address;
-    await create(signer(first, 0, xmssNextKey(firstKey, 1)));
+    /** The account's signer at `leaf` of the first key, `lowest` the lowest that may sign. */
+    const signer = (lowest: number, leaf: number) => xmssSigner(firstKey, lowest, leaf, at(first, leaf));
+    const vector = signer(0, 0).address;
+    await create(signer(0, 0));
 
-    // Leaf 0 keeps the key; the counter moves to 1.
-    await run(signer(first, 0, xmssNextKey(firstKey, 1)));
-    expect(await onChain(connection, vector)).toEqual(xmssNextKey(firstKey, 1));
+    // Leaf 0 signs; leaf 1 is the lowest after it.
+    await run(signer(0, 0));
+    expect(await onChain(connection, vector)).toEqual(xmssIdentity(firstKey, 1));
 
     // Leaves may be skipped: 3 signs, and 1 and 2 are spent with it.
-    await run(signer(first, 3, xmssNextKey(firstKey, 4)));
-    expect(await onChain(connection, vector)).toEqual(xmssNextKey(firstKey, 4));
+    await run(signer(1, 3));
+    expect(await onChain(connection, vector)).toEqual(xmssIdentity(firstKey, 4));
 
-    // Leaf 2 is below the counter: its verifier refuses it, before any
-    // hashing.
-    await expect(run(signer(first, 2, xmssNextKey(firstKey, 3)))).rejects.toThrow(
-      custom(XmssError.LeafUsed)
-    );
+    // Leaf 2 is below the lowest: its verifier refuses it.
+    await expect(run(signer(4, 2))).rejects.toThrow(custom(XmssError.LeafUsed));
 
-    // The counter moves to the leaf after the one that signed, no other.
-    await expect(run(signer(first, 5, xmssNextKey(firstKey, 5)))).rejects.toThrow();
+    // Nor does it sign by claiming the lowest leaf is still 0.
+    await expect(run(signer(0, 5))).rejects.toThrow();
 
-    // The last leaf cannot keep the key.
-    await expect(run(signer(first, 255, xmssNextKey(firstKey, 256)))).rejects.toThrow(
-      custom(XmssError.TreeExhausted)
-    );
+    // The lowest leaf moves to the one after the leaf that signed, no other.
+    await expect(
+      run({ ...signer(4, 5), next: xmssIdentity(firstKey, 5) })
+    ).rejects.toThrow();
 
-    // Leaf 4 rotates to the second key, with a withdrawal; its counter
-    // starts at 0.
-    const nextNonce = await run(signer(first, 4, xmssNextKey(secondKey, 0)), [
+    // Leaf 4 migrates the account to the second key, with a withdrawal.
+    const next = atAddress(vector, xmssSigner(secondKey, 0, 0, at(second, 0)));
+    const nextNonce = await run(signer(4, 4), [
+      ...migrate(feePayer.publicKey, next),
       createWithdrawInstruction(vector, feePayer.publicKey, 1_000n),
     ]);
-    expect(await onChain(connection, vector)).toEqual(xmssNextKey(secondKey, 0));
-    expect((await fetchVectorAccount(connection, vector)).nonce).toEqual(nextNonce);
+    expect(await onChain(connection, vector)).toEqual(xmssIdentity(secondKey, 0));
+    expect((await fetchVectorAccount(connection, vector)).nonce).not.toEqual(nextNonce);
 
     // The account is still named by the first key; the second signs now.
-    await run(signer(second, 0, xmssNextKey(secondKey, 1)));
-    expect(await onChain(connection, vector)).toEqual(xmssNextKey(secondKey, 1));
+    await run(next);
+    expect(await onChain(connection, vector)).toEqual(xmssIdentity(secondKey, 1));
   });
 });

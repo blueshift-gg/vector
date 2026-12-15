@@ -39,8 +39,18 @@ export interface VectorSigner {
   readonly identity: Uint8Array;
   /** Length of the identity once its verifier has added to it. */
   readonly identityLength: number;
-  /** What the account stores next, for a key that rotates. Empty for one that does not. */
-  readonly nextKey: Uint8Array;
+  /**
+   * For a key that rotates (Winternitz, XMSS): the hash that commits to the
+   * key after it, which the `Advance` stores as the identity. The digest
+   * covers it. Unset for most.
+   */
+  readonly next?: Uint8Array;
+  /**
+   * For a verifier with accounts of its own, which it reads: they follow the
+   * digest in its `Verify`. A key that rotates names the instructions sysvar,
+   * to read its next.
+   */
+  readonly accounts?: PublicKey[];
   /** Length of its signatures: the digest covers it. */
   readonly signatureLength: number;
   /** Sign a transaction's digest: the signature as the verifier reads it. */
@@ -60,13 +70,13 @@ export function vectorSigner(key: {
   sign: SignBytes;
   /** Default: that of `identity`, for a verifier that adds nothing to it. */
   identityLength?: number;
-  nextKey?: Uint8Array;
+  next?: Uint8Array;
+  accounts?: PublicKey[];
 }): VectorSigner {
   const [address] = findVectorPda(key.verifier, key.identity);
   return {
     ...key,
     identityLength: key.identityLength ?? key.identity.length,
-    nextKey: key.nextKey ?? new Uint8Array(),
     address,
     systemAddress: findSystemPda(address)[0],
   };
