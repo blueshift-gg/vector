@@ -224,6 +224,10 @@
             "value": {
               "kind": "argumentValueNode",
               "name": "signers"
+            },
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "Signers"
             }
           }
         ],
@@ -233,7 +237,12 @@
             "name": "discriminator",
             "offset": 0
           }
-        ]
+        ],
+        "display": {
+          "kind": "instructionDisplayNode",
+          "intent": "Authorize vector",
+          "interpolatedIntent": "Authorize this transaction, valid until slot ${data.validUntil}"
+        }
       },
       {
         "kind": "instructionNode",
@@ -247,6 +256,10 @@
             "defaultValue": {
               "kind": "publicKeyValueNode",
               "publicKey": "Sysvar1nstructions1111111111111111111111111"
+            },
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "skip": "always"
             }
           }
         ],
@@ -381,7 +394,11 @@
             "name": "discriminator",
             "offset": 0
           }
-        ]
+        ],
+        "display": {
+          "kind": "instructionDisplayNode",
+          "intent": "Run instructions as vector"
+        }
       },
       {
         "kind": "instructionNode",
@@ -394,6 +411,10 @@
             "isSigner": true,
             "defaultValue": {
               "kind": "payerValueNode"
+            },
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "Payer"
             }
           },
           {
@@ -410,6 +431,10 @@
             "defaultValue": {
               "kind": "publicKeyValueNode",
               "publicKey": "11111111111111111111111111111111"
+            },
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "skip": "always"
             }
           },
           {
@@ -419,7 +444,11 @@
             "isSigner": false,
             "docs": [
               "The program that checks the key's signatures"
-            ]
+            ],
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "Verifier"
+            }
           }
         ],
         "arguments": [
@@ -470,7 +499,12 @@
             "name": "discriminator",
             "offset": 0
           }
-        ]
+        ],
+        "display": {
+          "kind": "instructionDisplayNode",
+          "intent": "Set up vector",
+          "interpolatedIntent": "Set up vector ${accounts.vector} verified by ${accounts.verifier}"
+        }
       },
       {
         "kind": "instructionNode",
@@ -486,7 +520,11 @@
             "kind": "instructionAccountNode",
             "name": "receiver",
             "isWritable": true,
-            "isSigner": false
+            "isSigner": false,
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "Recipient"
+            }
           }
         ],
         "arguments": [
@@ -514,7 +552,18 @@
             "type": {
               "kind": "numberTypeNode",
               "format": "u64",
-              "endian": "le"
+              "endian": "le",
+              "display": {
+                "kind": "amountNumberDisplayNode",
+                "decimals": {
+                  "kind": "numberValueNode",
+                  "number": 9
+                },
+                "unit": {
+                  "kind": "stringValueNode",
+                  "string": "SOL"
+                }
+              }
             }
           }
         ],
@@ -524,7 +573,12 @@
             "name": "discriminator",
             "offset": 0
           }
-        ]
+        ],
+        "display": {
+          "kind": "instructionDisplayNode",
+          "intent": "Withdraw from vector",
+          "interpolatedIntent": "Withdraw ${data.lamports} from vector ${accounts.vector} to ${accounts.receiver}"
+        }
       },
       {
         "kind": "instructionNode",
@@ -540,7 +594,11 @@
             "kind": "instructionAccountNode",
             "name": "receiver",
             "isWritable": true,
-            "isSigner": false
+            "isSigner": false,
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "Recipient"
+            }
           }
         ],
         "arguments": [
@@ -569,7 +627,12 @@
             "name": "discriminator",
             "offset": 0
           }
-        ]
+        ],
+        "display": {
+          "kind": "instructionDisplayNode",
+          "intent": "Close vector",
+          "interpolatedIntent": "Close vector ${accounts.vector} and send its balance to ${accounts.receiver}"
+        }
       },
       {
         "kind": "instructionNode",
@@ -579,7 +642,11 @@
             "kind": "instructionAccountNode",
             "name": "nonceAccount",
             "isWritable": true,
-            "isSigner": true
+            "isSigner": true,
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "Nonce account"
+            }
           },
           {
             "kind": "instructionAccountNode",
@@ -614,7 +681,12 @@
             "name": "discriminator",
             "offset": 0
           }
-        ]
+        ],
+        "display": {
+          "kind": "instructionDisplayNode",
+          "intent": "Create vector nonce account",
+          "interpolatedIntent": "Create nonce account ${accounts.nonceAccount} for vector ${accounts.vector}"
+        }
       },
       {
         "kind": "instructionNode",
@@ -630,13 +702,21 @@
             "kind": "instructionAccountNode",
             "name": "nonceAccount",
             "isWritable": true,
-            "isSigner": false
+            "isSigner": false,
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "Nonce account"
+            }
           },
           {
             "kind": "instructionAccountNode",
             "name": "receiver",
             "isWritable": true,
-            "isSigner": false
+            "isSigner": false,
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "Recipient"
+            }
           }
         ],
         "arguments": [
@@ -665,7 +745,12 @@
             "name": "discriminator",
             "offset": 0
           }
-        ]
+        ],
+        "display": {
+          "kind": "instructionDisplayNode",
+          "intent": "Close vector nonce account",
+          "interpolatedIntent": "Close nonce account ${accounts.nonceAccount} of vector ${accounts.vector} and send its balance to ${accounts.receiver}"
+        }
       },
       {
         "kind": "instructionNode",
@@ -684,7 +769,11 @@
             "isSigner": false,
             "docs": [
               "The program that checks the new key's signatures"
-            ]
+            ],
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "New verifier"
+            }
           }
         ],
         "arguments": [
@@ -736,7 +825,12 @@
             "name": "discriminator",
             "offset": 0
           }
-        ]
+        ],
+        "display": {
+          "kind": "instructionDisplayNode",
+          "intent": "Migrate vector verifier",
+          "interpolatedIntent": "Migrate vector ${accounts.vector} to a new key verified by ${accounts.verifier}"
+        }
       }
     ],
     "pdas": [
