@@ -1,7 +1,7 @@
 //! Full transaction execution: stable PDA, current-key authority and rollback,
 //! for the keys that rotate.
 
-use crate::keys::VectorSigner;
+use crate::keys::Owner;
 use mollusk_svm::result::{types::TransactionProgramResult, Check};
 use solana_account::Account;
 use solana_address::Address;
@@ -56,11 +56,11 @@ fn winternitz_rotates_without_moving_the_account() {
     let one = winternitz(&first, &second, |digest| {
         Ok(one.sign_at(0, digest, fill(&mut r1))?.as_bytes().to_vec())
     });
-    let vector = one.address();
-    let two = winternitz(&second, &third, |digest| {
+    let vector = one.account.address();
+    let mut two = winternitz(&second, &third, |digest| {
         Ok(two.sign_at(0, digest, fill(&mut r2))?.as_bytes().to_vec())
-    })
-    .with_address(vector);
+    });
+    two.account = vector_signer::Account::from_address(vector, two.account.key().clone());
     round_trip(
         &WINTERNITZ,
         &winternitz_identity(&first),
@@ -94,10 +94,10 @@ fn xmss_moves_its_leaf_without_moving_the_account() {
 fn round_trip(
     verifier: &Address,
     identity: &[u8],
-    [mut one, mut two]: [VectorSigner; 2],
+    [mut one, mut two]: [Owner; 2],
     [stored_second, stored_third]: [&[u8]; 2],
 ) {
-    let vector = one.address();
+    let vector = one.account.address();
     let payer = Address::new_unique();
     let mollusk = mollusk();
     let rent = mollusk.sysvars.rent.minimum_balance(account_len(identity));
@@ -114,7 +114,7 @@ fn round_trip(
     // account.
     let options = Options::default();
     let executed = execute(&mut [one.at(NONCE)], &payer, &[withdraw], &options).unwrap();
-    let (transaction, digest) = (executed.instructions, executed.next_nonce);
+    let (transaction, digest) = (executed.instructions, executed.digest);
 
     // Without an `Advance`, nothing rotates and nothing moves.
     let result = process_transaction(&mollusk, &transaction[2..], &accounts, &[]);
@@ -159,7 +159,7 @@ fn round_trip(
     // More than the account holds.
     let withdraw = create_withdraw_instruction(&vector, &receiver, rent + 3_000_000);
     let executed = execute(&mut [two.at(digest)], &payer, &[withdraw], &options).unwrap();
-    let (next_transaction, next_message) = (executed.instructions, executed.next_nonce);
+    let (next_transaction, next_message) = (executed.instructions, executed.digest);
     let failed = process_transaction(&mollusk, &next_transaction, &rotated, &[]);
     assert_eq!(
         failed.program_result,
@@ -237,7 +237,7 @@ fn advance_refuses_an_update_changed_after_signing() {
     let mut signer = winternitz(&first, &next_key, |digest| {
         Ok(key.sign_at(0, digest, fill(&mut seed))?.as_bytes().to_vec())
     });
-    let vector = signer.address();
+    let vector = signer.account.address();
     let accounts = [(
         vector,
         account(NONCE, &WINTERNITZ, &identity, 10_000_000, &identity),
@@ -265,7 +265,7 @@ fn a_key_rotates_over_a_nonce_account_and_its_second_signature_is_refused() {
     let mut signer = winternitz(&public, &next_key, |digest| {
         Ok(key.sign_at(0, digest, fill(&mut seed))?.as_bytes().to_vec())
     });
-    let vector = signer.address();
+    let vector = signer.account.address();
     // Past the slot the nonce accounts were created in.
     let mollusk = crate::common::at(5);
     let nonces = [Address::new_unique(), Address::new_unique()];
@@ -289,9 +289,9 @@ fn a_key_rotates_over_a_nonce_account_and_its_second_signature_is_refused() {
     // key is what a signer must never do.
     let [landed, second] = nonces.map(|nonce| {
         let mut approval = signer.at(NONCE);
-        approval.nonce_account = Some((nonce, first));
+        approval.approval.nonce_account = Some((nonce, first));
         let executed = advance(&mut [approval], &[]);
-        (executed.instructions, executed.next_nonce)
+        (executed.instructions, executed.digest)
     });
 
     let result = process_transaction(&mollusk, &landed.0, &accounts, &[]);
@@ -342,11 +342,11 @@ fn xmss_account_closes() {
 /// at its first key (and, for XMSS, leaf 0) with a fresh nonce, so no advance
 /// signed before verifies: only a signer that kept its record of used keys
 /// and leaves may sign for it.
-fn closes(verifier: &Address, identity: &[u8], mut signer: VectorSigner) {
+fn closes(verifier: &Address, identity: &[u8], mut signer: Owner) {
     let mollusk = mollusk();
     let lamports = mollusk.sysvars.rent.minimum_balance(account_len(identity)) + 5_000_000;
     let receiver = Address::new_unique();
-    let vector = signer.address();
+    let vector = signer.account.address();
     let close = passthrough(
         &mut [signer.at(NONCE)],
         &[create_close_instruction(&vector, &receiver)],
@@ -375,7 +375,7 @@ fn closes(verifier: &Address, identity: &[u8], mut signer: VectorSigner) {
     let (system, system_account) = mollusk_svm::program::keyed_account_for_system_program();
     let payer = Address::new_unique();
     let created = mollusk.process_and_validate_instruction(
-        &signer.initialize(&payer)[0],
+        &signer.account.initialize(&payer)[0],
         &[
             (payer, Account::new(1_000_000_000, 0, &system)),
             (vector, Account::default()),

@@ -1,4 +1,4 @@
-//! A key, and the account it controls.
+//! A key of one verifier, its account, and its approval of a transaction.
 
 use std::{error::Error, sync::Arc};
 
@@ -62,8 +62,12 @@ pub trait Key {
         signed(digest).to_vec()
     }
 
-    /// A signature of [`message`](Self::message) as its `Verify` carries it.
-    fn encode(&self, signature: Vec<u8>) -> Result<Vec<u8>, SignError> {
+    /// A signature of [`message`](Self::message) as its `Verify` carries it,
+    /// after `update` ([`update`](Self::update)). An error for one that cannot
+    /// be the key's there: [`execute`](crate::execute) checks each before the
+    /// next key signs.
+    fn encode(&self, update: &[u8], signature: Vec<u8>) -> Result<Vec<u8>, SignError> {
+        let _ = update;
         Ok(signature)
     }
 }
@@ -73,7 +77,7 @@ pub(crate) trait Signs {
     fn verifier(&self) -> Address;
     fn signature_len(&self) -> usize;
     fn message(&self, digest: &[u8; 32]) -> Vec<u8>;
-    fn encode(&self, signature: Vec<u8>) -> Result<Vec<u8>, SignError>;
+    fn encode(&self, update: &[u8], signature: Vec<u8>) -> Result<Vec<u8>, SignError>;
 }
 
 impl<K: Key> Signs for K {
@@ -86,8 +90,8 @@ impl<K: Key> Signs for K {
     fn message(&self, digest: &[u8; 32]) -> Vec<u8> {
         Key::message(self, digest)
     }
-    fn encode(&self, signature: Vec<u8>) -> Result<Vec<u8>, SignError> {
-        Key::encode(self, signature)
+    fn encode(&self, update: &[u8], signature: Vec<u8>) -> Result<Vec<u8>, SignError> {
+        Key::encode(self, update, signature)
     }
 }
 
@@ -161,7 +165,7 @@ impl<K: Key> Account<K> {
 
     /// Sign at `nonce`, the account's, with the update `update` names: `()`
     /// for a key that never changes.
-    pub fn at<'a>(&self, nonce: [u8; 32], update: K::Update) -> Approval<'a>
+    pub fn at(&self, nonce: [u8; 32], update: K::Update) -> Approval
     where
         K: Send + Sync + 'static,
     {
@@ -172,7 +176,6 @@ impl<K: Key> Account<K> {
             nonce,
             nonce_account: None,
             update: self.key.update(&update),
-            sign: None,
         }
     }
 }
@@ -220,9 +223,9 @@ fn create(payer: &Address, vector: &Address, key: &impl Key) -> Vec<Instruction>
 type Sign<'a> = dyn FnMut(&[u8]) -> Result<Vec<u8>, SignError> + 'a;
 
 /// One account's part in a transaction: its key, the nonce it signs at, and
-/// the update its signature writes. [`execute`](crate::execute) also needs
-/// the function that signs.
-pub struct Approval<'a> {
+/// the update its signature writes. What [`prepare`](crate::prepare) takes;
+/// [`execute`](crate::execute) takes it with what signs: [`Approval::sign_with`].
+pub struct Approval {
     pub(crate) key: Arc<dyn Signs + Send + Sync>,
     pub(crate) address: Address,
     pub(crate) system_address: Address,
@@ -231,15 +234,25 @@ pub struct Approval<'a> {
     /// The nonce account it signs over instead, if any, and that one's nonce.
     pub nonce_account: Option<(Address, [u8; 32])>,
     pub(crate) update: Result<Vec<u8>, SignError>,
-    pub(crate) sign: Option<Box<Sign<'a>>>,
 }
 
-impl<'a> Approval<'a> {
+/// An [`Approval`] and what signs it: what [`execute`](crate::execute) takes.
+pub struct Signing<'a> {
+    pub approval: Approval,
+    pub(crate) sign: Box<Sign<'a>>,
+}
+
+impl Approval {
     /// Signs with `sign`: the private key's signature of the bytes it is given
     /// ([`Key::message`]), as the key's library returns it.
-    pub fn sign_with(mut self, sign: impl FnMut(&[u8]) -> Result<Vec<u8>, SignError> + 'a) -> Self {
-        self.sign = Some(Box::new(sign));
-        self
+    pub fn sign_with<'a>(
+        self,
+        sign: impl FnMut(&[u8]) -> Result<Vec<u8>, SignError> + 'a,
+    ) -> Signing<'a> {
+        Signing {
+            approval: self,
+            sign: Box::new(sign),
+        }
     }
 
     /// The vector account.

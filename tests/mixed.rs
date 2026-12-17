@@ -1,7 +1,7 @@
 //! Signers of different verifiers in one `Advance`: each `Verify` runs in a
 //! program of its own, and all of them name the one digest.
 
-use crate::keys::VectorSigner;
+use crate::keys::Owner;
 use fips204::{
     ml_dsa_44,
     traits::{SerDes, Signer as _},
@@ -17,6 +17,7 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use vector_signer::{create_withdraw_instruction, execute, signed, Options};
+use vector_testing::AnyKey;
 
 use crate::common::{advance, build_vector_account, mollusk, process_transaction, stored, NONCE};
 use crate::keys::{
@@ -48,28 +49,29 @@ impl World {
             identity,
             account: Account::default(),
         };
-        let stored = stored(crate::common::mollusk(), world.signer().account());
+        let stored = stored(crate::common::mollusk(), &world.signer().account);
         world.account = build_vector_account(NONCE, &MLDSA44, &world.identity, FUNDS, &stored);
         world
     }
 
-    fn signer(&self) -> VectorSigner<'_> {
-        VectorSigner::new(MLDSA44, &self.identity, signature_len(&MLDSA44), |digest| {
+    fn signer(&self) -> Owner<'_> {
+        let key = AnyKey {
+            identity_len: MLDSA44_IDENTITY_LEN,
+            ..AnyKey::new(MLDSA44, &self.identity, signature_len(&MLDSA44))
+        };
+        Owner::new(key, |digest| {
             Ok(self.sk.try_sign(&signed(digest), &[]).unwrap().to_vec())
         })
-        .with_identity_len(MLDSA44_IDENTITY_LEN)
     }
 }
 
 /// A new Falcon-512 key and its identity. It pads a signature with zeros to
 /// the length a `Verify` takes.
-fn falcon512_signer() -> (VectorSigner<'static>, Vec<u8>) {
+fn falcon512_signer() -> (Owner<'static>, Vec<u8>) {
     let (pk, sk) = falcon512::keypair();
     let identity = falcon512_identity(pk.as_bytes().try_into().unwrap()).to_vec();
-    let signer = VectorSigner::new(
-        FALCON512,
-        &identity,
-        FALCON512_SIGNATURE_LEN,
+    let signer = Owner::new(
+        AnyKey::new(FALCON512, &identity, FALCON512_SIGNATURE_LEN),
         move |digest| {
             let mut signature = falcon512::detached_sign(&signed(digest), &sk)
                 .as_bytes()
@@ -93,17 +95,17 @@ fn with_ed25519(world: &World) -> (Accounts, Vec<Instruction>, [u8; 32]) {
     let mut mldsa44 = world.account.clone();
     mldsa44.lamports += FUNDS;
     let accounts = vec![
-        (one.address(), mldsa44),
+        (one.account.address(), mldsa44),
         (
-            two.address(),
+            two.account.address(),
             build_vector_account(NONCE, &ED25519, &identity, FUNDS, &identity),
         ),
         (receiver, Account::new(1_000_000, 0, &Address::default())),
     ];
 
     let withdraws = [
-        create_withdraw_instruction(&one.address(), &receiver, 1_000_000_000),
-        create_withdraw_instruction(&two.address(), &receiver, 2_000_000_000),
+        create_withdraw_instruction(&one.account.address(), &receiver, 1_000_000_000),
+        create_withdraw_instruction(&two.account.address(), &receiver, 2_000_000_000),
     ];
     let executed = execute(
         &mut [one.at(NONCE), two.at(NONCE)],
@@ -112,7 +114,7 @@ fn with_ed25519(world: &World) -> (Accounts, Vec<Instruction>, [u8; 32]) {
         &Options::default(),
     )
     .unwrap();
-    (accounts, executed.instructions, executed.next_nonce)
+    (accounts, executed.instructions, executed.digest)
 }
 
 /// Two schemes, two verifier programs, one `Advance`: each `Verify` names
@@ -204,9 +206,9 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
     let (mut carol, carol_identity) = falcon512_signer();
 
     let accounts = [
-        (alice.address(), ED25519, alice_identity),
-        (bob.address(), FALCON512, bob_identity),
-        (carol.address(), FALCON512, carol_identity),
+        (alice.account.address(), ED25519, alice_identity),
+        (bob.account.address(), FALCON512, bob_identity),
+        (carol.account.address(), FALCON512, carol_identity),
     ]
     .map(|(vector, verifier, identity)| {
         (
@@ -216,7 +218,7 @@ fn advance_with_other_signers_takes_each_verify_in_its_place() {
     });
 
     let executed = advance(&mut [alice.at(NONCE), bob.at(NONCE), carol.at(NONCE)], &[]);
-    let digest = executed.next_nonce;
+    let digest = executed.digest;
     let [alices, bobs, carols, advance] = &executed.instructions[..] else {
         panic!("one Verify for each signer, then the advance");
     };

@@ -15,7 +15,7 @@ import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@
 
 import { PROGRAM_ID, VectorInstruction } from "./account.js";
 import { concatBytes, exactly, fits, isZero, sha256, u16, view } from "./bytes.js";
-import type { Approval, SignBytes } from "./signer.js";
+import type { Approval, SignBytes } from "./key.js";
 import { createV1Transaction } from "./transaction.js";
 
 /** Most accounts that sign the instructions: the runtime's limit on signers of one call. */
@@ -72,8 +72,13 @@ export interface Prepared {
 export interface Executed {
   /** All of the transaction's instructions, in the order they were signed. Send them as they are. */
   instructions: TransactionInstruction[];
-  /** The nonce of every signer once it lands, to sign the next transaction at. */
-  nextNonce: Uint8Array;
+  /**
+   * What every key's message covers. An `Advance` moves each vector account
+   * it lists over its own nonce to it, unless a later instruction of the
+   * transaction changes the account again (a `Migrate`, a close); one over a
+   * nonce account moves that one instead.
+   */
+  digest: Uint8Array;
 }
 
 /**
@@ -100,7 +105,7 @@ export async function execute(params: ExecuteParams): Promise<Executed> {
       signatures[i] = prepared.encode(i, await sign(prepared.messages[i]));
     }
   }
-  return { instructions: prepared.assemble(signatures), nextNonce: prepared.digest };
+  return { instructions: prepared.assemble(signatures), digest: prepared.digest };
 }
 
 /**
@@ -274,7 +279,7 @@ function prepareWith(params: PrepareParams) {
   // The digest covers each signature's length: `Advance` refuses one of
   // another length.
   const encode = (i: number, signature: Uint8Array) => {
-    const encoded = signers[i].key.encode(signature);
+    const encoded = signers[i].key.encode(signers[i].update, signature);
     if (encoded.length !== signers[i].key.signatureLength) {
       throw new Error(
         `signature ${i} is ${encoded.length} bytes as its verifier reads it, not ${signers[i].key.signatureLength}`

@@ -3495,6 +3495,7 @@ version = "0.2.0-rc.1"
 dependencies = [
  "mollusk-svm",
  "mollusk-svm-programs-token",
+ "serde_json",
  "sha2 0.10.9",
  "solana-account",
  "solana-address 2.9.1",

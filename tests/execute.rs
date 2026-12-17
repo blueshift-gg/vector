@@ -3,14 +3,15 @@
 
 use std::cell::RefCell;
 
-use crate::keys::VectorSigner;
+use crate::keys::Owner;
 use ed25519_dalek::SigningKey;
 use mollusk_svm::{program::keyed_account_for_system_program, result::Check, Mollusk};
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_system_interface::instruction::transfer;
-use vector_signer::{create_withdraw_instruction, execute, prepare, Approval, Options};
+use vector_signer::{create_withdraw_instruction, execute, prepare, Approval, Options, Signing};
+use vector_testing::AnyKey;
 
 use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
 use crate::keys::{ed25519, ed25519_pubkey, ED25519};
@@ -26,9 +27,9 @@ fn accounts(key: &SigningKey) -> [(Address, Account); 2] {
     let (signer, identity) = (ed25519(key), ed25519_pubkey(key));
     let vector = build_vector_account(NONCE, &ED25519, &identity, FUNDS, &identity);
     [
-        (signer.address(), vector),
+        (signer.account.address(), vector),
         (
-            signer.system_address(),
+            signer.account.system_address(),
             Account::new(FUNDS, 0, &Address::default()),
         ),
     ]
@@ -52,9 +53,9 @@ fn accounts_act_by_either_address_and_in_a_chain() {
     let (mut one, mut two) = (ed25519(&key(1)), ed25519(&key(2)));
     let (payer, receiver) = (Address::new_unique(), Address::new_unique());
     let instructions = [
-        create_withdraw_instruction(&one.address(), &receiver, 1_000_000),
-        transfer(&one.system_address(), &receiver, 2_000_000),
-        create_withdraw_instruction(&two.address(), &receiver, 4_000_000),
+        create_withdraw_instruction(&one.account.address(), &receiver, 1_000_000),
+        transfer(&one.account.system_address(), &receiver, 2_000_000),
+        create_withdraw_instruction(&two.account.address(), &receiver, 4_000_000),
     ];
     let mut world = [accounts(&key(1)), accounts(&key(2))].concat();
     world.extend([
@@ -75,7 +76,7 @@ fn accounts_act_by_either_address_and_in_a_chain() {
     )
     .unwrap();
     let second = execute(
-        &mut [two.at(first.next_nonce)],
+        &mut [two.at(first.digest)],
         &payer,
         &instructions[2..],
         &Options::default(),
@@ -111,7 +112,7 @@ fn nothing_to_run_moves_the_nonce() {
         &world,
         &[Check::success()],
     );
-    assert_eq!(world[0].1.data[..32], cancel.next_nonce);
+    assert_eq!(world[0].1.data[..32], cancel.digest);
 }
 
 /// A one-time key is spent by signing. A key that rotates signs after every
@@ -122,7 +123,7 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     let asked = RefCell::new(vec![]);
     let state = Address::new_unique();
     let fake = |name: &'static str, rotates: bool, refuses: bool| {
-        let signer = VectorSigner::new(ED25519, name.as_bytes(), 64, {
+        let mut signer = Owner::new(AnyKey::new(ED25519, name.as_bytes(), 64), {
             let asked = &asked;
             move |_| {
                 asked.borrow_mut().push(name);
@@ -132,13 +133,13 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
                 }
             }
         });
-        match rotates {
-            true => signer.with_update(state.to_bytes().to_vec()),
-            false => signer,
+        if rotates {
+            signer.update = state.to_bytes().to_vec();
         }
+        signer
     };
     let payer = Address::new_unique();
-    let run = |signers: &mut [Approval], instructions: &[Instruction]| {
+    let run = |signers: &mut [Signing], instructions: &[Instruction]| {
         execute(signers, &payer, instructions, &Options::default())
             .map(|_| ())
             .map_err(|error| error.to_string())
@@ -163,12 +164,12 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     run(&mut [once.at(NONCE), same.at(NONCE)], &[]).unwrap_err();
     run(&mut [once.at([0; 32])], &[]).unwrap_err();
     let mut unfinished = once.at(NONCE);
-    unfinished.nonce_account = Some((payer, [0; 32]));
+    unfinished.approval.nonce_account = Some((payer, [0; 32]));
     run(&mut [unfinished], &[]).unwrap_err();
     assert!(asked.borrow().is_empty());
 
     // Too big for a V1 transaction once every signature is in.
-    let mut big = VectorSigner::new(ED25519, b"big", 4_096, |_| unreachable!());
+    let mut big = Owner::new(AnyKey::new(ED25519, b"big", 4_096), |_| unreachable!());
     let error = run(&mut [once.at(NONCE), big.at(NONCE)], &[]).unwrap_err();
     assert!(
         error.contains("over the 4096 of a V1 transaction"),
@@ -178,7 +179,7 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
 
     // A signature of another length than the digest covers stops the
     // signing before the one-time key.
-    let mut short = VectorSigner::new(ED25519, b"short", 64, |_| {
+    let mut short = Owner::new(AnyKey::new(ED25519, b"short", 64), |_| {
         asked.borrow_mut().push("short");
         Ok(vec![0; 63])
     });
@@ -190,16 +191,24 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
 /// the other's key that cannot sign, and one of them puts both signatures in.
 #[test]
 fn keys_on_separate_machines_sign_one_transaction() {
-    let absent =
-        |seed| VectorSigner::new(ED25519, &ed25519_pubkey(&key(seed)), 64, |_| unreachable!());
+    let absent = |seed| {
+        Owner::new(
+            AnyKey::new(ED25519, &ed25519_pubkey(&key(seed)), 64),
+            |_| unreachable!(),
+        )
+    };
     let (payer, receiver) = (Address::new_unique(), Address::new_unique());
     let (mut one, mut two) = (ed25519(&key(1)), ed25519(&key(2)));
-    let withdraw = [create_withdraw_instruction(&one.address(), &receiver, 1)];
+    let withdraw = [create_withdraw_instruction(
+        &one.account.address(),
+        &receiver,
+        1,
+    )];
     let prepared =
         |signers: &[Approval]| prepare(signers, &payer, &withdraw, &Options::default()).unwrap();
 
-    let first = prepared(&[one.at(NONCE), absent(2).at(NONCE)]);
-    let second = prepared(&[absent(1).at(NONCE), two.at(NONCE)]);
+    let first = prepared(&[one.at(NONCE).approval, absent(2).at(NONCE).approval]);
+    let second = prepared(&[absent(1).at(NONCE).approval, two.at(NONCE).approval]);
     assert_eq!(first.digest, second.digest);
     let signatures = [
         one.sign(&first.digest).unwrap(),
@@ -232,7 +241,7 @@ fn preflight_is_the_fixtures() {
             core::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
         });
         let signed = RefCell::new(0);
-        let mut signers: Vec<Approval> = (0..case["signers"].as_u64().unwrap() as u8)
+        let mut signers: Vec<Signing> = (0..case["signers"].as_u64().unwrap() as u8)
             .map(|i| {
                 let byte = if case["sameAccount"] == true {
                     1

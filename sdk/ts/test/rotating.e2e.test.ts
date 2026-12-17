@@ -81,13 +81,13 @@ describe("vector-rotating", () => {
     instructions: TransactionInstruction[] = []
   ) => {
     const { nonce } = await fetchVectorAccount(connection, vector.address);
-    const { instructions: all, nextNonce } = await execute({
+    const { instructions: all, digest } = await execute({
       signers: [{ ...vector.at(nonce, update), sign }],
       feePayer: feePayer.publicKey,
       instructions,
     });
     await sendTx(connection, all, [feePayer]);
-    return nextNonce;
+    return digest;
   };
 
   test("Winternitz rotates every signature, closes, and starts over when created again", async () => {
@@ -106,8 +106,8 @@ describe("vector-rotating", () => {
       [createWithdrawInstruction(vector, feePayer.publicKey, 1_000n)],
       [],
     ].entries()) {
-      const nextNonce = await run_(i, instructions);
-      expect((await fetchVectorAccount(connection, vector)).nonce).toEqual(nextNonce);
+      const digest = await run_(i, instructions);
+      expect((await fetchVectorAccount(connection, vector)).nonce).toEqual(digest);
       expect(await onChain(connection, vector)).toEqual(winternitzIdentity(pub[i + 1]));
     }
 
@@ -149,12 +149,12 @@ describe("vector-rotating", () => {
     await expect(signAt(2)).rejects.toThrow(custom(XmssError.LeafUsed));
 
     // Leaf 4 migrates the account to the second key, with a withdrawal.
-    const nextNonce = await signAt(4, [
+    const digest = await signAt(4, [
       ...first_.migrate(feePayer.publicKey, xmss(secondKey)),
       createWithdrawInstruction(vector, feePayer.publicKey, 1_000n),
     ]);
     expect(await onChain(connection, vector)).toEqual(xmssIdentity(secondKey, 0));
-    expect((await fetchVectorAccount(connection, vector)).nonce).not.toEqual(nextNonce);
+    expect((await fetchVectorAccount(connection, vector)).nonce).not.toEqual(digest);
 
     // The account is still named by the first key; the second signs now.
     await run(account(xmss(secondKey), vector), { leaf: 0 }, at(second, 0));

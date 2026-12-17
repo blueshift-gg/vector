@@ -71,7 +71,10 @@ fn relayed(called: Instruction) -> Instruction {
 fn a_program_the_account_signs_for_cannot_call_back_in_as_it() {
     let key = SigningKey::from_bytes(&[5; 32]);
     let identity = ed25519_pubkey(&key);
-    let (vector, system) = (ed25519(&key).address(), ed25519(&key).system_address());
+    let (vector, system) = (
+        ed25519(&key).account.address(),
+        ed25519(&key).account.system_address(),
+    );
     let receiver = Address::new_unique();
     let mut mollusk = at(1);
     mollusk.program_cache.add_builtin(Builtin {

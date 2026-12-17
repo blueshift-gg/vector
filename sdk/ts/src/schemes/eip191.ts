@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
 import { exactly } from "../bytes.js";
-import { verifierKey, type Key } from "../signer.js";
+import { verifierKey, type Key } from "../key.js";
 
 /** Length of an EIP-191 signature: r, s, and the recovery id. */
 export const EIP191_SIGNATURE_LEN = 65;

@@ -50,7 +50,7 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     let bob_key = xmss.verifying_key().to_bytes();
     let bob = xmss_identity(&bob_key, 0);
     let mut one = ed25519(&alice_key);
-    let alice_vector = one.address();
+    let alice_vector = one.account.address();
     // Bob keeps his key: leaf 0 signs, leaf 1 is next.
     let mut two = crate::keys::xmss(&bob_key, 0, |digest| {
         Ok(xmss
@@ -58,7 +58,7 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
             .as_bytes()
             .to_vec())
     });
-    let bob_vector = two.address();
+    let bob_vector = two.account.address();
 
     let receiver = Address::new_unique();
     // Named by no instruction, as signed.
@@ -87,12 +87,12 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     ];
 
     let mut over_nonce = one.at(NONCE);
-    over_nonce.nonce_account = Some((nonce, FIRST));
+    over_nonce.approval.nonce_account = Some((nonce, FIRST));
     let signers = &mut [over_nonce, two.at(NONCE)];
     let withdraw = create_withdraw_instruction(&alice_vector, &receiver, 1_000);
     let payer = Address::new_unique();
     let executed = execute(signers, &payer, &[withdraw], &Options::default()).unwrap();
-    let (transaction, digest) = (executed.instructions, executed.next_nonce);
+    let (transaction, digest) = (executed.instructions, executed.digest);
 
     let mollusk = at(1);
     let run =

@@ -14,10 +14,11 @@ import {
   prepare,
   vector,
   verifierKey,
+  type Approval,
   type SigningApproval,
 } from "../src/index.js";
 import { MAX_PASSTHROUGH_SIGNERS } from "../src/execute.js";
-import { MAX_PERMITTED_DATA_INCREASE } from "../src/signer.js";
+import { MAX_PERMITTED_DATA_INCREASE } from "../src/key.js";
 import { ED25519, ED25519_SIGNATURE_LEN, ed25519 } from "../src/schemes/ed25519.js";
 import { EIP191, EIP191_SIGNATURE_LEN } from "../src/schemes/eip191.js";
 import {
@@ -25,7 +26,9 @@ import {
   FALCON512_PUBLIC_KEY_LEN,
   FALCON512_SIGNATURE_LEN,
   FALCON512,
+  falcon512 as falcon512Key,
 } from "../src/schemes/falcon512.js";
+import { falcon512 as nobleFalcon512 } from "@noble/post-quantum/falcon.js";
 import { MLDSA44_IDENTITY_LEN, MLDSA44_SIGNATURE_LEN, MLDSA44 } from "../src/schemes/mldsa44.js";
 import { SECP256K1, SECP256K1_SIGNATURE_LEN } from "../src/schemes/secp256k1.js";
 import { WINTERNITZ, winternitz as winternitzKey } from "../src/schemes/winternitz.js";
@@ -246,4 +249,43 @@ test("an update its verifier refuses is refused before anything signs", () => {
     expect(() => xmss.at(NONCE, { leaf })).toThrow("not one that can sign");
   }
   expect(() => xmss.at(NONCE, { leaf: XMSS_LEAVES - 1 })).not.toThrow();
+});
+
+test("a signature that cannot be the key's there is refused before the next key signs", async () => {
+  const signed: string[] = [];
+  const signer = (name: string, approval: Approval, signature: Uint8Array): SigningApproval => ({
+    ...approval,
+    sign: () => {
+      signed.push(name);
+      return signature;
+    },
+  });
+  const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
+  const once = vector(winternitzKey(publicKey)).at(NONCE, { nextKey: new Uint8Array(41).fill(7) });
+  const run = (first: SigningApproval) =>
+    execute({
+      signers: [first, signer("winternitz", once, new Uint8Array(849))],
+      feePayer: address(1),
+      instructions: [],
+    });
+  // Falcon-512: an empty answer, and one that is not the compressed form.
+  const falcon = vector(falcon512Key(nobleFalcon512.keygen(new Uint8Array(48)).publicKey)).at(NONCE);
+  for (const answer of [new Uint8Array(), new Uint8Array(100)]) {
+    await expect(run(signer("falcon", falcon, answer))).rejects.toThrow("Not a compressed Falcon-512 signature");
+  }
+  // XMSS: signed at leaf 8, for an approval of leaf 7.
+  const xmss = vector(xmssKey(publicKey)).at(NONCE, { leaf: 7 });
+  const at8 = Uint8Array.of(0, 0, 0, 8, ...new Uint8Array(1033));
+  await expect(run(signer("xmss", xmss, at8))).rejects.toThrow("another leaf");
+  expect(signed).toEqual(["falcon", "falcon", "xmss"]);
+});
+
+test("a key keeps its own copy of the public key", async () => {
+  const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
+  const key = winternitzKey(publicKey);
+  const approval = { ...vector(key).at(NONCE, { nextKey: new Uint8Array(41).fill(7) }), sign: () => new Uint8Array(849) };
+  const prepared = prepare({ signers: [approval], feePayer: address(1), instructions: [] });
+  publicKey.fill(0);
+  const [verify] = prepared.finish([new Uint8Array(849)]);
+  expect(Array.from(verify.data.subarray(34, 75))).toEqual(Array.from({ length: 41 }, (_, i) => i));
 });

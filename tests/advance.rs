@@ -2,7 +2,7 @@
 //! verifier and this transaction. It checks no signature itself, so each test
 //! here is a way to have it take another.
 
-use crate::keys::VectorSigner;
+use crate::keys::Owner;
 use ed25519_dalek::{Signer, SigningKey};
 use mollusk_svm::{
     program::keyed_account_for_system_program,
@@ -17,6 +17,7 @@ use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, find_vector_pda, Options,
     VectorAccount, VectorError,
 };
+use vector_testing::AnyKey;
 
 use crate::common::{
     at, build_vector_account, passthrough, process_transaction, with_mutable_len, NONCE,
@@ -35,7 +36,7 @@ impl World {
     fn new() -> Self {
         let key = SigningKey::from_bytes(&[9; 32]);
         let identity = ed25519_pubkey(&key);
-        let vector = ed25519(&key).address();
+        let vector = ed25519(&key).account.address();
         let receiver = Address::new_unique();
         let accounts = vec![
             (
@@ -65,7 +66,7 @@ impl World {
 
     /// The instructions before, `[Verify, Advance]` and those after, signed
     /// by `signer` over `NONCE`.
-    fn signed_by(&self, mut signer: VectorSigner, options: &Options) -> Vec<Instruction> {
+    fn signed_by(&self, mut signer: Owner, options: &Options) -> Vec<Instruction> {
         let payer = Address::new_unique();
         let executed = execute(&mut [signer.at(NONCE)], &payer, &[], options);
         executed.unwrap().instructions
@@ -105,7 +106,7 @@ fn a_key_signs_the_prefix_and_never_the_bare_message() {
     process_transaction(&mollusk, &good, &world.accounts, &[Check::success()]);
 
     // What a login challenge would have the key sign: 32 bytes, no prefix.
-    let signer = VectorSigner::new(ED25519, &world.identity, 64, |digest| {
+    let signer = Owner::new(AnyKey::new(ED25519, &world.identity, 64), |digest| {
         Ok(world.key.sign(digest).to_vec())
     });
     let options = Options {
@@ -260,10 +261,10 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
     let world = World::new();
     // An account that stores an Ed25519 key, and names another verifier.
     let other = SECP256K1;
-    let signer = VectorSigner::new(other, &world.identity, 64, |digest| {
+    let signer = Owner::new(AnyKey::new(other, &world.identity, 64), |digest| {
         ed25519(&world.key).sign(digest)
     });
-    let vector = signer.address();
+    let vector = signer.account.address();
     let accounts = [(
         vector,
         build_vector_account(
@@ -291,8 +292,10 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
     // By a verifier that says yes to anything, signed as it: the `Advance`
     // refuses it.
     let (mollusk, any_signature) = any_signature();
-    let signer = VectorSigner::new(ANY_SIGNATURE, &world.identity, 64, |_| Ok(vec![0; 64]))
-        .with_address(vector);
+    let mut signer = Owner::new(AnyKey::new(ANY_SIGNATURE, &world.identity, 64), |_| {
+        Ok(vec![0; 64])
+    });
+    signer.account = vector_signer::Account::from_address(vector, signer.account.key().clone());
     let transaction = world.signed_by(signer, &Options::default());
     let result = process_transaction(
         &mollusk,
@@ -431,9 +434,9 @@ fn advance_writes_an_update_of_at_most_mutable_len() {
     let (mollusk, any_signature) = any_signature();
     let identity = [5; 8];
     let run = |mutable_len: u16, update: &[u8]| {
-        let mut signer = VectorSigner::new(ANY_SIGNATURE, &identity, 8, |_| Ok(vec![1; 8]))
-            .with_update(update.to_vec());
-        let vector = signer.address();
+        let mut signer = Owner::new(AnyKey::new(ANY_SIGNATURE, &identity, 8), |_| Ok(vec![1; 8]));
+        signer.update = update.to_vec();
+        let vector = signer.account.address();
         let account = with_mutable_len(
             build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity),
             mutable_len,
@@ -476,9 +479,9 @@ fn the_digest_covers_a_verify_but_its_address_and_the_signature() {
 
     let (mollusk, any_signature) = any_signature();
     let identity = [5; 32];
-    let mut signer =
-        VectorSigner::new(ANY_SIGNATURE, &identity, 8, |_| Ok(vec![1; 8])).with_update(vec![7]);
-    let vector = signer.address();
+    let mut signer = Owner::new(AnyKey::new(ANY_SIGNATURE, &identity, 8), |_| Ok(vec![1; 8]));
+    signer.update = vec![7];
+    let vector = signer.account.address();
     let account = build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity);
     let accounts = [(vector, with_mutable_len(account, 1)), any_signature];
     let signed = execute(

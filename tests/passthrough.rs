@@ -1,6 +1,6 @@
 //! Where a `Passthrough` finds its `Advance`, and who it signs as.
 
-use crate::keys::VectorSigner;
+use crate::keys::Owner;
 use ed25519_dalek::SigningKey;
 use mollusk_svm::{
     program::keyed_account_for_system_program, result::types::TransactionProgramResult,
@@ -30,7 +30,7 @@ impl World {
         let key = SigningKey::from_bytes(&[3; 32]);
         let identity = ed25519_pubkey(&key);
         let signer = ed25519(&key);
-        let (vector, system) = (signer.address(), signer.system_address());
+        let (vector, system) = (signer.account.address(), signer.account.system_address());
         let receiver = Address::new_unique();
         let rent = mollusk()
             .sysvars
@@ -201,8 +201,8 @@ fn passthrough_signs_as_the_account_and_its_system_pda_at_once() {
 fn passthrough_needs_an_earlier_advance_listing_the_account() {
     let world = World::new();
     let receiver = world.receiver;
-    let withdraw = |mut signer: VectorSigner| {
-        let withdraw = create_withdraw_instruction(&signer.address(), &receiver, 1_000_000);
+    let withdraw = |mut signer: Owner| {
+        let withdraw = create_withdraw_instruction(&signer.account.address(), &receiver, 1_000_000);
         passthrough(&mut [signer.at(NONCE)], &[withdraw])
     };
 
@@ -225,7 +225,7 @@ fn passthrough_needs_an_earlier_advance_listing_the_account() {
     let other = ed25519_pubkey(&other_key);
     let mut world = world;
     world.accounts.push((
-        ed25519(&other_key).address(),
+        ed25519(&other_key).account.address(),
         build_vector_account(NONCE, &ED25519, &other, 5_000_000, &other),
     ));
     let (result, accounts) = world.run(vec![withdraw(ed25519(&other_key))], 0);

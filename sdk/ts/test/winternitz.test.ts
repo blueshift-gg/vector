@@ -25,8 +25,8 @@ test("Winternitz account and rotation digest match Rust", async () => {
       instructions: [createCloseInstruction(signer.address, receiver)],
       validUntil,
     });
-  const { instructions, nextNonce } = await run();
-  expect(Buffer.from(nextNonce).toString("hex")).toBe(
+  const { instructions, digest } = await run();
+  expect(Buffer.from(digest).toString("hex")).toBe(
     "149c41f8b95f1ad487584ed9fa182a791b64cbc84ab86f87c31692fae74b0969"
   );
 
@@ -37,7 +37,7 @@ test("Winternitz account and rotation digest match Rust", async () => {
   expect(verify.programId.equals(WINTERNITZ)).toBe(true);
   expect(verify.keys.map((key) => key.pubkey)).toEqual([
     signer.address,
-    new PublicKey(nextNonce),
+    new PublicKey(digest),
   ]);
   expect(verify.keys.some((key) => key.isSigner || key.isWritable)).toBe(false);
   expect(Array.from(verify.data)).toEqual([32, 0, ...winternitzIdentity(nextKey), ...publicKey, ...signature]);

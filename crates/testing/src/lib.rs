@@ -38,8 +38,8 @@ use spl_token_interface::{
 use vector_interface::{split_update, MUTABLE_LEN};
 use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, find_system_pda,
-    find_vector_pda, prepare, Account as Signer, Approval, Executed, Key, Options, Prepared,
-    SignError, VectorAccount, ID as PROGRAM_ID,
+    find_vector_pda, prepare, Account as Vector, Executed, Key, Options, Prepared, SignError,
+    Signing, VectorAccount, ID as PROGRAM_ID,
 };
 
 /// A key of any verifier, as the bytes it is made of: for a test that signs
@@ -53,6 +53,19 @@ pub struct AnyKey {
     pub identity_len: usize,
     pub signature_len: usize,
     pub mutable_len: u16,
+}
+
+impl AnyKey {
+    /// The key `identity` of `verifier`, whole as given, that never changes.
+    pub fn new(verifier: Address, identity: &[u8], signature_len: usize) -> Self {
+        Self {
+            verifier,
+            identity: identity.to_vec(),
+            identity_len: identity.len(),
+            signature_len,
+            mutable_len: 0,
+        }
+    }
 }
 
 impl Key for AnyKey {
@@ -84,7 +97,7 @@ impl Key for AnyKey {
 
 /// The `Passthrough` that runs `instructions` as the accounts of `signers`, to
 /// change before they sign it: pass it as one of [`Options::after`].
-pub fn passthrough(signers: &mut [Approval], instructions: &[Instruction]) -> Instruction {
+pub fn passthrough(signers: &mut [Signing], instructions: &[Instruction]) -> Instruction {
     let payer = Address::new_unique();
     let executed = execute(signers, &payer, instructions, &Options::default()).unwrap();
     executed.instructions.into_iter().last().unwrap()
@@ -103,16 +116,10 @@ pub fn unsigned(
     nonce: [u8; 32],
     instructions: &[Instruction],
 ) -> Prepared {
-    let key = AnyKey {
-        verifier: *verifier,
-        identity: identity.to_vec(),
-        identity_len: identity.len(),
-        signature_len,
-        mutable_len: 0,
-    };
+    let key = AnyKey::new(*verifier, identity, signature_len);
     let payer = Address::new_unique();
     prepare(
-        &[Signer::new(key).at(nonce, update.to_vec())],
+        &[Vector::new(key).at(nonce, update.to_vec())],
         &payer,
         instructions,
         &Options::default(),
@@ -138,7 +145,7 @@ pub fn load_vector(mollusk: &mut Mollusk) {
 
 /// The verifier of a signer's account, its `mutable_len` (u16 LE), and the
 /// key it is created with.
-fn created_with<K: Key>(signer: &Signer<K>) -> (Address, [u8; 2], Vec<u8>) {
+fn created_with<K: Key>(signer: &Vector<K>) -> (Address, [u8; 2], Vec<u8>) {
     let initialize = &signer.initialize(&Address::default())[0];
     let (mutable_len, key) = initialize.data[1..].split_first_chunk().unwrap();
     (initialize.accounts[3].pubkey, *mutable_len, key.to_vec())
@@ -146,12 +153,12 @@ fn created_with<K: Key>(signer: &Signer<K>) -> (Address, [u8; 2], Vec<u8>) {
 
 /// What the account of `signer` holds after its header once it is complete:
 /// the key, and what its verifier adds.
-pub fn stored<K: Key>(mollusk: Mollusk, signer: &Signer<K>) -> Vec<u8> {
+pub fn stored<K: Key>(mollusk: Mollusk, signer: &Vector<K>) -> Vec<u8> {
     created(mollusk, signer).0.data[VectorAccount::HEADER_LEN..].to_vec()
 }
 
 /// The account of `signer` once it is complete, and what that cost.
-fn created<K: Key>(mut mollusk: Mollusk, signer: &Signer<K>) -> (Account, u64) {
+fn created<K: Key>(mut mollusk: Mollusk, signer: &Vector<K>) -> (Account, u64) {
     mollusk.compute_budget.compute_unit_limit = 1_400_000;
     let (verifier, ..) = created_with(signer);
     let (system_program, system_program_account) = keyed_account_for_system_program();
@@ -269,7 +276,7 @@ pub fn expected_advanced_data(
 /// and the update its `Verify` carries over the start of the identity.
 fn advanced(account: &Account, executed: &Executed) -> Vec<u8> {
     let mut data = account.data.clone();
-    data[..32].copy_from_slice(&executed.next_nonce);
+    data[..32].copy_from_slice(&executed.digest);
     let (update, _) = split_update(&executed.instructions[0].data).unwrap();
     data[VectorAccount::HEADER_LEN..][..update.len()].copy_from_slice(update);
     data
@@ -297,8 +304,8 @@ where
     S: FnMut(&[u8]) -> Result<Vec<u8>, SignError>,
 {
     /// The account of the key.
-    fn signer(&self) -> Signer<K> {
-        Signer::new(self.key.clone())
+    fn signer(&self) -> Vector<K> {
+        Vector::new(self.key.clone())
     }
 
     /// The key's vector account at `NONCE`, holding `extra` above its rent,
@@ -360,6 +367,45 @@ where
             &accounts,
             &[Check::err(ProgramError::InvalidAccountData)],
         );
+    }
+
+    /// `idl`, the verifier's `idl.json`, describes the `Verify` the SDK
+    /// builds: its update's length, as a u16 first, then fields that are as
+    /// long as the data, so a client generated from it builds the same bytes.
+    pub fn verify_is_the_idls(mut self, idl: &str) {
+        let idl: serde_json::Value = serde_json::from_str(idl).expect("an IDL");
+        let [verify] = &idl["program"]["instructions"]
+            .as_array()
+            .expect("instructions")[..]
+        else {
+            panic!("the IDL has one instruction, Verify");
+        };
+        let size = |node: &serde_json::Value| -> usize {
+            let number = |node: &serde_json::Value| match node["format"].as_str() {
+                Some("u8") => 1,
+                Some("u16") => 2,
+                Some("u32") => 4,
+                Some("u64") => 8,
+                other => panic!("no size for {other:?}"),
+            };
+            match node["kind"].as_str() {
+                Some("numberTypeNode") => number(node),
+                Some("arrayTypeNode") => {
+                    assert_eq!(node["count"]["kind"], "fixedCountNode");
+                    node["count"]["value"].as_u64().unwrap() as usize * number(&node["item"])
+                }
+                other => panic!("no size for {other:?}"),
+            }
+        };
+        let arguments = verify["arguments"].as_array().expect("arguments");
+        assert_eq!(arguments[0]["name"], "updateLen");
+        assert_eq!(arguments[0]["type"]["format"], "u16");
+        let len: usize = arguments
+            .iter()
+            .map(|argument| size(&argument["type"]))
+            .sum();
+        let executed = self.execute(&[], &[]);
+        assert_eq!(len, executed.instructions[0].data.len(), "{}", self.name);
     }
 
     /// An advance with nothing around it moves the nonce to its digest.

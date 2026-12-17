@@ -24,7 +24,9 @@ use solana_message::v1::{Message, TransactionConfig, MAX_TRANSACTION_SIZE, SIGNA
 
 use vector_interface::transaction_parts;
 
-use crate::{signer::Signs, Approval, SignError, VectorInstruction, ID, MAX_PASSTHROUGH_SIGNERS};
+use crate::{
+    key::Signs, Approval, SignError, Signing, VectorInstruction, ID, MAX_PASSTHROUGH_SIGNERS,
+};
 
 const INSTRUCTIONS_SYSVAR: Address = address!("Sysvar1nstructions1111111111111111111111111");
 
@@ -78,7 +80,8 @@ impl Prepared {
     /// its length: `Advance` refuses one of another length.
     fn encode(&self, i: usize, signature: Vec<u8>) -> Result<Vec<u8>, SignError> {
         let key = &self.keys[i];
-        let encoded = key.encode(signature)?;
+        // The `Verify` holds the update, behind its length, until `finish`.
+        let encoded = key.encode(&self.verifies[i].data[2..], signature)?;
         if encoded.len() != key.signature_len() {
             return Err(format!(
                 "signature {i} is {} bytes as its verifier reads it, not {}",
@@ -110,8 +113,11 @@ pub struct Executed {
     /// All of its instructions, in the order they were signed. Send them as
     /// they are.
     pub instructions: Vec<Instruction>,
-    /// The nonce of every signer once it lands, to sign the one after it at.
-    pub next_nonce: [u8; 32],
+    /// What every key's message covers. An `Advance` moves each vector
+    /// account it lists over its own nonce to it, unless a later instruction
+    /// of the transaction changes the account again (a `Migrate`, a close);
+    /// one over a nonce account moves that one instead.
+    pub digest: [u8; 32],
 }
 
 /// Run `instructions` as the accounts of `signers`, in a transaction that
@@ -125,28 +131,25 @@ pub struct Executed {
 /// checked as it comes. Keys that rotate sign last: a one-time key is not
 /// spent on a transaction that another signer then refuses.
 pub fn execute(
-    signers: &mut [Approval],
+    signers: &mut [Signing],
     fee_payer: &Address,
     instructions: &[Instruction],
     options: &Options,
 ) -> Result<Executed, SignError> {
-    if let Some(approval) = signers.iter().find(|approval| approval.sign.is_none()) {
-        return Err(format!("{} has nothing to sign with", approval.address).into());
-    }
-    let prepared = prepare(signers, fee_payer, instructions, options)?;
+    let approvals: Vec<&Approval> = signers.iter().map(|signing| &signing.approval).collect();
+    let prepared = prepare_all(&approvals, fee_payer, instructions, options)?;
     let mut signatures = vec![vec![]; signers.len()];
     for rotating in [false, true] {
-        for (i, approval) in signers.iter_mut().enumerate() {
-            let rotates = !approval.update().is_empty();
-            if let (Some(sign), true) = (&mut approval.sign, rotates == rotating) {
-                signatures[i] = prepared.encode(i, sign(&prepared.messages[i])?)?;
+        for (i, signing) in signers.iter_mut().enumerate() {
+            if signing.approval.update().is_empty() != rotating {
+                signatures[i] = prepared.encode(i, (signing.sign)(&prepared.messages[i])?)?;
             }
         }
     }
-    let next_nonce = prepared.digest;
+    let digest = prepared.digest;
     Ok(Executed {
         instructions: prepared.assemble(signatures),
-        next_nonce,
+        digest,
     })
 }
 
@@ -158,6 +161,16 @@ pub fn execute(
 /// every signature and every limit in it, before anything is signed.
 pub fn prepare(
     signers: &[Approval],
+    fee_payer: &Address,
+    instructions: &[Instruction],
+    options: &Options,
+) -> Result<Prepared, SignError> {
+    let approvals: Vec<&Approval> = signers.iter().collect();
+    prepare_all(&approvals, fee_payer, instructions, options)
+}
+
+fn prepare_all(
+    signers: &[&Approval],
     fee_payer: &Address,
     instructions: &[Instruction],
     options: &Options,
@@ -335,7 +348,7 @@ pub fn prepare(
 /// instructions (u8), {accounts (u8), signers (u8), the index of each
 /// account that signs (u8, increasing)..., data length (u16 LE), data}...]`.
 fn passthrough(
-    signers: &[Approval],
+    signers: &[&Approval],
     instructions: &[Instruction],
 ) -> Result<Instruction, SignError> {
     let acting: Vec<(Address, Address)> = signers

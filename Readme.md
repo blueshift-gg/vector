@@ -59,7 +59,7 @@ await send(account.initialize(feePayer));
 // Any instructions, with the account as their signer, signed by whatever
 // holds the key: a wallet, a device, a server.
 const { nonce } = await fetchVectorAccount(connection, account.address);
-const { instructions, nextNonce } = await execute({
+const { instructions, digest } = await execute({
   signers: [{ ...account.at(nonce), sign: (message) => wallet.personalSign(message) }],
   feePayer,
   instructions: [createWithdrawInstruction(account.address, receiver, 1_000_000n)],
@@ -92,7 +92,7 @@ The code doesn't change with the key:
 - **Several signers** are several entries in `signers`, of any schemes. They all sign the one transaction.
 - **Always set `validUntil`.** Without one, a transaction that failed can be sent again by anyone who saw it. One-time keys (Winternitz, XMSS) are the exception: read their Readmes first.
 - **Cancel a signature** by moving the nonce: an `execute` with no instructions, sent alone.
-- **It never sends, and never sees a private key.** You get instructions back, to send in any transaction in that order. `nextNonce` signs the transaction after it before this one lands.
+- **It never sends, and never sees a private key.** You get instructions back, to send in any transaction in that order. Once it lands, `digest` is the account's nonce, so the next transaction can be signed at it before then.
 - **Nothing is signed until everything checks out:** the keys, the nonces, a signer listed twice, the limits, the size of the transaction. A signature of the wrong length stops the signing. A one-time key signs last, and is never spent on a transaction that can't be built.
 - **Keys on separate machines** use the two halves of `execute`. Everyone calls `prepare` with the same arguments, and each key signs its entry of `messages`; whoever has all the signatures calls `finish`.
 
@@ -152,8 +152,8 @@ The compute units are one signer's `Verify` and `Advance`, measured in Mollusk o
 
 ```text
 programs/vector/    the Vector program
-sdk/rust/           vector-signer: signers, transactions and accounts
-sdk/ts/             @blueshift-gg/vector: the same, with signers for every verifier but MAYO-2
+sdk/rust/           vector-signer: keys, accounts and transactions
+sdk/ts/             @blueshift-gg/vector: the same, with keys for every verifier but MAYO-2
 crates/verifier/    vector-interface: what Vector and a verifier agree on
 crates/testing/     the harness verifiers are tested with
 tests/              the program's tests, against real verifiers

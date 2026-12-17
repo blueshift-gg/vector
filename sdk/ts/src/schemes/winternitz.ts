@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
 import { concatBytes, exactly, sha256 } from "../bytes.js";
-import { signedHash, verifierKey, type Key } from "../signer.js";
+import { signedHash, verifierKey, type Key } from "../key.js";
 
 /** Length of a Winternitz public key. */
 export const WINTERNITZ_PUBLIC_KEY_LEN = 41;
@@ -49,6 +49,6 @@ export function winternitz(publicKey: Uint8Array): Key<{ nextKey: Uint8Array }> 
       return winternitzIdentity(nextKey);
     },
     message: signedHash,
-    encode: (signature) => concatBytes(key, signature),
+    encode: (_, signature) => concatBytes(key, signature),
   });
 }

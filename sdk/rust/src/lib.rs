@@ -139,10 +139,10 @@ mod execute;
 #[cfg(feature = "client")]
 mod instructions;
 #[cfg(feature = "client")]
-mod signer;
+mod key;
 
 /// What a key signs: `"vector:" || digest`.
 #[cfg(feature = "client")]
 pub use vector_interface::signed;
 #[cfg(feature = "client")]
-pub use {address::*, execute::*, instructions::*, signer::*};
+pub use {address::*, execute::*, instructions::*, key::*};

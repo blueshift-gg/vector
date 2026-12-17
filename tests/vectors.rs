@@ -10,12 +10,10 @@
 //! keys is rebuilt and compared, and the transaction is run on the programs.
 
 use crate::common::{at, build_vector_account, mollusk, stored, with_mutable_len, RENT};
-use crate::keys::VectorSigner;
 use crate::keys::{
-    ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity, mutable_len,
-    secp256k1_compressed_pubkey, signature_len, winternitz_identity, xmss_identity, ED25519,
-    EIP191, FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1,
-    WINTERNITZ, XMSS,
+    any_key, ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity,
+    mutable_len, secp256k1_compressed_pubkey, winternitz_identity, xmss_identity, ED25519, EIP191,
+    FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
 };
 use crate::rotation::fill;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -35,9 +33,10 @@ use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_winternitz::hazmat;
 use vector_signer::{
-    create_withdraw_instruction, find_system_pda, find_vector_pda, prepare, signed, Options,
-    Prepared, VectorAccount, ID as PROGRAM_ID,
+    create_withdraw_instruction, find_system_pda, find_vector_pda, prepare, signed,
+    Account as Vector, Approval, Options, Prepared, VectorAccount, ID as PROGRAM_ID,
 };
+use vector_testing::AnyKey;
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
 const VALID_UNTIL: u64 = 1_234_567;
@@ -86,22 +85,21 @@ struct Signer {
 }
 
 impl Signer {
-    /// It holds no key: the signatures come from the fixture, or the
-    /// reference signers.
-    fn client(&self) -> VectorSigner<'static> {
-        let client = VectorSigner::new(
-            self.verifier,
-            &self.identity,
-            signature_len(&self.verifier),
-            |_| unreachable!(),
-        );
-        let client = client
-            .with_mutable_len(mutable_len(&self.verifier))
-            .with_update(self.update.clone());
-        match self.verifier == MLDSA44 {
-            true => client.with_identity_len(MLDSA44_IDENTITY_LEN),
-            false => client,
-        }
+    /// Its account. It holds no key: the signatures come from the fixture,
+    /// or the reference signers.
+    fn client(&self) -> Vector<AnyKey> {
+        let key = any_key(self.verifier, &self.identity);
+        Vector::new(match self.verifier == MLDSA44 {
+            true => AnyKey {
+                identity_len: MLDSA44_IDENTITY_LEN,
+                ..key
+            },
+            false => key,
+        })
+    }
+
+    fn at(&self) -> Approval {
+        self.client().at(self.nonce, self.update.clone())
     }
 }
 
@@ -126,13 +124,8 @@ impl Setup {
     /// The transaction every signer signs, the first over the nonce account:
     /// a withdrawal of the first one's account to the fee payer.
     fn prepare(&self, signers: &[Signer]) -> Prepared {
-        let mut clients: Vec<_> = signers.iter().map(Signer::client).collect();
-        let vector = clients[0].address();
-        let mut approvals: Vec<_> = clients
-            .iter_mut()
-            .zip(signers)
-            .map(|(client, signer)| client.at(signer.nonce))
-            .collect();
+        let vector = signers[0].client().address();
+        let mut approvals: Vec<_> = signers.iter().map(Signer::at).collect();
         approvals[0].nonce_account = Some((self.nonce_account, self.nonce_account_nonce));
         let withdraw = create_withdraw_instruction(&vector, &self.fee_payer, 1_000);
         let options = Options {
@@ -156,8 +149,7 @@ impl Setup {
                 after: std::slice::from_ref(passthrough),
                 ..Options::default()
             };
-            let mut client = signer.client();
-            let prepared = prepare(&[client.at(signer.nonce)], &self.fee_payer, &[], &options);
+            let prepared = prepare(&[signer.at()], &self.fee_payer, &[], &options);
             prepared.unwrap().digest
         };
         json!({
@@ -352,7 +344,7 @@ fn check(fixture: &Value, schemes: &[Address]) {
                 &signer.verifier,
                 &signer.identity,
                 1_000_000_000,
-                &stored(mollusk(), signer.client().account()),
+                &stored(mollusk(), &signer.client()),
             );
             (
                 vector,

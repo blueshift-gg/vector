@@ -1,7 +1,7 @@
 //! One program serves every scheme, and knows none of them: an account
 //! names its verifier, and its address commits to it.
 
-use crate::keys::VectorSigner;
+use crate::keys::Owner;
 use mollusk_svm::{
     program::keyed_account_for_system_program,
     result::{types::TransactionProgramResult, Check, ProgramResult},
@@ -16,6 +16,7 @@ use vector_signer::{
     create_withdraw_instruction, find_system_pda, find_vector_pda, NonceAccount, VectorAccount,
     VectorError, ID as PROGRAM_ID, MAX_PASSTHROUGH_SIGNERS,
 };
+use vector_testing::AnyKey;
 
 use crate::common::{
     account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
@@ -40,15 +41,19 @@ const SCHEMES: [(&str, Address); 7] = [
 ];
 
 /// A signer with `KEY`. No signature of it is ever read.
-fn signer(verifier: &Address) -> VectorSigner<'static> {
-    VectorSigner::new(*verifier, &KEY, 0, |_| Ok(vec![])).with_mutable_len(mutable_len(verifier))
+fn signer(verifier: &Address) -> Owner<'static> {
+    let key = AnyKey {
+        mutable_len: mutable_len(verifier),
+        ..AnyKey::new(*verifier, &KEY, 0)
+    };
+    Owner::new(key, |_| Ok(vec![]))
 }
 
 /// `Initialize` of `KEY` under `verifier`.
 fn initialize(verifier: &Address) -> mollusk_svm::result::InstructionResult {
     let (system_program, system_program_account) = keyed_account_for_system_program();
     let payer = Address::new_unique();
-    let initialize = signer(verifier).initialize(&payer).remove(0);
+    let initialize = signer(verifier).account.initialize(&payer).remove(0);
     mollusk().process_instruction(
         &initialize,
         &[

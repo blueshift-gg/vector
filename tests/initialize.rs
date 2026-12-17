@@ -4,7 +4,6 @@
 //! is complete in one call; `vector-mldsa44` tests the one scheme whose
 //! verifier adds to the key, over several.
 
-use crate::keys::VectorSigner;
 use ed25519_dalek::SigningKey;
 use mollusk_svm::{
     program::{
@@ -24,6 +23,7 @@ use vector_signer::{
     create_initialize_nonce_instruction, create_withdraw_instruction, find_system_pda,
     find_vector_pda, VectorAccount, VectorError, ID as PROGRAM_ID,
 };
+use vector_testing::AnyKey;
 
 use crate::common::{
     account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
@@ -40,7 +40,7 @@ const FUNDS: u64 = 10_000_000_000;
 
 /// The `Initialize` of the account of `verifier` and `key`.
 fn initialize(payer: &Address, verifier: Address, key: &[u8]) -> Instruction {
-    VectorSigner::new(verifier, key, 0, |_| unreachable!())
+    vector_signer::Account::new(AnyKey::new(verifier, key, 0))
         .initialize(payer)
         .remove(0)
 }
@@ -333,7 +333,7 @@ fn an_unfinished_account_acts_for_no_one() {
     let key = SigningKey::from_bytes(&[5; 32]);
     let identity = ed25519_pubkey(&key);
     let mut signer = ed25519(&key);
-    let vector = signer.address();
+    let vector = signer.account.address();
     let mut account = build_vector_account(NONCE, &ED25519, &identity, 1_000_000_000, &identity);
     account.data[..32].fill(0);
     let receiver = Address::new_unique();

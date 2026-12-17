@@ -114,10 +114,10 @@ describe("vector-multi", () => {
     await sendTx(connection, spend.instructions, [feePayer]);
 
     // Every signer moved to the digest: Alice's nonce account, not her vector.
-    expect((await fetchNonceAccount(connection, nonceAccount.publicKey)).nonce).toEqual(spend.nextNonce);
+    expect((await fetchNonceAccount(connection, nonceAccount.publicKey)).nonce).toEqual(spend.digest);
     expect(await nonceOf(alice)).toEqual(before[0]);
-    expect(await nonceOf(bob)).toEqual(spend.nextNonce);
-    expect(await nonceOf(carol)).toEqual(spend.nextNonce);
+    expect(await nonceOf(bob)).toEqual(spend.digest);
+    expect(await nonceOf(carol)).toEqual(spend.digest);
     expect(await lamports(connection, alice)).toBe(balances[0] - 1_000);
     expect(await lamports(connection, bob)).toBe(balances[1] - 2_000);
 
@@ -148,7 +148,7 @@ describe("vector-multi", () => {
       loadedAccountsDataSizeLimit: undefined,
     });
     const before = await nonceOf(dave);
-    const { instructions, nextNonce } = await execute({
+    const { instructions, digest } = await execute({
       signers: [
         approve(ALICE, await nonceOf(alice)),
         approve(BOB, await nonceOf(bob)),
@@ -168,7 +168,7 @@ describe("vector-multi", () => {
     const signature = await sendTx(connection, instructions, [feePayer], {
       computeUnitLimit: 400_000,
     });
-    expect(await nonceOf(dave)).toEqual(nextNonce);
+    expect(await nonceOf(dave)).toEqual(digest);
     const landed = await connection.getTransaction(signature, {
       commitment: "confirmed",
       maxSupportedTransactionVersion: 1,

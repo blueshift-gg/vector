@@ -57,5 +57,5 @@ export {
   type Approval,
   type Key,
   type SignBytes,
-} from "./signer.js";
+} from "./key.js";
 export { createV1Transaction, type V1Limits } from "./transaction.js";

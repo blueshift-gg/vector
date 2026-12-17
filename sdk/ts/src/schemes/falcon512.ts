@@ -9,7 +9,7 @@
 import { PublicKey } from "@solana/web3.js";
 
 import { view } from "../bytes.js";
-import { verifierKey, type Key } from "../signer.js";
+import { verifierKey, type Key } from "../key.js";
 
 /** Length of the wire public key: a header byte, then 512 coefficients of 14 bits. */
 export const FALCON512_PUBLIC_KEY_LEN = 897;
@@ -82,9 +82,11 @@ export function falcon512(publicKey: Uint8Array): Key {
     verifier: FALCON512,
     signatureLength: FALCON512_SIGNATURE_LEN,
     identity: falcon512Identity(publicKey),
-    // Padded with zeros; one longer is left long, and refused.
-    encode: (detached) => {
-      if (detached.length > FALCON512_SIGNATURE_LEN) return detached;
+    // The compressed form, header `0x39` and a 40-byte nonce, padded with zeros.
+    encode: (_, detached) => {
+      if (detached.length <= 41 || detached.length > FALCON512_SIGNATURE_LEN || detached[0] !== 0x39) {
+        throw new Error("Not a compressed Falcon-512 signature");
+      }
       const signature = new Uint8Array(FALCON512_SIGNATURE_LEN);
       signature.set(detached);
       return signature;

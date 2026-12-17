@@ -1,4 +1,4 @@
-/** A key, and the account it controls. */
+/** A key of one verifier, its account, and its approval of a transaction. */
 import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 
 import { PROGRAM_ID, VECTOR_HEADER_LEN, VectorInstruction } from "./account.js";
@@ -51,8 +51,12 @@ export interface Key<U = void> {
   update(update: U): Uint8Array;
   /** What the private key signs for a transaction's `digest`. */
   message(digest: Uint8Array): Uint8Array;
-  /** A signature of {@link Key.message} as its `Verify` carries it. */
-  encode(signature: Uint8Array): Uint8Array;
+  /**
+   * A signature of {@link Key.message} as its `Verify` carries it, after
+   * `update` ({@link Key.update}). Throws for one that cannot be the key's
+   * there: `execute` calls it before the next key signs.
+   */
+  encode(update: Uint8Array, signature: Uint8Array): Uint8Array;
 }
 
 /**
@@ -68,17 +72,17 @@ export function verifierKey<U = void>(key: {
   mutableLength?: number;
   update?: (update: U) => Uint8Array;
   message?: (digest: Uint8Array) => Uint8Array;
-  encode?: (signature: Uint8Array) => Uint8Array;
+  encode?: (update: Uint8Array, signature: Uint8Array) => Uint8Array;
 }): Key<U> {
   return {
     verifier: key.verifier,
-    identity: key.identity,
+    identity: Uint8Array.from(key.identity),
     signatureLength: key.signatureLength,
     identityLength: key.identityLength ?? key.identity.length,
     mutableLength: Number(fits(16, key.mutableLength ?? 0, "mutableLength")),
     update: key.update ?? (() => new Uint8Array()),
     message: key.message ?? signed,
-    encode: key.encode ?? ((signature) => signature),
+    encode: key.encode ?? ((_, signature) => signature),
   };
 }
 

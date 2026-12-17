@@ -158,14 +158,14 @@ export function describeScheme(name: string, signer: Signer): void {
       instructions: TransactionInstruction[],
       more: { before?: TransactionInstruction[]; after?: TransactionInstruction[] } = {}
     ) => {
-      const { instructions: all, nextNonce } = await execute({
+      const { instructions: all, digest } = await execute({
         signers: [approve(signer, nonce)],
         feePayer: feePayer.publicKey,
         instructions,
         ...more,
       });
       await sendTx(connection, all, [feePayer]);
-      nonce = nextNonce;
+      nonce = digest;
     };
 
     beforeAll(async () => {

@@ -119,10 +119,10 @@ describe("vector-mldsa44", () => {
   });
 
   test("advance with nothing to run", async () => {
-    const { instructions, nextNonce } = await signed([approve(KEY, currentNonce)]);
+    const { instructions, digest } = await signed([approve(KEY, currentNonce)]);
     await sendTx(connection, instructions, [feePayer]);
-    expect(await nonceOf(KEY)).toEqual(nextNonce);
-    currentNonce = nextNonce;
+    expect(await nonceOf(KEY)).toEqual(digest);
+    currentNonce = digest;
   });
 
   test("a signature over another nonce is refused", async () => {
@@ -133,14 +133,14 @@ describe("vector-mldsa44", () => {
 
   test("Falcon-512 and ML-DSA-44 sign one transaction", async () => {
     await sendTx(connection, FALCON.initialize(feePayer.publicKey), [feePayer]);
-    const { instructions, nextNonce } = await signed([
+    const { instructions, digest } = await signed([
       approve(FALCON, await nonceOf(FALCON)),
       approve(KEY, currentNonce),
     ]);
     await sendTx(connection, instructions, [feePayer]);
-    expect(await nonceOf(FALCON)).toEqual(nextNonce);
-    expect(await nonceOf(KEY)).toEqual(nextNonce);
-    currentNonce = nextNonce;
+    expect(await nonceOf(FALCON)).toEqual(digest);
+    expect(await nonceOf(KEY)).toEqual(digest);
+    currentNonce = digest;
   });
 
   // Two verifier programs, one digest, and one transaction that spends from
@@ -180,12 +180,12 @@ describe("vector-mldsa44", () => {
   test("ML-DSA-44 and Ed25519 sign one transaction, which spends both accounts", async () => {
     const vectors = [vectorPda, ED.address];
     const [mldsa, ed] = await Promise.all(vectors.map((v) => lamports(connection, v)));
-    const { instructions, nextNonce } = await withEd25519(await nonceOf(ED));
+    const { instructions, digest } = await withEd25519(await nonceOf(ED));
     await sendTx(connection, instructions, [feePayer]);
     // Both accounts move to the one digest.
-    currentNonce = nextNonce;
-    expect(await nonceOf(KEY)).toEqual(nextNonce);
-    expect(await nonceOf(ED)).toEqual(nextNonce);
+    currentNonce = digest;
+    expect(await nonceOf(KEY)).toEqual(digest);
+    expect(await nonceOf(ED)).toEqual(digest);
     expect(await lamports(connection, vectors[0])).toBe(mldsa - 1_000);
     expect(await lamports(connection, vectors[1])).toBe(ed - 2_000);
   });
@@ -214,9 +214,9 @@ describe("vector-mldsa44", () => {
     const { nonce } = account;
     const old = await signed([approve(ED, nonce)]);
     await expect(sendTx(connection, old.instructions, [feePayer])).rejects.toThrow();
-    const { instructions: advance, nextNonce } = await signed([approve(key, nonce)]);
+    const { instructions: advance, digest } = await signed([approve(key, nonce)]);
     await sendTx(connection, advance, [feePayer]);
-    expect(await nonceOf(key)).toEqual(nextNonce);
+    expect(await nonceOf(key)).toEqual(digest);
   });
 
   test("close mldsa44 vector account", async () => {

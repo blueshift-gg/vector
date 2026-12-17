@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
 import { concatBytes, exactly, view } from "../bytes.js";
-import { signedHash, verifierKey, type Key } from "../signer.js";
+import { signedHash, verifierKey, type Key } from "../key.js";
 
 /** Length of an XMSS signature. */
 export const XMSS_SIGNATURE_LEN = 1037;
@@ -60,5 +60,12 @@ export function xmss(publicKey: Uint8Array): Key<{ leaf: number }> {
       return u32(leaf + 1);
     },
     message: signedHash,
+    // A signature starts with its leaf, a u32 BE: the update is the one after it.
+    encode: (update, signature) => {
+      if (signature.length >= 4 && view(signature).getUint32(0) + 1 !== view(update).getUint32(0, true)) {
+        throw new Error("The signature is at another leaf than the approval names");
+      }
+      return signature;
+    },
   });
 }

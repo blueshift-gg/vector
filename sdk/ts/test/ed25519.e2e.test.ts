@@ -83,6 +83,6 @@ describe("vector program", () => {
 
     const live = await until(slot + 1000n);
     await sendTx(connection, live.instructions, [feePayer]);
-    expect((await fetchVectorAccount(connection, vector)).nonce).toEqual(live.nextNonce);
+    expect((await fetchVectorAccount(connection, vector)).nonce).toEqual(live.digest);
   });
 });

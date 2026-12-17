@@ -2,7 +2,7 @@
 //! vector's transactions land in any order and its key still signs. Moving
 //! the vector's own nonce cancels them all.
 
-use crate::keys::VectorSigner;
+use crate::keys::Owner;
 use ed25519_dalek::SigningKey;
 use mollusk_svm::result::types::TransactionProgramResult;
 use solana_account::Account;
@@ -57,7 +57,7 @@ impl World {
     fn new() -> Self {
         let key = SigningKey::from_bytes(&[5; 32]);
         let identity = ed25519_pubkey(&key);
-        let vector = ed25519(&key).address();
+        let vector = ed25519(&key).account.address();
         let receiver = Address::new_unique();
         let nonces = [0x40, 0x41].map(|byte| Address::new_from_array([byte; 32]));
         let mut accounts = vec![
@@ -77,7 +77,7 @@ impl World {
         }
     }
 
-    fn signer(&self) -> VectorSigner<'static> {
+    fn signer(&self) -> Owner<'static> {
         ed25519(&self.key)
     }
 
@@ -100,7 +100,7 @@ impl World {
     fn sign(&self, nonce_account: Option<(Address, [u8; 32])>, after: &[Instruction]) -> Executed {
         let mut signer = self.signer();
         let mut approval = signer.at(NONCE);
-        approval.nonce_account = nonce_account;
+        approval.approval.nonce_account = nonce_account;
         let mut signers = [approval];
         advance(&mut signers, after)
     }
@@ -213,7 +213,7 @@ fn transactions_over_different_nonce_accounts_land_in_any_order() {
 
     let mut accounts = world.accounts.clone();
     for (executed, holder) in [(&over_one, one), (&over_zero, zero)] {
-        let (transaction, digest) = (&executed.instructions, executed.next_nonce);
+        let (transaction, digest) = (&executed.instructions, executed.digest);
         let before = accounts.clone();
         let outcome = process_transaction(&at(1), transaction, &accounts, &[]);
         println!(
@@ -414,7 +414,7 @@ fn moving_the_vectors_nonce_cancels_every_nonce_account() {
         .collect();
 
     let cancel = world.sign(None, &[]);
-    let moved = cancel.next_nonce;
+    let moved = cancel.digest;
     let (result, after) = world.run(&cancel.instructions, &world.accounts);
     assert_eq!(result, TransactionProgramResult::Success);
     assert_eq!(nonce_of(&after, &world.vector), moved);
@@ -431,7 +431,7 @@ fn moving_the_vectors_nonce_cancels_every_nonce_account() {
     // they work again.
     let mut signer = world.signer();
     let mut approval = signer.at(moved);
-    approval.nonce_account = Some((zero, FIRST));
+    approval.approval.nonce_account = Some((zero, FIRST));
     let resigned = advance(&mut [approval], &[world.withdraw(1)]);
     let (result, _) = world.run(&resigned.instructions, &after);
     assert_eq!(result, TransactionProgramResult::Success);

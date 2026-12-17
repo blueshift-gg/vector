@@ -1,7 +1,7 @@
 //! Several signers in one `Advance`. Each signs the same digest: the
 //! transaction without the `Verify`s, which hold the signatures.
 
-use crate::keys::VectorSigner;
+use crate::keys::Owner;
 use ed25519_dalek::SigningKey;
 use mollusk_svm::{result::types::TransactionProgramResult, Mollusk};
 use solana_account::Account;
@@ -54,8 +54,9 @@ impl World {
     }
 
     /// A `Passthrough` withdrawing `lamports` from the account to the receiver.
-    fn withdraw(&self, mut signer: VectorSigner, lamports: u64) -> Instruction {
-        let withdraw = create_withdraw_instruction(&signer.address(), &self.receiver, lamports);
+    fn withdraw(&self, mut signer: Owner, lamports: u64) -> Instruction {
+        let withdraw =
+            create_withdraw_instruction(&signer.account.address(), &self.receiver, lamports);
         passthrough(&mut [signer.at(NONCE)], &[withdraw])
     }
 
@@ -80,7 +81,7 @@ impl World {
         };
         let signers = &mut [alice.at(NONCE), bob.at(NONCE)];
         let executed = execute(signers, &Address::new_unique(), &[], &options).unwrap();
-        (executed.instructions, executed.next_nonce)
+        (executed.instructions, executed.digest)
     }
 
     fn run(
