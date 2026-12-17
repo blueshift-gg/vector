@@ -7,6 +7,7 @@
   "falcon512PublicKeyLen": 897,
   "falcon512IdentityLen": 1024,
   "xmssPublicKeyLen": 41,
+  "xmssLeaves": 256,
   "winternitzMutableLen": 32,
   "xmssMutableLen": 4,
   "ed25519SignatureLen": 64,

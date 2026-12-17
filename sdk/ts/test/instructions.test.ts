@@ -29,7 +29,7 @@ import {
 import { MLDSA44_IDENTITY_LEN, MLDSA44_SIGNATURE_LEN, MLDSA44 } from "../src/schemes/mldsa44.js";
 import { SECP256K1, SECP256K1_SIGNATURE_LEN } from "../src/schemes/secp256k1.js";
 import { WINTERNITZ, winternitz as winternitzKey } from "../src/schemes/winternitz.js";
-import { XMSS_PUBLIC_KEY_LEN, XMSS, xmss as xmssKey } from "../src/schemes/xmss.js";
+import { XMSS_LEAVES, XMSS_PUBLIC_KEY_LEN, XMSS, xmss as xmssKey } from "../src/schemes/xmss.js";
 
 const read = (path: string) =>
   JSON.parse(readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"));
@@ -60,6 +60,7 @@ test("the SDK's lengths and verifiers are the program's", () => {
     falcon512PublicKeyLen: FALCON512_PUBLIC_KEY_LEN,
     falcon512IdentityLen: FALCON512_IDENTITY_LEN,
     xmssPublicKeyLen: XMSS_PUBLIC_KEY_LEN,
+    xmssLeaves: XMSS_LEAVES,
     ed25519SignatureLen: ED25519_SIGNATURE_LEN,
     mldsa44SignatureLen: MLDSA44_SIGNATURE_LEN,
     falcon512SignatureLen: FALCON512_SIGNATURE_LEN,
@@ -241,8 +242,8 @@ test("an update its verifier refuses is refused before anything signs", () => {
   const winternitz = vector(winternitzKey(publicKey));
   expect(() => winternitz.at(NONCE, { nextKey: publicKey })).toThrow("signs once");
   const xmss = vector(xmssKey(publicKey));
-  for (const leaf of [0.5, -1, 2 ** 32 - 1]) {
+  for (const leaf of [0.5, -1, XMSS_LEAVES]) {
     expect(() => xmss.at(NONCE, { leaf })).toThrow("not one that can sign");
   }
-  expect(() => xmss.at(NONCE, { leaf: 2 ** 32 - 2 })).not.toThrow();
+  expect(() => xmss.at(NONCE, { leaf: XMSS_LEAVES - 1 })).not.toThrow();
 });

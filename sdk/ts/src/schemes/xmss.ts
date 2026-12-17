@@ -6,6 +6,9 @@ import { signedHash, verifierKey, type Key } from "../signer.js";
 /** Length of an XMSS signature. */
 export const XMSS_SIGNATURE_LEN = 1037;
 
+/** How many leaves a key has: each signs once, in order. */
+export const XMSS_LEAVES = 256;
+
 /** Length of an XMSS public key. */
 export const XMSS_PUBLIC_KEY_LEN = 41;
 
@@ -50,9 +53,8 @@ export function xmss(publicKey: Uint8Array): Key<{ leaf: number }> {
     identity: xmssIdentity(publicKey, 0),
     signatureLength: XMSS_SIGNATURE_LEN,
     mutableLength: 4,
-    // The leaf after it is a u32 too.
     update: ({ leaf }) => {
-      if (!Number.isInteger(leaf) || leaf < 0 || leaf >= 2 ** 32 - 1) {
+      if (!Number.isInteger(leaf) || leaf < 0 || leaf >= XMSS_LEAVES) {
         throw new Error(`Leaf ${leaf} is not one that can sign`);
       }
       return u32(leaf + 1);

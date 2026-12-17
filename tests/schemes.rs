@@ -185,6 +185,7 @@ fn the_program_fixture_is_the_programs() {
         ("falcon512PublicKeyLen", FALCON512_PUBLIC_KEY_LEN),
         ("falcon512IdentityLen", FALCON512_IDENTITY_LEN),
         ("xmssPublicKeyLen", XMSS_PUBLIC_KEY_LEN),
+        ("xmssLeaves", solana_xmss::LEAVES as usize),
         ("winternitzMutableLen", mutable_len(&WINTERNITZ).into()),
         ("xmssMutableLen", mutable_len(&XMSS).into()),
     ]
