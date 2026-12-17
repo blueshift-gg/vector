@@ -17,7 +17,9 @@ use vector_signer::{
     VectorAccount, VectorError, VectorSigner,
 };
 
-use crate::common::{at, build_vector_account, passthrough, process_transaction, NONCE};
+use crate::common::{
+    at, build_vector_account, passthrough, process_transaction, with_mutable_len, NONCE,
+};
 use crate::keys::{ed25519, ed25519_pubkey, ED25519, SECP256K1};
 
 /// A funded Ed25519 vector, created in slot 0.
@@ -379,17 +381,15 @@ fn advance_refuses_a_transaction_replayed_after_the_nonce_moved() {
     );
 }
 
-/// `Advance` data is `valid_until`, then one `0`, or `1` and 32 bytes, per
-/// signer, and nothing else: there is nothing in it that no one signed.
+/// `Advance` data is `valid_until`, and nothing else: there is nothing in it
+/// that no one signed.
 #[test]
 fn advance_refuses_data_it_does_not_read() {
     let world = World::new();
     let transaction = world.signed(&[]);
-    for change in [
-        (|data| data.push(0)) as fn(&mut Vec<u8>),
-        |data| data.truncate(9),
-        |data| data[9] = 2,
-    ] {
+    for change in [(|data| data.push(0)) as fn(&mut Vec<u8>), |data| {
+        data.truncate(8)
+    }] {
         let mut changed = transaction.clone();
         change(&mut changed[1].data);
         assert_eq!(
@@ -420,22 +420,23 @@ fn any_signature() -> (mollusk_svm::Mollusk, (Address, Account)) {
     (mollusk, (ANY_SIGNATURE, account))
 }
 
-/// `Advance` stores the next identity it gives a signer, keeps the identity
-/// it gives none, and refuses to store one in an identity that is not 32
-/// bytes. Here through a verifier that takes any signature, which is what
-/// would let one through.
+/// `Advance` writes a signer's update over the start of its identity, and
+/// refuses one longer than the account's `mutable_len`: the rest of the
+/// identity (a recovery key, say) never changes, and an account of a key
+/// that never changes takes no update at all. Here through a verifier that
+/// takes any signature and update, which is what would let one through.
 #[test]
-fn advance_stores_the_next_identity_it_gives() {
+fn advance_writes_an_update_of_at_most_mutable_len() {
     let (mollusk, any_signature) = any_signature();
-    let next = [7; 32];
-    let run = |identity: &[u8], next: Option<[u8; 32]>| {
-        let signer = VectorSigner::new(ANY_SIGNATURE, identity, 8, |_| Ok(vec![1; 8]));
-        let mut signer = match next {
-            Some(next) => signer.with_next(next),
-            None => signer,
-        };
+    let identity = [5; 8];
+    let run = |mutable_len: u16, update: &[u8]| {
+        let mut signer = VectorSigner::new(ANY_SIGNATURE, &identity, 8, |_| Ok(vec![1; 8]))
+            .with_update(update.to_vec());
         let vector = signer.address();
-        let account = build_vector_account(NONCE, &ANY_SIGNATURE, identity, 10_000_000, identity);
+        let account = with_mutable_len(
+            build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity),
+            mutable_len,
+        );
         let transaction = execute(
             &mut [signer.at(NONCE)],
             &Address::new_unique(),
@@ -451,35 +452,34 @@ fn advance_stores_the_next_identity_it_gives() {
     };
 
     let landed = TransactionProgramResult::Success;
-    let refused = |error| TransactionProgramResult::Failure(1, error);
-    assert_eq!(run(&[5; 32], Some(next)), (landed.clone(), next.to_vec()));
-    assert_eq!(run(&[5; 32], None), (landed, vec![5; 32]));
+    let refused = TransactionProgramResult::Failure(1, ProgramError::InvalidInstructionData);
+    assert_eq!(run(4, &[7; 4]), (landed.clone(), [[7; 4], [5; 4]].concat()));
     assert_eq!(
-        run(&[5; 33], Some(next)).0,
-        refused(ProgramError::InvalidAccountData)
+        run(4, &[7; 2]),
+        (landed.clone(), [&[7; 2][..], &[5; 6]].concat())
     );
+    assert_eq!(run(4, &[]), (landed, identity.to_vec()));
+    assert_eq!(run(4, &[7; 5]).0, refused);
+    assert_eq!(run(0, &[7]).0, refused);
 }
 
 /// The digest covers every byte of a `Verify` but its own address and the
-/// data. So other data of the same length is the same approval, and longer
-/// data is refused. So is an account added, or the digest made writable. Here
+/// signature. So another signature of the same length is the same approval,
+/// and a longer one is refused. So is another update, an account added, or
+/// the digest made writable. Here
 /// through a verifier that takes any signature, so that nothing but `Advance`
 /// refuses them.
 #[test]
-fn the_digest_covers_a_verify_but_its_address_and_the_data() {
+fn the_digest_covers_a_verify_but_its_address_and_the_signature() {
     use solana_instruction::AccountMeta;
 
     let (mollusk, any_signature) = any_signature();
     let identity = [5; 32];
-    let mut signer = VectorSigner::new(ANY_SIGNATURE, &identity, 8, |_| Ok(vec![1; 8]));
+    let mut signer =
+        VectorSigner::new(ANY_SIGNATURE, &identity, 8, |_| Ok(vec![1; 8])).with_update(vec![7]);
     let vector = signer.address();
-    let accounts = [
-        (
-            vector,
-            build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity),
-        ),
-        any_signature,
-    ];
+    let account = build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity);
+    let accounts = [(vector, with_mutable_len(account, 1)), any_signature];
     let signed = execute(
         &mut [signer.at(NONCE)],
         &Address::new_unique(),
@@ -501,10 +501,11 @@ fn the_digest_covers_a_verify_but_its_address_and_the_data() {
     );
     assert_eq!(run(|_| {}).0, TransactionProgramResult::Success);
     assert_eq!(
-        run(|verify| verify.data.fill(2)).0,
+        run(|verify| verify.data[3..].fill(2)).0,
         TransactionProgramResult::Success
     );
     assert_eq!(run(|verify| verify.data.push(1)), refused);
+    assert_eq!(run(|verify| verify.data[2] = 8), refused);
     assert_eq!(
         run(|verify| verify
             .accounts

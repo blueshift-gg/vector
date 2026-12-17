@@ -25,3 +25,6 @@ export function fits(bits: number, value: bigint | number, what: string): bigint
 
 /** Whether a nonce is zero: that of an account that is not finished. */
 export const isZero = (nonce: Uint8Array) => nonce.every((byte) => byte === 0);
+
+/** `value` as a u16 LE. */
+export const u16 = (value: number) => Uint8Array.of(value & 0xff, value >> 8);

@@ -116,35 +116,32 @@ describe("vector-rotating", () => {
     expect((await fetchVectorAccount(connection, vector)).nonce).not.toEqual(last);
   });
 
-  // An XMSS `Verify` is over 1,232 bytes on its own (the key, the lowest
-  // leaf and a 1,037-byte signature): it only fits a V1 transaction.
+  // An XMSS `Verify` carries a 1,037-byte signature: it only fits a V1
+  // transaction.
   test("XMSS keeps its key across leaves, refuses a used one, and migrates", async () => {
     const first = XmssSecretKey.generate(fill);
     const second = XmssSecretKey.generate(fill);
     const firstKey = first.verifyingKey().toBytes();
     const secondKey = second.verifyingKey().toBytes();
-    /** The account's signer at `leaf` of the first key, `lowest` the lowest that may sign. */
-    const signer = (lowest: number, leaf: number) => xmssSigner(firstKey, lowest, leaf, at(first, leaf));
-    const vector = signer(0, 0).address;
-    await create(signer(0, 0));
+    /** The account's signer at `leaf` of the first key. */
+    const signer = (leaf: number) => xmssSigner(firstKey, leaf, at(first, leaf));
+    const vector = signer(0).address;
+    await create(signer(0));
 
     // Leaf 0 signs; leaf 1 is the lowest after it.
-    await run(signer(0, 0));
+    await run(signer(0));
     expect(await onChain(connection, vector)).toEqual(xmssIdentity(firstKey, 1));
 
     // Leaves may be skipped: 3 signs, and 1 and 2 are spent with it.
-    await run(signer(1, 3));
+    await run(signer(3));
     expect(await onChain(connection, vector)).toEqual(xmssIdentity(firstKey, 4));
 
     // Leaf 2 is below the lowest: its verifier refuses it.
-    await expect(run(signer(4, 2))).rejects.toThrow(custom(XmssError.LeafUsed));
-
-    // Nor does it sign by claiming the lowest leaf is still 0.
-    await expect(run(signer(0, 5))).rejects.toThrow();
+    await expect(run(signer(2))).rejects.toThrow(custom(XmssError.LeafUsed));
 
     // Leaf 4 migrates the account to the second key, with a withdrawal.
-    const next = atAddress(vector, xmssSigner(secondKey, 0, 0, at(second, 0)));
-    const nextNonce = await run(signer(4, 4), [
+    const next = atAddress(vector, xmssSigner(secondKey, 0, at(second, 0)));
+    const nextNonce = await run(signer(4), [
       ...migrate(feePayer.publicKey, next),
       createWithdrawInstruction(vector, feePayer.publicKey, 1_000n),
     ]);

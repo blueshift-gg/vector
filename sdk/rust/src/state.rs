@@ -53,8 +53,14 @@ pub struct VectorAccount {
     #[cfg_attr(feature = "idl", codama(type = number(u16)))]
     key_len: [u8; 2],
 
+    /// The most bytes of the identity, from its start, that `Advance` writes
+    /// as an update: 0 for a key that never changes. Its verifier's `Expand`
+    /// checks it.
+    #[cfg_attr(feature = "idl", codama(type = number(u16)))]
+    mutable_len: [u8; 2],
+
     /// Unused, and left as zero.
-    _padding: [u8; 4],
+    _padding: [u8; 2],
 }
 
 // The casts below need alignment 1.
@@ -67,6 +73,8 @@ const _: () = assert!(VectorAccount::HEADER_LEN == vector_interface::IDENTITY);
 // The key's length is where the verifiers read it.
 const _: () = assert!(core::mem::offset_of!(VectorAccount, key_len) == vector_interface::KEY_LEN);
 const _: () = assert!(core::mem::offset_of!(VectorAccount, verifier) == vector_interface::VERIFIER);
+const _: () =
+    assert!(core::mem::offset_of!(VectorAccount, mutable_len) == vector_interface::MUTABLE_LEN);
 const _: () = assert!(VectorAccount::HEADER_LEN > NonceAccount::LEN);
 
 impl VectorAccount {
@@ -99,6 +107,18 @@ impl VectorAccount {
     #[inline(always)]
     pub fn set_key_len(&mut self, len: u16) {
         self.key_len = len.to_le_bytes();
+    }
+
+    /// Returns the most bytes an update writes.
+    #[inline(always)]
+    pub fn mutable_len(&self) -> u16 {
+        u16::from_le_bytes(self.mutable_len)
+    }
+
+    /// Sets the most bytes an update writes.
+    #[inline(always)]
+    pub fn set_mutable_len(&mut self, len: u16) {
+        self.mutable_len = len.to_le_bytes();
     }
 
     /// Returns the header of an initialized vector account from its data.

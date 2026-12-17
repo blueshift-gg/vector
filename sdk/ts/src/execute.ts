@@ -14,7 +14,7 @@
 import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@solana/web3.js";
 
 import { PROGRAM_ID, VectorInstruction } from "./account.js";
-import { concatBytes, exactly, fits, isZero, sha256, view } from "./bytes.js";
+import { concatBytes, exactly, fits, isZero, sha256, u16, view } from "./bytes.js";
 import type { VectorSigner } from "./signer.js";
 
 /** Most accounts that sign the instructions: the runtime's limit on signers of one call. */
@@ -87,7 +87,7 @@ export async function execute(params: ExecuteParams): Promise<Executed> {
   const signatures: Uint8Array[] = [];
   for (const rotating of [false, true]) {
     for (const [i, { signer }] of params.signers.entries()) {
-      if ((signer.next !== undefined) === rotating) signatures[i] = await signer.sign(digest);
+      if ((signer.update.length > 0) === rotating) signatures[i] = await signer.sign(digest);
     }
   }
   return { instructions: finish(signatures), nextNonce: digest };
@@ -116,8 +116,7 @@ export function prepare(params: ExecuteParams): Prepared {
   const validUntil = fits(64, params.validUntil ?? 2n ** 64n - 1n, "validUntil");
 
   // The advance: each vector account and its nonce account, if it signs over
-  // one, and then the sysvar. Its data is the expiry, `u64::MAX` for none,
-  // then each signer's next identity, if any: `0`, or `1` and the 32 bytes.
+  // one, and then the sysvar. Its data is the expiry, `u64::MAX` for none.
   const advance = new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [
@@ -126,12 +125,7 @@ export function prepare(params: ExecuteParams): Prepared {
         .map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })),
       readonly(SYSVAR_INSTRUCTIONS_PUBKEY),
     ],
-    data: concatBytes(
-      new Uint8Array(9),
-      ...signers.map(({ signer }) =>
-        signer.next === undefined ? new Uint8Array([0]) : concatBytes(new Uint8Array([1]), exactly(32, signer.next, "A next identity"))
-      )
-    ),
+    data: new Uint8Array(9),
   });
   advance.data[0] = VectorInstruction.Advance;
   view(advance.data).setBigUint64(1, validUntil, true);
@@ -141,15 +135,20 @@ export function prepare(params: ExecuteParams): Prepared {
     ...after,
   ];
 
-  // Each `Verify` before the digest and the signature are known. The digest's
-  // address and the data cannot be in what is hashed, so what stands in for
-  // them is not; the data's length is.
+  // Each `Verify` before the digest and the signature are known: its update,
+  // behind its length, then the signature. The digest's address and the
+  // signature cannot be in what is hashed, so what stands in for them is not;
+  // the data's length is.
+  const updates = signers.map(({ signer }) => {
+    fits(16, signer.update.length, "An update's length");
+    return concatBytes(u16(signer.update.length), signer.update);
+  });
   const verifies = signers.map(
-    ({ signer }) =>
+    ({ signer }, i) =>
       new TransactionInstruction({
         programId: signer.verifier,
         keys: [readonly(signer.address), readonly(PublicKey.default)],
-        data: new Uint8Array(signer.signatureLength),
+        data: concatBytes(updates[i], new Uint8Array(signer.signatureLength)),
       })
   );
 
@@ -169,6 +168,7 @@ export function prepare(params: ExecuteParams): Prepared {
   // its length. Each part here is the bytes, and whether they are hashed.
   const parts = all.map((ix, i): [Uint8Array, boolean][] => {
     const verify = first <= i && i < index;
+    const signature = verify ? updates[i - first].length : ix.data.length;
     return [
       [u16(ix.keys.length), true],
       ...ix.keys.flatMap(({ pubkey }, j): [Uint8Array, boolean][] =>
@@ -178,7 +178,8 @@ export function prepare(params: ExecuteParams): Prepared {
       ),
       [ix.programId.toBytes(), true],
       [u16(ix.data.length), true],
-      [ix.data, !verify],
+      [ix.data.subarray(0, signature), true],
+      [ix.data.subarray(signature), false],
     ];
   });
   // The sysvar starts with the number of instructions and where each starts,
@@ -217,7 +218,7 @@ export function prepare(params: ExecuteParams): Prepared {
           new TransactionInstruction({
             ...verify,
             keys: [verify.keys[0], readonly(new PublicKey(digest))],
-            data: signatures[i],
+            data: concatBytes(updates[i], signatures[i]),
           })
       );
       return [...before, ...signed, ...rest];
@@ -231,8 +232,8 @@ export function prepare(params: ExecuteParams): Prepared {
  *
  * Accounts: `[instructions sysvar, vector..., {program, accounts...}...]`.
  * Data: `[VectorInstruction.Passthrough, signers (u8), system (u8)...,
- * instructions (u8), {accounts (u8), signer mask (u64 LE), data length
- * (u16 LE), data}...]`. Bit `i` of the mask: account `i` signs.
+ * instructions (u8), {accounts (u8), signers (u8), the index of each
+ * account that signs (u8, increasing)..., data length (u16 LE), data}...]`.
  */
 function passthrough(
   signers: Approval[],
@@ -283,7 +284,7 @@ function passthrough(
       ),
       ...instructions.flatMap((ix) => [
         Uint8Array.of(ix.keys.length),
-        u64(ix.keys.reduce((mask, key, i) => mask | (BigInt(key.isSigner) << BigInt(i)), 0n)),
+        signerIndices(ix.keys),
         u16(ix.data.length),
         ix.data,
       ])
@@ -293,10 +294,9 @@ function passthrough(
 
 const readonly = (pubkey: PublicKey) => ({ pubkey, isSigner: false, isWritable: false });
 
-const u16 = (value: number) => Uint8Array.of(value & 0xff, value >> 8);
 
-const u64 = (value: bigint) => {
-  const bytes = new Uint8Array(8);
-  view(bytes).setBigUint64(0, value, true);
-  return bytes;
-};
+/** How many of `keys` sign, then the index of each. */
+function signerIndices(keys: TransactionInstruction["keys"]): Uint8Array {
+  const signing = keys.flatMap((key, i) => (key.isSigner ? [i] : []));
+  return Uint8Array.of(signing.length, ...signing);
+}

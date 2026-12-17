@@ -91,6 +91,15 @@
             },
             {
               "kind": "structFieldTypeNode",
+              "name": "mutableLen",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u16",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
               "name": "padding",
               "type": {
                 "kind": "arrayTypeNode",
@@ -101,7 +110,7 @@
                 },
                 "count": {
                   "kind": "fixedCountNode",
-                  "value": 4
+                  "value": 2
                 }
               }
             },
@@ -201,16 +210,6 @@
               "format": "u64",
               "endian": "le"
             }
-          },
-          {
-            "kind": "instructionArgumentNode",
-            "name": "nexts",
-            "docs": [
-              "For each signer, in order: 0 if its identity stays, or 1 and the 32 bytes it becomes"
-            ],
-            "type": {
-              "kind": "bytesTypeNode"
-            }
           }
         ],
         "remainingAccounts": [
@@ -297,6 +296,9 @@
           {
             "kind": "instructionArgumentNode",
             "name": "instructions",
+            "docs": [
+              "Each instruction: its account count, the index of each account that signs (increasing), and its data"
+            ],
             "type": {
               "kind": "arrayTypeNode",
               "item": {
@@ -313,11 +315,22 @@
                   },
                   {
                     "kind": "structFieldTypeNode",
-                    "name": "signerMask",
+                    "name": "signers",
                     "type": {
-                      "kind": "numberTypeNode",
-                      "format": "u64",
-                      "endian": "le"
+                      "kind": "arrayTypeNode",
+                      "item": {
+                        "kind": "numberTypeNode",
+                        "format": "u8",
+                        "endian": "le"
+                      },
+                      "count": {
+                        "kind": "prefixedCountNode",
+                        "prefix": {
+                          "kind": "numberTypeNode",
+                          "format": "u8",
+                          "endian": "le"
+                        }
+                      }
                     }
                   },
                   {
@@ -424,6 +437,18 @@
             "display": {
               "kind": "structFieldDisplayNode",
               "skip": "always"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "mutableLen",
+            "docs": [
+              "The most bytes of the key, from its start, that an update writes; the verifier's own"
+            ],
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u16",
+              "endian": "le"
             }
           },
           {
@@ -696,6 +721,15 @@
             "display": {
               "kind": "structFieldDisplayNode",
               "skip": "always"
+            }
+          },
+          {
+            "kind": "instructionArgumentNode",
+            "name": "mutableLen",
+            "type": {
+              "kind": "numberTypeNode",
+              "format": "u16",
+              "endian": "le"
             }
           },
           {

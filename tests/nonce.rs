@@ -576,7 +576,7 @@ fn one_account_in_two_positions_is_refused_or_harmless() {
         (
             instruction(
                 2,
-                &[],
+                &[0, 0],
                 vec![
                     signer(vector),
                     writable(vector),

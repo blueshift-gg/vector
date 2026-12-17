@@ -44,7 +44,7 @@ const listed = fixture.signers.map((signer: any, i: number) => ({
   signer: vectorSigner({
     verifier: SCHEMES[i],
     identity: bytes(signer.identity),
-    next: signer.next === null ? undefined : bytes(signer.next),
+    update: bytes(signer.update),
     signatureLength: bytes(signer.signature).length,
     sign: () => {
       throw new Error("no key");

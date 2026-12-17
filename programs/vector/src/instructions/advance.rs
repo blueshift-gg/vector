@@ -4,7 +4,7 @@ use pinocchio::{
     AccountView, ProgramResult,
 };
 use solana_nostd_sha256::hashv;
-use vector_interface::transaction_parts;
+use vector_interface::{split_update, transaction_parts};
 use vector_signer::MAX_PASSTHROUGH_SIGNERS;
 
 use crate::{
@@ -25,9 +25,9 @@ pub const VALID_UNTIL_LEN: usize = 8;
 /// before it are one `Verify` per signer, in the order of the signers, and
 /// each checks its signer's. It runs no CPI: pair it with `Passthrough`.
 ///
-/// A signer's identity becomes the next one this instruction gives it, if
-/// any: a key that signs once names the key after it (see
-/// [`vector_interface`]).
+/// A signer's `Verify` carries an update, which this instruction writes over
+/// the start of its identity: a key that signs once names the key after it
+/// (see [`vector_interface`]).
 ///
 /// A signer's nonce is its vector account's. If one of its nonce accounts is
 /// listed right after it, it signs over that one instead, as [`NonceAccount`]
@@ -35,11 +35,11 @@ pub const VALID_UNTIL_LEN: usize = 8;
 ///
 /// > Check the slot is not past `valid_until`
 /// > `digest = SHA256(the instructions sysvar, but each Verify's digest
-/// >   address and data)` (see [`transaction_parts`])
+/// >   address and signature)` (see [`transaction_parts`])
 /// > For each signer, check that its `Verify` is of its verifier, on its
 /// >   account and on the one digest. Then `digest = SHA256(digest || its
 /// >   nonce)`, store the digest every `Verify` names as its next nonce, and
-/// >   its next identity, if any
+/// >   its update over the start of its identity
 /// > Check that the digest is the one every signer signed, or fail the
 /// >   transaction
 ///
@@ -53,21 +53,16 @@ pub const VALID_UNTIL_LEN: usize = 8;
 ///
 /// - valid_until: u64 LE, the last slot the transaction may land in, for
 ///   every signer; `u64::MAX` for none. The digest covers it
-/// - nexts: for each signer, in order, `0` if its identity stays, or `1` and
-///   the 32 bytes it becomes: only an identity of 32 bytes can. The digest
-///   covers them
 ///
 /// Account Checks:
-/// - Vector: at least one, each a vector account, each listed once
+/// - Vector: at least one, each a vector account, each listed once, each
+///   updated with at most its `mutable_len` bytes
 /// - Nonce: one of the vector before it, past the slot it was created in
 /// - InstructionsSysvar: the instructions sysvar
 pub struct Advance<'a> {
     vectors: &'a mut [AccountView],
     instructions_sysvar: &'a AccountView,
     valid_until: u64,
-    /// Each signer's next identity, if it has one, for the first `listed`.
-    nexts: [Option<&'a [u8; 32]>; MAX_PASSTHROUGH_SIGNERS],
-    listed: usize,
 }
 
 impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Advance<'a> {
@@ -88,35 +83,14 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Advance<'a> {
 
         // Validates the instruction data.
 
-        let Some((valid_until, mut rest)) = data.split_first_chunk::<VALID_UNTIL_LEN>() else {
+        let Ok(valid_until) = <[u8; VALID_UNTIL_LEN]>::try_from(data) else {
             return Err(ProgramError::InvalidInstructionData);
         };
-        let mut nexts = [None; MAX_PASSTHROUGH_SIGNERS];
-        let mut listed = 0;
-        while let Some((&tag, after)) = rest.split_first() {
-            let Some(slot) = nexts.get_mut(listed) else {
-                return Err(ProgramError::InvalidInstructionData);
-            };
-            rest = match tag {
-                0 => after,
-                1 => {
-                    let Some((next, after)) = after.split_first_chunk() else {
-                        return Err(ProgramError::InvalidInstructionData);
-                    };
-                    *slot = Some(next);
-                    after
-                }
-                _ => return Err(ProgramError::InvalidInstructionData),
-            };
-            listed += 1;
-        }
 
         Ok(Self {
             vectors,
             instructions_sysvar,
-            valid_until: u64::from_le_bytes(*valid_until),
-            nexts,
-            listed,
+            valid_until: u64::from_le_bytes(valid_until),
         })
     }
 }
@@ -170,15 +144,9 @@ impl<'a> Advance<'a> {
 
         let mut digest = {
             let sysvar = self.instructions_sysvar.try_borrow()?;
-            let mut verifies = [0; MAX_PASSTHROUGH_SIGNERS];
-            let verifies = &mut verifies[..signers];
-            verifies
-                .iter_mut()
-                .zip(verify..)
-                .for_each(|(at, i)| *at = i);
             let mut parts: [&[u8]; 1 + 3 * MAX_PASSTHROUGH_SIGNERS] =
                 [&[]; 1 + 3 * MAX_PASSTHROUGH_SIGNERS];
-            let Some(len) = transaction_parts(&sysvar, verifies, &mut parts) else {
+            let Some(len) = transaction_parts(&sysvar, verify..index, &mut parts) else {
                 return Err(ProgramError::InvalidInstructionData);
             };
             hashv(&parts[..len])
@@ -187,7 +155,6 @@ impl<'a> Advance<'a> {
         // Validates and advances each signer.
 
         let mut accounts = self.vectors.iter_mut().peekable();
-        let mut nexts = self.nexts.iter();
         while let Some(vector) = accounts.next() {
             // A nonce account right after the vector is the one it signs over.
             let nonce = accounts.next_if(|next| is_nonce_account(next));
@@ -245,6 +212,16 @@ impl<'a> Advance<'a> {
             if account.key.as_array() != &named {
                 return Err(ProgramError::MissingRequiredSignature);
             }
+            // Its update, which the digest covers, fits the account.
+            let Some((update, _)) = split_update(verified.get_instruction_data()) else {
+                return Err(ProgramError::InvalidInstructionData);
+            };
+            if update.len() > usize::from(header.mutable_len()) {
+                return Err(ProgramError::InvalidInstructionData);
+            }
+            let Some(updated) = identity.get_mut(..update.len()) else {
+                return Err(ProgramError::InvalidAccountData);
+            };
 
             // Finds the nonce this signature is over, and where the next one is
             // stored.
@@ -269,20 +246,9 @@ impl<'a> Advance<'a> {
             digest = hashv(&[&digest, &nonce]);
             *next = named;
 
-            // Stores its next identity, if it has one.
+            // Stores its update.
 
-            if let Some(Some(next)) = nexts.next() {
-                let Ok(identity) = <&mut [u8; 32]>::try_from(identity) else {
-                    return Err(ProgramError::InvalidAccountData);
-                };
-                *identity = **next;
-            }
-        }
-
-        // Validates that the data gave each signer one next identity, or none.
-
-        if self.listed != signers {
-            return Err(ProgramError::InvalidInstructionData);
+            updated.copy_from_slice(update);
         }
 
         // Validates that the hash is the digest every signer signed.

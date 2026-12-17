@@ -116,9 +116,15 @@ fn validate_nonce_account(nonce: &NonceAccount, vector: &Address, slot: u64) -> 
     Ok(())
 }
 
-/// Makes `key` all that a vector account holds after its header, and clears
-/// the nonce: nothing acts for the account until [`complete`] writes its first.
-fn store_key(vector: &mut AccountView, verifier: &Address, key: &[u8]) -> ProgramResult {
+/// Makes `key` all that a vector account holds after its header, with at
+/// most `mutable_len` bytes of it to update, and clears the nonce: nothing
+/// acts for the account until [`complete`] writes its first.
+fn store_key(
+    vector: &mut AccountView,
+    verifier: &Address,
+    mutable_len: u16,
+    key: &[u8],
+) -> ProgramResult {
     vector.resize(VectorAccount::HEADER_LEN + key.len())?;
 
     // SAFETY: Single mutable borrow of the vector account data, after the
@@ -131,6 +137,7 @@ fn store_key(vector: &mut AccountView, verifier: &Address, key: &[u8]) -> Progra
     // Note: The cast keeps the length, since the runtime takes at most 10 KiB
     // of instruction data.
     account.set_key_len(key.len() as u16);
+    account.set_mutable_len(mutable_len);
     // Note: The lengths are equal, since the account was resized to the
     // header's length and the key's.
     identity.copy_from_slice(key);

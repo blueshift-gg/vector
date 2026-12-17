@@ -235,6 +235,34 @@ fn passthrough_needs_an_earlier_advance_listing_the_account() {
     assert_eq!(accounts, world.accounts);
 }
 
+/// An instruction names the accounts that sign by index, once each and in
+/// order, so its data has one encoding.
+#[test]
+fn passthrough_refuses_a_signer_index_out_of_order_or_past_the_accounts() {
+    let world = World::new();
+    let pass = world.passthrough(&[transfer(&world.system, &world.receiver, 1)]);
+    // Two accounts, of which the first signs.
+    assert_eq!(&pass.data[4..7], &[2, 1, 0]);
+    assert_eq!(
+        world.run(vec![pass.clone()], 0).0,
+        TransactionProgramResult::Success
+    );
+    for change in [
+        |data: &mut Vec<u8>| data[6] = 2,
+        |data: &mut Vec<u8>| {
+            data[5] = 2;
+            data.insert(7, 0);
+        },
+    ] {
+        let mut changed = pass.clone();
+        change(&mut changed.data);
+        assert_eq!(
+            world.run(vec![changed], 0).0,
+            TransactionProgramResult::Failure(2, ProgramError::InvalidInstructionData)
+        );
+    }
+}
+
 /// Everything is on the stack: at most 16 signers, the runtime's limit for
 /// one call, and 64 accounts in one instruction.
 #[test]

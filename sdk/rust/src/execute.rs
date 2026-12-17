@@ -79,7 +79,7 @@ impl Prepared {
         // The digest covers each signature's length: `Advance` refuses one of
         // another length than its signer said.
         for (verify, signature) in verifies.iter_mut().zip(signatures) {
-            verify.data = signature.as_ref().to_vec();
+            verify.data.extend_from_slice(signature.as_ref());
         }
         Ok([before, verifies, after].concat())
     }
@@ -116,7 +116,7 @@ pub fn execute(
     let mut signatures = vec![vec![]; signers.len()];
     for rotating in [false, true] {
         for (Approval { signer, .. }, signature) in signers.iter_mut().zip(&mut signatures) {
-            if signer.next.is_some() == rotating {
+            if !signer.update.is_empty() == rotating {
                 *signature = signer.sign(&next_nonce)?;
             }
         }
@@ -158,7 +158,7 @@ pub fn prepare(
 
     // The advance: each vector account and its nonce account, if it signs
     // over one, and then the sysvar. Its data is the expiry, `u64::MAX` for
-    // none, then each signer's next identity, if any.
+    // none.
     let mut accounts = vec![];
     for approval in signers {
         accounts.push(AccountMeta::new(approval.signer.address(), false));
@@ -170,21 +170,14 @@ pub fn prepare(
     }
     accounts.push(AccountMeta::new_readonly(INSTRUCTIONS_SYSVAR, false));
     let valid_until = options.valid_until.unwrap_or(u64::MAX);
-    let mut data = [
-        &[VectorInstruction::Advance as u8][..],
-        &valid_until.to_le_bytes(),
-    ]
-    .concat();
-    for Approval { signer, .. } in signers {
-        match signer.next {
-            Some(next) => data.extend([&[1][..], &next].concat()),
-            None => data.push(0),
-        }
-    }
     let mut after = vec![Instruction {
         program_id: ID,
         accounts,
-        data,
+        data: [
+            &[VectorInstruction::Advance as u8][..],
+            &valid_until.to_le_bytes(),
+        ]
+        .concat(),
     }];
     if !instructions.is_empty() {
         after.push(passthrough(signers, instructions)?);
@@ -192,19 +185,27 @@ pub fn prepare(
     after.extend_from_slice(options.after);
 
     // Each `Verify`, before the digest and the signature are known: neither is
-    // hashed (see `transaction_parts`), so zeros stand in for them. The signature's
-    // length is hashed.
-    let mut verifies: Vec<Instruction> = signers
-        .iter()
-        .map(|Approval { signer, .. }| Instruction {
+    // hashed (see `transaction_parts`), so zeros stand in for them. The update
+    // and the signature's length are hashed.
+    let mut verifies = vec![];
+    for Approval { signer, .. } in signers {
+        let Ok(len) = u16::try_from(signer.update.len()) else {
+            return Err("an update is over u16::MAX bytes".into());
+        };
+        verifies.push(Instruction {
             program_id: signer.verifier,
             accounts: vec![
                 AccountMeta::new_readonly(signer.address(), false),
                 AccountMeta::new_readonly(Address::default(), false),
             ],
-            data: vec![0; signer.signature_len],
-        })
-        .collect();
+            data: [
+                &len.to_le_bytes(),
+                &signer.update[..],
+                &vec![0; signer.signature_len],
+            ]
+            .concat(),
+        });
+    }
 
     // The runtime writes each account's flags as the whole transaction has
     // them: signer or writable if any instruction says so, and the fee payer
@@ -248,9 +249,8 @@ pub fn prepare(
     let mut sysvar = construct_instructions_data(&borrowed);
     let len = sysvar.len();
     sysvar[len - 2..].copy_from_slice(&(index as u16).to_le_bytes());
-    let indices: Vec<usize> = (first..index).collect();
-    let mut parts = vec![&[][..]; 1 + 3 * indices.len()];
-    if transaction_parts(&sysvar, &indices, &mut parts).is_none() {
+    let mut parts = vec![&[][..]; 1 + 3 * verifies.len()];
+    if transaction_parts(&sysvar, first..index, &mut parts).is_none() {
         return Err("a Verify is not as the instructions sysvar holds one".into());
     }
     let transaction: [u8; 32] = parts
@@ -275,9 +275,9 @@ pub fn prepare(
 
     // The digest is an address, with no account there: every `Verify` names
     // it, and the transaction holds it once. The signature comes in `finish`.
-    for verify in &mut verifies {
+    for (verify, Approval { signer, .. }) in verifies.iter_mut().zip(signers) {
         verify.accounts[1].pubkey = digest.into();
-        verify.data.clear();
+        verify.data.truncate(2 + signer.update.len());
     }
     Ok(Prepared {
         digest,
@@ -292,8 +292,8 @@ pub fn prepare(
 ///
 /// Accounts: `[instructions sysvar, vector..., {program, accounts...}...]`.
 /// Data: `[VectorInstruction::Passthrough, signers (u8), system (u8)...,
-/// instructions (u8), {accounts (u8), signer mask (u64 LE), data length
-/// (u16 LE), data}...]`. Bit `i` of the mask: account `i` signs.
+/// instructions (u8), {accounts (u8), signers (u8), the index of each
+/// account that signs (u8, increasing)..., data length (u16 LE), data}...]`.
 fn passthrough(
     signers: &[Approval],
     instructions: &[Instruction],
@@ -335,11 +335,10 @@ fn passthrough(
             meta.is_signer &= !acting.iter().any(|(_, signs_as)| signs_as == &meta.pubkey);
             meta
         }));
-        let signer_mask = (ix.accounts.iter().enumerate()).fold(0u64, |mask, (i, meta)| {
-            mask | u64::from(meta.is_signer) << i
-        });
-        data.push(ix.accounts.len() as u8);
-        data.extend_from_slice(&signer_mask.to_le_bytes());
+        let signing = (0..).zip(&ix.accounts).filter(|(_, meta)| meta.is_signer);
+        let signing: Vec<u8> = signing.map(|(i, _)| i).collect();
+        data.extend([ix.accounts.len() as u8, signing.len() as u8]);
+        data.extend(signing);
         data.extend_from_slice(&len.to_le_bytes());
         data.extend_from_slice(&ix.data);
     }

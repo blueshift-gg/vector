@@ -37,7 +37,7 @@ use crate::{
 /// one's digest would cover the other's signatures.
 ///
 /// > Find the first `Advance`, and check it lists each signer
-/// > Invoke each instruction, its accounts signing where its signer mask says
+/// > Invoke each instruction, its accounts signing where its signers say
 ///
 /// Accounts:
 ///
@@ -50,8 +50,8 @@ use crate::{
 /// - num_signers: u8
 /// - for each signer, what it signs as: 0 the account, 1 its system PDA
 /// - num_instructions: u8
-/// - for each instruction: num_accounts: u8, signer_mask: u64 LE (bit `i`
-///   set: its account `i` signs), data_len: u16, data
+/// - for each instruction: num_accounts: u8, num_signers: u8, the index of
+///   each account that signs (u8, in increasing order), data_len: u16, data
 ///
 /// Account Checks:
 /// - InstructionsSysvar: the instructions sysvar
@@ -183,11 +183,16 @@ impl<'a> Passthrough<'a> {
         };
         let mut accounts = self.remaining;
         for _ in 0..*num_instructions {
-            let Some((&header, rest)) = data.split_first_chunk::<{ 1 + 8 + 2 }>() else {
+            let Some((&[num_accounts, num_signers], rest)) = data.split_first_chunk() else {
                 return Err(ProgramError::InvalidInstructionData);
             };
-            let [num_accounts, signer_mask @ .., len_low, len_high] = header;
-            let data_len = u16::from_le_bytes([len_low, len_high]);
+            let Some((signers, rest)) = rest.split_at_checked(num_signers.into()) else {
+                return Err(ProgramError::InvalidInstructionData);
+            };
+            let Some((len, rest)) = rest.split_first_chunk() else {
+                return Err(ProgramError::InvalidInstructionData);
+            };
+            let data_len = u16::from_le_bytes(*len);
             let Some((instruction_data, rest)) = rest.split_at_checked(data_len.into()) else {
                 return Err(ProgramError::InvalidInstructionData);
             };
@@ -203,7 +208,7 @@ impl<'a> Passthrough<'a> {
             invoke(
                 program,
                 instruction_accounts,
-                u64::from_le_bytes(signer_mask),
+                signers,
                 instruction_data,
                 authorities,
             )?;
@@ -229,8 +234,8 @@ struct Authority<'a> {
 }
 
 /// Invokes one instruction: at most `MAX_STATIC_CPI_ACCOUNTS` (64) accounts,
-/// all on the stack. Account `i` signs if bit `i` of `signer_mask` is set,
-/// and only then: an authority by this program's signature, any other account
+/// all on the stack. Account `i` signs if `signers` holds `i`, and only
+/// then: an authority by this program's signature, any other account
 /// by its own on the transaction.
 ///
 /// Afterwards each system PDA is still the System program's, which assigns
@@ -240,29 +245,28 @@ struct Authority<'a> {
 fn invoke(
     program: &AccountView,
     accounts: &[AccountView],
-    signer_mask: u64,
+    signers: &[u8],
     data: &[u8],
     authorities: &[Authority],
 ) -> ProgramResult {
-    // A bit for each account an instruction can have.
-    const _: () = assert!(u64::BITS as usize == MAX_STATIC_CPI_ACCOUNTS);
     let named =
         |authority: &Authority, account: &AccountView| account.address() == &authority.address;
-    // Refused before any shift by 64 or more, which would panic.
-    if accounts.len() > MAX_STATIC_CPI_ACCOUNTS {
-        return Err(ProgramError::InvalidArgument);
-    }
-    let signs = |index: usize| signer_mask >> index & 1 == 1;
 
+    let mut signing = signers.iter().peekable();
     let mut metas = [const { MaybeUninit::uninit() }; MAX_STATIC_CPI_ACCOUNTS];
     let metas = fill(
         &mut metas,
         accounts.iter().enumerate().map(|(index, account)| {
             let mut meta = InstructionAccount::from(account);
-            meta.is_signer = signs(index);
+            meta.is_signer = signing.next_if(|&&i| usize::from(i) == index).is_some();
             Ok(meta)
         }),
     )?;
+    // One pass takes every index only if they increase and each is an
+    // account's: so the data has one encoding.
+    if signing.next().is_some() {
+        return Err(ProgramError::InvalidInstructionData);
+    }
     // Only the authorities that sign it sign: each costs the runtime a
     // derivation.
     let mut seeds = [const { MaybeUninit::uninit() }; MAX_PASSTHROUGH_SIGNERS];
@@ -271,8 +275,9 @@ fn invoke(
         authorities
             .iter()
             .filter(|authority| {
-                let mut accounts = accounts.iter().enumerate();
-                accounts.any(|(index, account)| signs(index) && named(authority, account))
+                // Each index is an account's, as checked above.
+                let mut signing = signers.iter().map(|&i| &accounts[usize::from(i)]);
+                signing.any(|account| named(authority, account))
             })
             .map(|authority| Ok(Signer::from(&authority.seeds))),
     )?;

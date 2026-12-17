@@ -105,7 +105,7 @@ fn a_program_the_account_signs_for_cannot_call_back_in_as_it() {
             AccountMeta::new_readonly(system_program, false),
             AccountMeta::new_readonly(ED25519, false),
         ],
-        data: [&[VectorInstruction::Migrate as u8][..], &other].concat(),
+        data: [&[VectorInstruction::Migrate as u8, 0, 0][..], &other].concat(),
     };
     // Verify, Advance, then the Passthrough at 2.
     let run = |instruction: Instruction| {

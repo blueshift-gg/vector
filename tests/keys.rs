@@ -39,11 +39,20 @@ pub fn signature_len(verifier: &Address) -> usize {
         EIP191 => 65,
         FALCON512 => FALCON512_SIGNATURE_LEN,
         MLDSA44 => fips204::ml_dsa_44::SIG_LEN,
-        // The key, which the identity commits to, then the signature; XMSS
-        // has the lowest leaf that may sign in between.
+        // The key, which the identity commits to, then the signature.
         WINTERNITZ => solana_winternitz::PUBLIC_KEY_LEN + solana_winternitz::SIGNATURE_LEN,
-        XMSS => XMSS_PUBLIC_KEY_LEN + 4 + solana_xmss::SIGNATURE_LEN,
+        XMSS => solana_xmss::SIGNATURE_LEN,
         _ => unreachable!("no verifier at {verifier}"),
+    }
+}
+
+/// How many bytes of the identity an update of `verifier`'s scheme writes:
+/// the hash of the next key, or the next leaf.
+pub fn mutable_len(verifier: &Address) -> u16 {
+    match *verifier {
+        WINTERNITZ => 32,
+        XMSS => 4,
+        _ => 0,
     }
 }
 
@@ -63,13 +72,10 @@ pub fn winternitz_identity(key: &[u8]) -> [u8; 32] {
     Sha256::digest(key).into()
 }
 
-/// The identity of an XMSS key whose lowest leaf that may sign is `leaf`.
-pub fn xmss_identity(key: &[u8], leaf: u32) -> [u8; 32] {
-    Sha256::new()
-        .chain_update(key)
-        .chain_update(leaf.to_le_bytes())
-        .finalize()
-        .into()
+/// The identity of an XMSS key whose lowest leaf that may sign is `leaf`:
+/// the leaf (u32 LE), which an update moves, then the key.
+pub fn xmss_identity(key: &[u8], leaf: u32) -> Vec<u8> {
+    [&leaf.to_le_bytes()[..], key].concat()
 }
 
 /// A Winternitz signer of `key`, of its own account, which names
@@ -86,25 +92,25 @@ pub fn winternitz<'a>(
         signature_len(&WINTERNITZ),
         move |digest| Ok([&key[..], &sign(&signed_hash(digest))?].concat()),
     )
-    .with_next(winternitz_identity(next_key))
+    .with_mutable_len(mutable_len(&WINTERNITZ))
+    .with_update(winternitz_identity(next_key).to_vec())
 }
 
-/// An XMSS signer of `key`, whose lowest leaf that may sign is `lowest`.
-/// `sign` signs at `leaf`, the SHA-256 of what Vector signs.
+/// An XMSS signer of `key`. `sign` signs at `leaf`, the SHA-256 of what
+/// Vector signs, and the update moves the lowest leaf that may sign past it.
 pub fn xmss<'a>(
     key: &[u8],
-    lowest: u32,
     leaf: u32,
     mut sign: impl FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a,
 ) -> VectorSigner<'a> {
-    let next = xmss_identity(key, leaf + 1);
-    let first = xmss_identity(key, 0);
-    let key = key.to_vec();
-    VectorSigner::new(XMSS, &first, signature_len(&XMSS), move |digest| {
-        let signature = sign(&signed_hash(digest))?;
-        Ok([&key[..], &lowest.to_le_bytes(), &signature].concat())
-    })
-    .with_next(next)
+    VectorSigner::new(
+        XMSS,
+        &xmss_identity(key, 0),
+        signature_len(&XMSS),
+        move |digest| sign(&signed_hash(digest)),
+    )
+    .with_mutable_len(mutable_len(&XMSS))
+    .with_update((leaf + 1).to_le_bytes().to_vec())
 }
 
 /// The identity of an Ed25519 key.

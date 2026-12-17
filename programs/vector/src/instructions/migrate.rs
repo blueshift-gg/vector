@@ -31,6 +31,7 @@ use crate::instructions::{complete, store_key, validate_vector_account};
 ///
 /// Parameters:
 ///
+/// - mutable_len: u16 LE, as `Initialize` takes it
 /// - key: as the verifier reads it
 ///
 /// Account Checks:
@@ -42,6 +43,7 @@ pub struct Migrate<'a> {
     payer: &'a AccountView,
     vector: &'a mut AccountView,
     verifier: Address,
+    mutable_len: u16,
     key: &'a [u8],
 }
 
@@ -53,12 +55,16 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Migrate<'a> {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
         validate_vector_account(vector)?;
+        let Some((mutable_len, key)) = data.split_first_chunk() else {
+            return Err(ProgramError::InvalidInstructionData);
+        };
 
         Ok(Self {
             payer,
             vector,
             verifier: *verifier.address(),
-            key: data,
+            mutable_len: u16::from_le_bytes(*mutable_len),
+            key,
         })
     }
 }
@@ -67,7 +73,7 @@ impl<'a> Migrate<'a> {
     pub const DISCRIMINATOR: &'a u8 = &(crate::VectorInstruction::Migrate as u8);
 
     pub fn process(&mut self) -> ProgramResult {
-        store_key(self.vector, &self.verifier, self.key)?;
+        store_key(self.vector, &self.verifier, self.mutable_len, self.key)?;
 
         // It grows as a new account does, so it takes as many calls, whatever
         // its length was.

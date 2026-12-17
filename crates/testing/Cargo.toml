@@ -19,6 +19,7 @@ solana-program-error = "3.0"
 solana-program-option = "3.1"
 solana-program-pack = "3.1"
 spl-token-interface = "2.0"
+vector-interface = { workspace = true }
 vector-signer = { workspace = true, features = ["client"] }
 
 [lints]

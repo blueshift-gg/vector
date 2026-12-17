@@ -8,9 +8,9 @@
 //! `regenerate_vectors` and then checked: every byte that follows from the
 //! keys is rebuilt and compared, and the transaction is run on the programs.
 
-use crate::common::{at, build_vector_account, mollusk, stored, RENT};
+use crate::common::{at, build_vector_account, mollusk, stored, with_mutable_len, RENT};
 use crate::keys::{
-    ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity,
+    ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity, mutable_len,
     secp256k1_compressed_pubkey, signature_len, winternitz_identity, xmss_identity, ED25519,
     EIP191, FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1,
     WINTERNITZ, XMSS,
@@ -76,8 +76,8 @@ struct Signer {
     verifier: Address,
     identity: Vec<u8>,
     nonce: [u8; 32],
-    /// What a key that rotates rotates to.
-    next: Option<[u8; 32]>,
+    /// What its `Verify` writes over the start of the identity.
+    update: Vec<u8>,
 }
 
 impl Signer {
@@ -90,10 +90,9 @@ impl Signer {
             signature_len(&self.verifier),
             |_| unreachable!(),
         );
-        let client = match self.next {
-            Some(next) => client.with_next(next),
-            None => client,
-        };
+        let client = client
+            .with_mutable_len(mutable_len(&self.verifier))
+            .with_update(self.update.clone());
         match self.verifier == MLDSA44 {
             true => client.with_identity_len(MLDSA44_IDENTITY_LEN),
             false => client,
@@ -176,7 +175,7 @@ impl Setup {
                     "seed": hex(&Sha256::digest([signer.verifier.as_ref(), &signer.identity].concat())),
                     "systemPda": find_system_pda(&vector).0.to_string(),
                     "nonce": hex(&signer.nonce),
-                    "next": signer.next.map(|next| hex(&next)),
+                    "update": hex(&signer.update),
                     "signedOver": hex(&match i {
                         0 => Sha256::digest([self.nonce_account_nonce, signer.nonce].concat()).into(),
                         _ => signer.nonce,
@@ -212,29 +211,27 @@ fn regenerate_vectors() {
         winternitz_identity(&winternitz.verifying_key().to_bytes()).to_vec(),
         xmss_identity(&xmss.verifying_key().to_bytes(), 0).to_vec(),
     ];
-    let nexts: [Option<[u8; 32]>; 7] = [
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(winternitz_identity(
-            &winternitz_next.verifying_key().to_bytes(),
-        )),
+    let updates: [Vec<u8>; 7] = [
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        winternitz_identity(&winternitz_next.verifying_key().to_bytes()).to_vec(),
         // XMSS keeps its key: leaf 5 signs, so leaf 6 is the lowest next.
-        Some(xmss_identity(&xmss.verifying_key().to_bytes(), 6)),
+        6u32.to_le_bytes().to_vec(),
     ];
     let setup = Setup::new();
     let signers: Vec<Signer> = SCHEMES
         .iter()
         .zip(identities)
-        .zip(nexts)
+        .zip(updates)
         .enumerate()
-        .map(|(i, ((verifier, identity), next))| Signer {
+        .map(|(i, ((verifier, identity), update))| Signer {
             verifier: *verifier,
             identity,
             nonce: [0x10 + i as u8; 32],
-            next,
+            update,
         })
         .collect();
 
@@ -273,16 +270,11 @@ fn regenerate_vectors() {
                 .as_bytes(),
         ]
         .concat(),
-        // The key, the lowest leaf that may sign, then the signature: at a
-        // leaf past 0, so the leaf field is not all zeros.
-        [
-            &xmss.verifying_key().to_bytes()[..],
-            &0u32.to_le_bytes(),
-            xmss.sign_at(5, &vector_signer::signed_hash(&digest), fill(&mut state))
-                .unwrap()
-                .as_bytes(),
-        ]
-        .concat(),
+        // At a leaf past 0, so the update is not all zeros.
+        xmss.sign_at(5, &vector_signer::signed_hash(&digest), fill(&mut state))
+            .unwrap()
+            .as_bytes()
+            .to_vec(),
     ];
     let json = setup.json(&signers, &signatures);
     std::fs::write(FILE, serde_json::to_string_pretty(&json).unwrap() + "\n").unwrap();
@@ -311,8 +303,7 @@ fn vectors_are_what_the_program_and_sdk_compute() {
                 verifier,
                 identity: unhex(&signer["identity"]),
                 nonce: unhex(&signer["nonce"]).try_into().unwrap(),
-                next: (!signer["next"].is_null())
-                    .then(|| unhex(&signer["next"]).try_into().unwrap()),
+                update: unhex(&signer["update"]),
             }
         })
         .collect();
@@ -340,7 +331,10 @@ fn vectors_are_what_the_program_and_sdk_compute() {
                 1_000_000_000,
                 &stored(mollusk(), &signer.client()),
             );
-            (vector, account)
+            (
+                vector,
+                with_mutable_len(account, mutable_len(&signer.verifier)),
+            )
         })
         .collect();
     let nonce_account = Account {
@@ -386,16 +380,14 @@ fn vectors_are_what_the_program_and_sdk_compute() {
     for (vector, _) in &accounts[1..signers.len()] {
         assert_eq!(nonce_of(vector), digest);
     }
-    // And the keys that rotate hold the next one.
+    // And each identity starts with its update.
     for (signer, (vector, _)) in signers.iter().zip(&accounts) {
-        if let Some(next) = signer.next {
-            let (_, account) = landed
-                .resulting_accounts
-                .iter()
-                .find(|(key, _)| key == vector)
-                .unwrap();
-            assert_eq!(account.data[VectorAccount::HEADER_LEN..], next);
-        }
+        let (_, account) = landed
+            .resulting_accounts
+            .iter()
+            .find(|(key, _)| key == vector)
+            .unwrap();
+        assert!(account.data[VectorAccount::HEADER_LEN..].starts_with(&signer.update));
     }
 
     // A signature moved to another signer's place does not verify.

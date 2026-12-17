@@ -44,11 +44,6 @@ pub enum VectorInstruction {
             number(u64),
             docs = "The last slot the transaction may land in; u64::MAX for none"
         )),
-        codama(argument(
-            "nexts",
-            bytes,
-            docs = "For each signer, in order: 0 if its identity stays, or 1 and the 32 bytes it becomes"
-        )),
         codama(remaining_accounts(
             argument("signers"),
             writable,
@@ -62,7 +57,7 @@ pub enum VectorInstruction {
         feature = "idl",
         codama(account(name = "instructions_sysvar", default_value = sysvar("instructions"))),
         codama(argument("signers", array(boolean, prefixed_count(number(u8))), docs = "How each signer signs: 0 as its vector account, 1 as its system PDA")),
-        codama(argument("instructions", array(struct(field("account_count", number(u8)), field("signer_mask", number(u64)), field("data", size_prefix(bytes, number(u16)))), prefixed_count(number(u8))))),
+        codama(argument("instructions", array(struct(field("account_count", number(u8)), field("signers", array(number(u8), prefixed_count(number(u8)))), field("data", size_prefix(bytes, number(u16)))), prefixed_count(number(u8))), docs = "Each instruction: its account count, the index of each account that signs (increasing), and its data")),
         codama(remaining_accounts(argument("accounts"), docs = "Each signer's vector account; then for each instruction, its program and its accounts")),
     )]
     Passthrough,
@@ -75,6 +70,7 @@ pub enum VectorInstruction {
         codama(account(name = "vector", writable)),
         codama(account(name = "system_program", default_value = program("system"))),
         codama(account(name = "verifier", docs = "The program that checks the key's signatures")),
+        codama(argument("mutable_len", number(u16), docs = "The most bytes of the key, from its start, that an update writes; the verifier's own")),
         codama(argument("key", bytes, docs = "What the account is created with; empty to continue an account")),
     )]
     Initialize,
@@ -126,6 +122,7 @@ pub enum VectorInstruction {
             name = "verifier",
             docs = "The program that checks the new key's signatures"
         )),
+        codama(argument("mutable_len", number(u16))),
         codama(argument("key", bytes))
     )]
     Migrate,

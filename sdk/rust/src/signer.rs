@@ -27,7 +27,8 @@ type Sign<'a> = dyn FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a;
 /// signs bytes, so the code that uses it never depends on the scheme.
 pub struct VectorSigner<'a> {
     pub(crate) verifier: Address,
-    pub(crate) next: Option<[u8; 32]>,
+    mutable_len: u16,
+    pub(crate) update: Vec<u8>,
     identity: Vec<u8>,
     identity_len: usize,
     pub(crate) signature_len: usize,
@@ -50,7 +51,8 @@ impl<'a> VectorSigner<'a> {
         let (address, _) = find_vector_pda(&verifier, identity);
         Self {
             verifier,
-            next: None,
+            mutable_len: 0,
+            update: vec![],
             identity: identity.to_vec(),
             identity_len: identity.len(),
             signature_len,
@@ -67,11 +69,19 @@ impl<'a> VectorSigner<'a> {
         self
     }
 
-    /// For a key that rotates (see `vector_interface`): `next`, the hash that
-    /// commits to the key after this one, which the `Advance` stores as the
-    /// identity. A key that rotates signs last.
-    pub fn with_next(mut self, next: [u8; 32]) -> Self {
-        self.next = Some(next);
+    /// For a key that changes as it signs (see `vector_interface`): the
+    /// most bytes of the identity, from its start, that an update writes, as
+    /// its verifier requires.
+    pub fn with_mutable_len(mut self, mutable_len: u16) -> Self {
+        self.mutable_len = mutable_len;
+        self
+    }
+
+    /// What the next transaction writes over the start of the identity, as
+    /// its verifier checks it: the hash of the next key, say. A key with an
+    /// update signs last.
+    pub fn with_update(mut self, update: Vec<u8>) -> Self {
+        self.update = update;
         self
     }
 
@@ -99,8 +109,8 @@ impl<'a> VectorSigner<'a> {
     /// transaction or several: anyone can send the later ones.
     ///
     /// Accounts: `[payer, vector, system program, verifier]`. Data:
-    /// `[VectorInstruction::Initialize, ...identity]`, the later ones without
-    /// the identity.
+    /// `[VectorInstruction::Initialize, mutable_len (u16 LE), ...identity]`,
+    /// the later ones without the identity.
     pub fn initialize(&self, payer: &Address) -> Vec<Instruction> {
         let first = Instruction {
             program_id: ID,
@@ -110,10 +120,15 @@ impl<'a> VectorSigner<'a> {
                 AccountMeta::new_readonly(address!("11111111111111111111111111111111"), false),
                 AccountMeta::new_readonly(self.verifier, false),
             ],
-            data: [&[VectorInstruction::Initialize as u8], &self.identity[..]].concat(),
+            data: [
+                &[VectorInstruction::Initialize as u8][..],
+                &self.mutable_len.to_le_bytes(),
+                &self.identity,
+            ]
+            .concat(),
         };
         let mut later = first.clone();
-        later.data.truncate(1);
+        later.data.truncate(3);
 
         // `Initialize` appends what the verifier returns, a whole `EXPAND_LEN`
         // at a time, while the account can still grow by one, and an account

@@ -134,7 +134,7 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
             }
         });
         match rotates {
-            true => signer.with_next(state.to_bytes()),
+            true => signer.with_update(state.to_bytes().to_vec()),
             false => signer,
         }
     };

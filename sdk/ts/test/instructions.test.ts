@@ -48,6 +48,8 @@ test("the SDK's address, instructions and errors are the IDL's", () => {
 // Pinned by the Rust test `the_program_fixture_is_the_programs`.
 test("the SDK's lengths and verifiers are the program's", () => {
   const sign = () => new Uint8Array();
+  const winternitz = winternitzSigner(new Uint8Array(41), new Uint8Array(41), sign);
+  const xmss = xmssSigner(new Uint8Array(XMSS_PUBLIC_KEY_LEN), 0, sign);
   expect({
     headerLen: VECTOR_HEADER_LEN,
     nonceAccountLen: NONCE_ACCOUNT_LEN,
@@ -62,10 +64,13 @@ test("the SDK's lengths and verifiers are the program's", () => {
     falcon512SignatureLen: FALCON512_SIGNATURE_LEN,
     secp256k1SignatureLen: SECP256K1_SIGNATURE_LEN,
     eip191SignatureLen: EIP191_SIGNATURE_LEN,
-    // What a `Verify` of a key that rotates carries: the key the identity
-    // commits to (and XMSS's lowest leaf), then the signature.
-    winternitzSignatureLen: winternitzSigner(new Uint8Array(41), new Uint8Array(41), sign).signatureLength,
-    xmssSignatureLen: xmssSigner(new Uint8Array(XMSS_PUBLIC_KEY_LEN), 0, 0, sign).signatureLength,
+    // What a `Verify` of a key that rotates carries after its update: the key
+    // the identity commits to (Winternitz), then the signature.
+    winternitzSignatureLen: winternitz.signatureLength,
+    xmssSignatureLen: xmss.signatureLength,
+    // How many bytes of the identity an update writes.
+    winternitzMutableLen: winternitz.mutableLength,
+    xmssMutableLen: xmss.mutableLength,
     verifiers: Object.fromEntries(
       Object.entries({
         ed25519: ED25519,
@@ -104,6 +109,8 @@ test("an instruction keeps the signers that are not vector accounts", () => {
     { pubkey: signer.address, isSigner: false, isWritable: false },
     { pubkey: address(8), isSigner: true, isWritable: true },
   ]);
+  // Two accounts, both signing (indices 0 and 1), and no data.
+  expect(Array.from(passthrough.data.slice(4))).toEqual([2, 2, 0, 1, 0, 0]);
   expect(nested.keys.every((meta) => meta.isSigner)).toBe(true);
 });
 
@@ -114,7 +121,7 @@ test("a one-time key signs last, and nothing that does not check out", async () 
       verifier: ED25519,
       identity: new Uint8Array(32).fill(byte),
       // A key that rotates names the hash of the next.
-      next: rotates ? address(7).toBytes() : undefined,
+      update: rotates ? address(7).toBytes() : undefined,
       signatureLength: 64,
       sign: () => {
         asked.push(name);
@@ -152,7 +159,7 @@ test("a key or an account that is not one is refused where it comes in", async (
   const sign = () => new Uint8Array(64);
   expect(() => ed25519Signer(new Uint8Array(31), sign)).toThrow("32 bytes, got 31");
   expect(() => winternitzSigner(new Uint8Array(41), new Uint8Array(40), sign)).toThrow("41 bytes, got 40");
-  expect(() => xmssSigner(new Uint8Array(40), 0, 0, sign)).toThrow("41 bytes, got 40");
+  expect(() => xmssSigner(new Uint8Array(40), 0, sign)).toThrow("41 bytes, got 40");
 
   const holding = (owner: PublicKey, data: Uint8Array) =>
     fetchVectorAccount({ getAccountInfo: async () => ({ owner, data }) } as unknown as Connection, address(1));

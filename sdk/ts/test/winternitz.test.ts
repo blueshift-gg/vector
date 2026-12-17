@@ -15,7 +15,8 @@ test("Winternitz account and rotation digest match Rust", async () => {
   const [create, ...more] = initialize(payer, signer);
   expect(more).toEqual([]);
   expect(create.keys[1].pubkey).toEqual(signer.address);
-  expect(Array.from(create.data)).toEqual([2, ...winternitzIdentity(publicKey)]);
+  // `mutable_len` 32: the update is the whole identity.
+  expect(Array.from(create.data)).toEqual([2, 32, 0, ...winternitzIdentity(publicKey)]);
 
   const run = (validUntil?: bigint) =>
     execute({
@@ -26,11 +27,12 @@ test("Winternitz account and rotation digest match Rust", async () => {
     });
   const { instructions, nextNonce } = await run();
   expect(Buffer.from(nextNonce).toString("hex")).toBe(
-    "631b221d45eca3ba146fc268752d8a353437cb4b908a6984344dfe89f4d59765"
+    "149c41f8b95f1ad487584ed9fa182a791b64cbc84ab86f87c31692fae74b0969"
   );
 
-  // The Verify names the digest, and carries the key and the signature; the advance the expiry (u64 LE, here never), then
-  // the next key's hash.
+  // The Verify names the digest, and carries its update, the next key's hash,
+  // behind its length, then the key and the signature; the advance the expiry
+  // (u64 LE, here never).
   const [verify, advance] = instructions;
   expect(verify.programId.equals(WINTERNITZ)).toBe(true);
   expect(verify.keys.map((key) => key.pubkey)).toEqual([
@@ -38,10 +40,9 @@ test("Winternitz account and rotation digest match Rust", async () => {
     new PublicKey(nextNonce),
   ]);
   expect(verify.keys.some((key) => key.isSigner || key.isWritable)).toBe(false);
-  expect(Array.from(verify.data)).toEqual([...publicKey, ...signature]);
-  const next = [1, ...winternitzIdentity(nextKey)];
-  expect(Array.from(advance.data)).toEqual([0, ...new Array(8).fill(255), ...next]);
+  expect(Array.from(verify.data)).toEqual([32, 0, ...winternitzIdentity(nextKey), ...publicKey, ...signature]);
+  expect(Array.from(advance.data)).toEqual([0, ...new Array(8).fill(255)]);
   expect(advance.keys[0]).toEqual({ pubkey: signer.address, isSigner: false, isWritable: true });
   const expiring = await run(77n);
-  expect(Array.from(expiring.instructions[1].data)).toEqual([0, 77, 0, 0, 0, 0, 0, 0, 0, ...next]);
+  expect(Array.from(expiring.instructions[1].data)).toEqual([0, 77, 0, 0, 0, 0, 0, 0, 0]);
 });
