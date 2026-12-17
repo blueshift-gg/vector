@@ -48,7 +48,7 @@ Three calls: name a key, create its account, act as it. This sends SOL from an a
 
 ```ts
 import { createWithdrawInstruction, execute, fetchVectorAccount, vector } from "@blueshift-gg/vector";
-import { eip191 } from "@blueshift-gg/vector/eip191";
+import { eip191 } from "@blueshift-gg/vector-eip191";
 
 // A public key. No private key comes in.
 const account = vector(eip191(ethAddress));
@@ -104,7 +104,7 @@ An account can migrate to another key, of any verifier: Ed25519 today, post-quan
 
 ```ts
 import { execute, vector } from "@blueshift-gg/vector";
-import { mldsa44 } from "@blueshift-gg/vector/mldsa44";
+import { mldsa44 } from "@blueshift-gg/vector-mldsa44";
 
 const [first, ...after] = account.migrate(feePayer, mldsa44(publicKey));
 const { instructions } = await execute({
@@ -153,7 +153,7 @@ The compute units are one signer's `Verify` and `Advance`, measured in Mollusk o
 ```text
 programs/vector/    the Vector program
 sdk/rust/           vector-signer: keys, accounts and transactions
-sdk/ts/             @blueshift-gg/vector: the same, with keys for every verifier but MAYO-2
+sdk/ts/             @blueshift-gg/vector: the same; each verifier's repository ships its keys
 crates/verifier/    vector-interface: what Vector and a verifier agree on
 crates/testing/     the harness verifiers are tested with
 tests/              the program's tests, against real verifiers

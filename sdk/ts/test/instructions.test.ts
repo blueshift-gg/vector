@@ -19,20 +19,6 @@ import {
 } from "../src/index.js";
 import { MAX_PASSTHROUGH_SIGNERS } from "../src/execute.js";
 import { MAX_PERMITTED_DATA_INCREASE } from "../src/key.js";
-import { ED25519, ED25519_SIGNATURE_LEN, ed25519 } from "../src/schemes/ed25519.js";
-import { EIP191, EIP191_SIGNATURE_LEN } from "../src/schemes/eip191.js";
-import {
-  FALCON512_IDENTITY_LEN,
-  FALCON512_PUBLIC_KEY_LEN,
-  FALCON512_SIGNATURE_LEN,
-  FALCON512,
-  falcon512 as falcon512Key,
-} from "../src/schemes/falcon512.js";
-import { falcon512 as nobleFalcon512 } from "@noble/post-quantum/falcon.js";
-import { MLDSA44_IDENTITY_LEN, MLDSA44_SIGNATURE_LEN, MLDSA44 } from "../src/schemes/mldsa44.js";
-import { SECP256K1, SECP256K1_SIGNATURE_LEN } from "../src/schemes/secp256k1.js";
-import { WINTERNITZ, winternitz as winternitzKey } from "../src/schemes/winternitz.js";
-import { XMSS_LEAVES, XMSS_PUBLIC_KEY_LEN, XMSS, xmss as xmssKey } from "../src/schemes/xmss.js";
 
 const read = (path: string) =>
   JSON.parse(readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"));
@@ -51,50 +37,23 @@ test("the SDK's address, instructions and errors are the IDL's", () => {
 });
 
 // Pinned by the Rust test `the_program_fixture_is_the_programs`.
-test("the SDK's lengths and verifiers are the program's", () => {
-  const winternitz = winternitzKey(new Uint8Array(41));
-  const xmss = xmssKey(new Uint8Array(XMSS_PUBLIC_KEY_LEN));
+test("the SDK's lengths are the program's", () => {
   expect({
     headerLen: VECTOR_HEADER_LEN,
     nonceAccountLen: NONCE_ACCOUNT_LEN,
     maxDataIncrease: MAX_PERMITTED_DATA_INCREASE,
     maxPassthroughSigners: MAX_PASSTHROUGH_SIGNERS,
-    mldsa44IdentityLen: MLDSA44_IDENTITY_LEN,
-    falcon512PublicKeyLen: FALCON512_PUBLIC_KEY_LEN,
-    falcon512IdentityLen: FALCON512_IDENTITY_LEN,
-    xmssPublicKeyLen: XMSS_PUBLIC_KEY_LEN,
-    xmssLeaves: XMSS_LEAVES,
-    ed25519SignatureLen: ED25519_SIGNATURE_LEN,
-    mldsa44SignatureLen: MLDSA44_SIGNATURE_LEN,
-    falcon512SignatureLen: FALCON512_SIGNATURE_LEN,
-    secp256k1SignatureLen: SECP256K1_SIGNATURE_LEN,
-    eip191SignatureLen: EIP191_SIGNATURE_LEN,
-    // What a `Verify` of a key that rotates carries after its update: the key
-    // the identity commits to (Winternitz), then the signature.
-    winternitzSignatureLen: winternitz.signatureLength,
-    xmssSignatureLen: xmss.signatureLength,
-    // How many bytes of the identity an update writes.
-    winternitzMutableLen: winternitz.mutableLength,
-    xmssMutableLen: xmss.mutableLength,
-    verifiers: Object.fromEntries(
-      Object.entries({
-        ed25519: ED25519,
-        mldsa44: MLDSA44,
-        falcon512: FALCON512,
-        secp256k1: SECP256K1,
-        eip191: EIP191,
-        winternitz: WINTERNITZ,
-        xmss: XMSS,
-      }).map(([name, verifier]) => [name, verifier.toBase58()])
-    ),
   }).toEqual(read("fixtures/program.json"));
 });
 
 const address = (byte: number) => new PublicKey(new Uint8Array(32).fill(byte));
 const NONCE = new Uint8Array(32).fill(0xff);
+/** The key of a verifier that this file names by address only: none runs here. */
+const key = (byte: number) =>
+  verifierKey({ verifier: address(9), identity: new Uint8Array(32).fill(byte), signatureLength: 64 });
 
 test("an instruction keeps the signers that are not vector accounts", () => {
-  const signer = vector(ed25519(new Uint8Array(32).fill(7)));
+  const signer = vector(key(7));
   const nested = new TransactionInstruction({
     programId: address(9),
     keys: [
@@ -126,7 +85,7 @@ test("a one-time key signs last, and nothing that does not check out", async () 
     (nonce: Uint8Array, rotates = false): SigningApproval => ({
       ...vector(
         verifierKey<Uint8Array>({
-          verifier: ED25519,
+          verifier: address(9),
           identity: new Uint8Array(32).fill(byte),
           update: (update) => update,
           signatureLength,
@@ -169,12 +128,7 @@ test("a one-time key signs last, and nothing that does not check out", async () 
   expect(asked).toEqual([]);
 });
 
-test("a key or an account that is not one is refused where it comes in", async () => {
-  expect(() => ed25519(new Uint8Array(31))).toThrow("32 bytes, got 31");
-  const winternitz = vector(winternitzKey(new Uint8Array(41)));
-  expect(() => winternitz.at(NONCE, { nextKey: new Uint8Array(40) })).toThrow("41 bytes, got 40");
-  expect(() => xmssKey(new Uint8Array(40))).toThrow("41 bytes, got 40");
-
+test("an account that is not one is refused where it comes in", async () => {
   const holding = (owner: PublicKey, data: Uint8Array) =>
     fetchVectorAccount({ getAccountInfo: async () => ({ owner, data }) } as unknown as Connection, address(1));
   const data = new Uint8Array(VECTOR_HEADER_LEN + 32).fill(9);
@@ -225,7 +179,7 @@ test("what is refused before any key signs is the fixture's", async () => {
 });
 
 test("what prepare returns does not change with what was passed to it", () => {
-  const signer = vector(ed25519(new Uint8Array(32).fill(7)));
+  const signer = vector(key(7));
   const before = [new TransactionInstruction({ programId: address(9), keys: [], data: new Uint8Array(4) })];
   const signers = [signer.at(NONCE)];
   const prepared = prepare({ signers, feePayer: address(1), instructions: [], before });
@@ -238,54 +192,4 @@ test("what prepare returns does not change with what was passed to it", () => {
   // Nor does what it returns share anything with it.
   expected[0].data[0] = 1;
   expect(prepared.finish([new Uint8Array(64)])[0].data[0]).toBe(0);
-});
-
-test("an update its verifier refuses is refused before anything signs", () => {
-  const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
-  const winternitz = vector(winternitzKey(publicKey));
-  expect(() => winternitz.at(NONCE, { nextKey: publicKey })).toThrow("signs once");
-  const xmss = vector(xmssKey(publicKey));
-  for (const leaf of [0.5, -1, XMSS_LEAVES]) {
-    expect(() => xmss.at(NONCE, { leaf })).toThrow("not one that can sign");
-  }
-  expect(() => xmss.at(NONCE, { leaf: XMSS_LEAVES - 1 })).not.toThrow();
-});
-
-test("a signature that cannot be the key's there is refused before the next key signs", async () => {
-  const signed: string[] = [];
-  const signer = (name: string, approval: Approval, signature: Uint8Array): SigningApproval => ({
-    ...approval,
-    sign: () => {
-      signed.push(name);
-      return signature;
-    },
-  });
-  const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
-  const once = vector(winternitzKey(publicKey)).at(NONCE, { nextKey: new Uint8Array(41).fill(7) });
-  const run = (first: SigningApproval) =>
-    execute({
-      signers: [first, signer("winternitz", once, new Uint8Array(849))],
-      feePayer: address(1),
-      instructions: [],
-    });
-  // Falcon-512: an empty answer, and one that is not the compressed form.
-  const falcon = vector(falcon512Key(nobleFalcon512.keygen(new Uint8Array(48)).publicKey)).at(NONCE);
-  for (const answer of [new Uint8Array(), new Uint8Array(100)]) {
-    await expect(run(signer("falcon", falcon, answer))).rejects.toThrow("Not a compressed Falcon-512 signature");
-  }
-  // XMSS: signed at leaf 8, for an approval of leaf 7.
-  const xmss = vector(xmssKey(publicKey)).at(NONCE, { leaf: 7 });
-  const at8 = Uint8Array.of(0, 0, 0, 8, ...new Uint8Array(1033));
-  await expect(run(signer("xmss", xmss, at8))).rejects.toThrow("another leaf");
-  expect(signed).toEqual(["falcon", "falcon", "xmss"]);
-});
-
-test("a key keeps its own copy of the public key", async () => {
-  const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
-  const key = winternitzKey(publicKey);
-  const approval = { ...vector(key).at(NONCE, { nextKey: new Uint8Array(41).fill(7) }), sign: () => new Uint8Array(849) };
-  const prepared = prepare({ signers: [approval], feePayer: address(1), instructions: [] });
-  publicKey.fill(0);
-  const [verify] = prepared.finish([new Uint8Array(849)]);
-  expect(Array.from(verify.data.subarray(34, 75))).toEqual(Array.from({ length: 41 }, (_, i) => i));
 });

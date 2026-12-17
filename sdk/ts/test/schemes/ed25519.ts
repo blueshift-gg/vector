@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
-import { exactly } from "../bytes.js";
-import { verifierKey, type Key } from "../key.js";
+import { exactly } from "../../src/bytes.js";
+import { verifierKey, type Key } from "../../src/key.js";
 
 /** Length of an Ed25519 signature. */
 export const ED25519_SIGNATURE_LEN = 64;

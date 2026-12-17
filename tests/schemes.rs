@@ -21,11 +21,7 @@ use vector_testing::AnyKey;
 use crate::common::{
     account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
 };
-use crate::keys::{
-    mutable_len, signature_len, ED25519, EIP191, FALCON512, FALCON512_IDENTITY_LEN,
-    FALCON512_PUBLIC_KEY_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
-    XMSS_PUBLIC_KEY_LEN,
-};
+use crate::keys::{mutable_len, ED25519, EIP191, FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS};
 
 const KEY: [u8; 32] = [7; 32];
 
@@ -174,39 +170,23 @@ fn advance_refuses_an_account_that_is_not_a_vector_account() {
     );
 }
 
-/// The TypeScript SDK types these numbers and addresses by hand, and its
-/// tests check them against this fixture. `idl.json` has the rest.
+/// The TypeScript SDK types these numbers by hand, and its tests check them
+/// against this fixture. `idl.json` has the rest, and each verifier's own
+/// fixture its keys.
 #[test]
 fn the_program_fixture_is_the_programs() {
-    let verifiers = SCHEMES
-        .map(|(name, verifier)| format!(r#"    "{name}": "{}""#, verifier))
-        .join(",\n");
     let numbers = [
         ("headerLen", VectorAccount::HEADER_LEN),
         ("nonceAccountLen", NonceAccount::LEN),
         ("maxDataIncrease", MAX_PERMITTED_DATA_INCREASE),
         ("maxPassthroughSigners", MAX_PASSTHROUGH_SIGNERS),
-        ("mldsa44IdentityLen", MLDSA44_IDENTITY_LEN),
-        ("falcon512PublicKeyLen", FALCON512_PUBLIC_KEY_LEN),
-        ("falcon512IdentityLen", FALCON512_IDENTITY_LEN),
-        ("xmssPublicKeyLen", XMSS_PUBLIC_KEY_LEN),
-        ("xmssLeaves", solana_xmss::LEAVES as usize),
-        ("winternitzMutableLen", mutable_len(&WINTERNITZ).into()),
-        ("xmssMutableLen", mutable_len(&XMSS).into()),
     ]
-    .map(|(name, number)| (name.to_string(), number))
-    .into_iter()
-    .chain(
-        SCHEMES.map(|(name, verifier)| (format!("{name}SignatureLen"), signature_len(&verifier))),
-    )
     .map(|(name, number)| format!(r#"  "{name}": {number}"#))
-    .collect::<Vec<_>>()
     .join(",\n");
-    let expected = format!("{{\n{numbers},\n  \"verifiers\": {{\n{verifiers}\n  }}\n}}\n");
     let fixture = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../fixtures/program.json"
     ))
     .unwrap();
-    assert_eq!(fixture, expected);
+    assert_eq!(fixture, format!("{{\n{numbers}\n}}\n"));
 }

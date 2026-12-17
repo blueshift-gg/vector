@@ -8,8 +8,8 @@
  */
 import { PublicKey } from "@solana/web3.js";
 
-import { view } from "../bytes.js";
-import { verifierKey, type Key } from "../key.js";
+import { view } from "../../src/bytes.js";
+import { verifierKey, type Key } from "../../src/key.js";
 
 /** Length of the wire public key: a header byte, then 512 coefficients of 14 bits. */
 export const FALCON512_PUBLIC_KEY_LEN = 897;

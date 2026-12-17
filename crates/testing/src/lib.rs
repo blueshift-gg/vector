@@ -646,3 +646,87 @@ where
         );
     }
 }
+
+/// `path`, the fixture a verifier's TypeScript package rebuilds byte for
+/// byte: its key from `publicKey`, the account's address, its `initialize`,
+/// and the instructions of `prepare` at [`NONCE`] finished with `signature`.
+///
+/// It is checked against what this SDK builds from the public key and the
+/// signature it holds, and written anew, with a fresh key from `generate`
+/// and its signature, when the environment sets `VECTOR_WRITE_FIXTURES`.
+/// `update` goes to `at`, and `update_json` is the same as the TypeScript
+/// `at` takes it, in JSON.
+pub fn sdk_fixture<K: Key + Send + Sync + 'static>(
+    path: &str,
+    key: impl Fn(&[u8]) -> K,
+    update: K::Update,
+    update_json: &str,
+    generate: impl FnOnce() -> (Vec<u8>, SignFn),
+) {
+    use serde_json::{json, Value};
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let unhex = |value: &Value| -> Vec<u8> {
+        let s = value.as_str().expect("hex");
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let write = std::env::var_os("VECTOR_WRITE_FIXTURES").is_some();
+    let held = (!write).then(|| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).expect(path)).expect("JSON")
+    });
+    let (public_key, mut sign) = match &held {
+        Some(held) => {
+            let signature = unhex(&held["signature"]);
+            (
+                unhex(&held["publicKey"]),
+                Box::new(move |_: &[u8]| Ok(signature.clone())) as SignFn,
+            )
+        }
+        None => generate(),
+    };
+    let fee_payer = Address::new_from_array([2; 32]);
+    let account = Vector::new(key(&public_key));
+    let approval = account.at(NONCE, update);
+    let prepared = prepare(&[approval], &fee_payer, &[], &Options::default()).unwrap();
+    let (digest, message) = (prepared.digest, prepared.messages[0].clone());
+    let signature = sign(&message).unwrap();
+    let instructions = prepared.finish(&[&signature]).unwrap();
+    let instruction_json = |instruction: &Instruction| {
+        json!({
+            "programId": instruction.program_id.to_string(),
+            "keys": instruction.accounts.iter().map(|meta| json!({
+                "pubkey": meta.pubkey.to_string(),
+                "isSigner": meta.is_signer,
+                "isWritable": meta.is_writable,
+            })).collect::<Vec<_>>(),
+            "data": hex(&instruction.data),
+        })
+    };
+    let key = account.key();
+    let built = json!({
+        "verifier": key.verifier().to_string(),
+        "signatureLength": key.signature_len(),
+        "identityLength": key.identity_len(),
+        "mutableLength": key.mutable_len(),
+        "publicKey": hex(&public_key),
+        "identity": hex(&key.identity()),
+        "address": account.address().to_string(),
+        "update": serde_json::from_str::<Value>(update_json).expect("JSON"),
+        "nonce": hex(&NONCE),
+        "feePayer": fee_payer.to_string(),
+        "digest": hex(&digest),
+        "message": hex(&message),
+        "signature": hex(&signature),
+        "initialize": account.initialize(&fee_payer).iter().map(instruction_json).collect::<Vec<_>>(),
+        "instructions": instructions.iter().map(instruction_json).collect::<Vec<_>>(),
+    });
+    match held {
+        Some(held) => assert_eq!(built, held, "{path} is not what the SDK builds"),
+        None => std::fs::write(path, serde_json::to_string_pretty(&built).unwrap() + "\n").unwrap(),
+    }
+}
+
+/// What signs a message: a reference signer, or the fixture's signature.
+pub type SignFn = Box<dyn FnMut(&[u8]) -> Result<Vec<u8>, SignError>>;

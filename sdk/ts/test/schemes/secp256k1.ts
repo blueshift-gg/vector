@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
-import { exactly } from "../bytes.js";
-import { signedHash, verifierKey, type Key } from "../key.js";
+import { exactly } from "../../src/bytes.js";
+import { signedHash, verifierKey, type Key } from "../../src/key.js";
 
 /** Length of a secp256k1 signature: r and s. */
 export const SECP256K1_SIGNATURE_LEN = 64;

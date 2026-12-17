@@ -21,8 +21,8 @@ import {
   type Account,
   type SignBytes,
 } from "../src/index.js";
-import { winternitz, winternitzIdentity } from "../src/schemes/winternitz.js";
-import { XmssError, parseXmssIdentity, xmss, xmssIdentity } from "../src/schemes/xmss.js";
+import { winternitz, winternitzIdentity } from "./schemes/winternitz.js";
+import { XmssError, parseXmssIdentity, xmss, xmssIdentity } from "./schemes/xmss.js";
 import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
 
 const fill = (bytes: Uint8Array) => {

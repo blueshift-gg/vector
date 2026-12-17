@@ -14,7 +14,7 @@ import {
   fetchVectorAccount,
   vector,
 } from "../src/index.js";
-import { MLDSA44, MLDSA44_IDENTITY_LEN } from "../src/schemes/mldsa44.js";
+import { MLDSA44, MLDSA44_IDENTITY_LEN } from "./schemes/mldsa44.js";
 import {
   RPC_URL,
   WS_URL,

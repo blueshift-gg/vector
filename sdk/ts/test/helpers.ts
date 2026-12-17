@@ -46,11 +46,11 @@ import {
   type SigningApproval,
 } from "../src/index.js";
 import { findSystemPda, findVectorPda } from "../src/address.js";
-import { ed25519 as ed25519Public } from "../src/schemes/ed25519.js";
-import { eip191 } from "../src/schemes/eip191.js";
-import { falcon512 as falcon512Public } from "../src/schemes/falcon512.js";
-import { mldsa44 } from "../src/schemes/mldsa44.js";
-import { secp256k1 as secp256k1Public } from "../src/schemes/secp256k1.js";
+import { ed25519 as ed25519Public } from "./schemes/ed25519.js";
+import { eip191 } from "./schemes/eip191.js";
+import { falcon512 as falcon512Public } from "./schemes/falcon512.js";
+import { mldsa44 } from "./schemes/mldsa44.js";
+import { secp256k1 as secp256k1Public } from "./schemes/secp256k1.js";
 
 // ── PublicKey shims (spl-token@0.4 expects v1 API) ─────────────────────
 

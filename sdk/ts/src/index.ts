@@ -3,13 +3,13 @@
  * account is `vector(key)`. `account.initialize` creates it, and `execute`
  * runs instructions as it.
  *
- * This entry point knows no verifier, and treats them all alike. Each scheme
- * with a client here is an entry point of its own. No private key enters any
- * of them: an approval's `sign` signs bytes.
+ * It knows no verifier, and treats them all alike: each verifier's package
+ * (`@blueshift-gg/vector-ed25519` and the like) makes its keys. No private
+ * key enters either: an approval's `sign` signs bytes.
  *
  * ```ts
  * import { execute, vector } from "@blueshift-gg/vector";
- * import { ed25519 } from "@blueshift-gg/vector/ed25519";
+ * import { ed25519 } from "@blueshift-gg/vector-ed25519";
  *
  * const account = vector(ed25519(publicKey));
  * await execute({

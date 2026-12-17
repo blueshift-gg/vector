@@ -12,7 +12,6 @@ pub use solana_falcon512::{
     FALCON_512_PUBKEY_LEN as FALCON512_PUBLIC_KEY_LEN,
     FALCON_512_SIGNATURE_LEN as FALCON512_SIGNATURE_LEN,
 };
-pub use solana_xmss::PUBLIC_KEY_LEN as XMSS_PUBLIC_KEY_LEN;
 use vector_signer::{signed, signed_hash, Account, SignError, Signing};
 use vector_testing::AnyKey;
 

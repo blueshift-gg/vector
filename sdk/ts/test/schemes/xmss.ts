@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
-import { concatBytes, exactly, view } from "../bytes.js";
-import { signedHash, verifierKey, type Key } from "../key.js";
+import { concatBytes, exactly, view } from "../../src/bytes.js";
+import { signedHash, verifierKey, type Key } from "../../src/key.js";
 
 /** Length of an XMSS signature. */
 export const XMSS_SIGNATURE_LEN = 1037;
