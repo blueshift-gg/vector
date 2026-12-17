@@ -35,20 +35,22 @@ import {
 
 import {
   V1Limits,
-  VectorSigner,
   createCloseInstruction,
   createV1Transaction,
   createWithdrawInstruction,
   execute,
   fetchVectorAccount,
-  initialize,
+  vector as account,
+  type Account,
+  type Approval,
+  type SignBytes,
 } from "../src/index.js";
 import { findSystemPda, findVectorPda } from "../src/address.js";
-import { ed25519Signer } from "../src/schemes/ed25519.js";
-import { eip191Signer } from "../src/schemes/eip191.js";
-import { falcon512Signer } from "../src/schemes/falcon512.js";
-import { mldsa44Signer } from "../src/schemes/mldsa44.js";
-import { secp256k1Signer } from "../src/schemes/secp256k1.js";
+import { ed25519 as ed25519Public } from "../src/schemes/ed25519.js";
+import { eip191 } from "../src/schemes/eip191.js";
+import { falcon512 as falcon512Public } from "../src/schemes/falcon512.js";
+import { mldsa44 } from "../src/schemes/mldsa44.js";
+import { secp256k1 as secp256k1Public } from "../src/schemes/secp256k1.js";
 
 // ── PublicKey shims (spl-token@0.4 expects v1 API) ─────────────────────
 
@@ -144,7 +146,7 @@ export const lamports = async (connection: Connection, address: PublicKey) =>
  * initialize, an empty advance, a mint authority handed over and back, a
  * withdrawal and a close, in that order on one account.
  */
-export function describeScheme(name: string, signer: VectorSigner): void {
+export function describeScheme(name: string, signer: Signer): void {
   describe(`vector-${name}`, () => {
     let connection: Connection;
     let feePayer: Keypair;
@@ -157,7 +159,7 @@ export function describeScheme(name: string, signer: VectorSigner): void {
       more: { before?: TransactionInstruction[]; after?: TransactionInstruction[] } = {}
     ) => {
       const { instructions: all, nextNonce } = await execute({
-        signers: [{ signer, nonce }],
+        signers: [approve(signer, nonce)],
         feePayer: feePayer.publicKey,
         instructions,
         ...more,
@@ -176,10 +178,10 @@ export function describeScheme(name: string, signer: VectorSigner): void {
     });
 
     test(`initialize ${name} vector account`, async () => {
-      await sendTx(connection, initialize(feePayer.publicKey, signer), [feePayer]);
+      await sendTx(connection, signer.initialize(feePayer.publicKey), [feePayer]);
 
       const account = await fetchVectorAccount(connection, vector);
-      expect(account.bump).toBe(findVectorPda(signer.verifier, signer.identity)[1]);
+      expect(account.bump).toBe(findVectorPda(signer.key.verifier, signer.key.identity)[1]);
       expect(account.systemBump).toBe(findSystemPda(vector)[1]);
       nonce = account.nonce;
     });
@@ -263,31 +265,45 @@ export function describeScheme(name: string, signer: VectorSigner): void {
 
 // ── Keys ─────────────────────────────────────────────────────────────
 
-/** A scheme's signer of a fixed key, as a wallet would sign: the tests' own. */
-export const ed25519Key = (seed: Uint8Array) =>
-  ed25519Signer(ed25519.getPublicKey(seed), (bytes) => ed25519.sign(bytes, seed));
+/** An account, and the private key of its key: the tests' wallet. */
+export type Signer = Account & { sign: SignBytes };
 
-export const secp256k1Key = (seed: Uint8Array) =>
-  secp256k1Signer(secp256k1.getPublicKey(seed, true), (digest) =>
-    secp256k1.sign(digest, seed).toBytes("compact")
-  );
+/** `signer`'s approval at `nonce`, which it signs. */
+export const approve = (signer: Signer, nonce: Uint8Array): Approval => ({
+  ...signer.at(nonce),
+  sign: signer.sign,
+});
+
+/** A scheme's account of a fixed key, as a wallet would sign: the tests' own. */
+export const ed25519Key = (seed: Uint8Array): Signer => ({
+  ...account(ed25519Public(ed25519.getPublicKey(seed))),
+  sign: (bytes) => ed25519.sign(bytes, seed),
+});
+
+export const secp256k1Key = (seed: Uint8Array): Signer => ({
+  ...account(secp256k1Public(secp256k1.getPublicKey(seed, true))),
+  sign: (digest) => secp256k1.sign(digest, seed).toBytes("compact"),
+});
 
 /** `personal_sign`: the wallet's own prefix and hash, and `v` from 27. */
-export const ethereumKey = (seed: Uint8Array) => {
+export const ethereumKey = (seed: Uint8Array): Signer => {
   const address = keccak_256(secp256k1.getPublicKey(seed, false).slice(1)).slice(12);
-  return eip191Signer(address, (bytes) => {
-    const prefix = new TextEncoder().encode(`\x19Ethereum Signed Message:\n${bytes.length}`);
-    const signature = secp256k1.sign(keccak_256(Uint8Array.of(...prefix, ...bytes)), seed);
-    return Uint8Array.of(...signature.toCompactRawBytes(), 27 + signature.recovery);
-  });
+  return {
+    ...account(eip191(address)),
+    sign: (bytes) => {
+      const prefix = new TextEncoder().encode(`\x19Ethereum Signed Message:\n${bytes.length}`);
+      const signature = secp256k1.sign(keccak_256(Uint8Array.of(...prefix, ...bytes)), seed);
+      return Uint8Array.of(...signature.toCompactRawBytes(), 27 + signature.recovery);
+    },
+  };
 };
 
-export const falcon512Key = (seed: Uint8Array) => {
+export const falcon512Key = (seed: Uint8Array): Signer => {
   const { publicKey, secretKey } = falcon512.keygen(seed);
-  return falcon512Signer(publicKey, (bytes) => falcon512.sign(bytes, secretKey));
+  return { ...account(falcon512Public(publicKey)), sign: (bytes) => falcon512.sign(bytes, secretKey) };
 };
 
-export const mldsa44Key = (seed: Uint8Array) => {
+export const mldsa44Key = (seed: Uint8Array): Signer => {
   const { publicKey, secretKey } = ml_dsa44.keygen(seed);
-  return mldsa44Signer(publicKey, (bytes) => ml_dsa44.sign(bytes, secretKey));
+  return { ...account(mldsa44(publicKey)), sign: (bytes) => ml_dsa44.sign(bytes, secretKey) };
 };

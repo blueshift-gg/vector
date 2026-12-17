@@ -4,6 +4,7 @@
 //! is complete in one call; `vector-mldsa44` tests the one scheme whose
 //! verifier adds to the key, over several.
 
+use crate::keys::VectorSigner;
 use ed25519_dalek::SigningKey;
 use mollusk_svm::{
     program::{
@@ -21,7 +22,7 @@ use solana_program_error::ProgramError;
 use solana_program_runtime::solana_sbpf::program::BuiltinFunctionDefinition;
 use vector_signer::{
     create_initialize_nonce_instruction, create_withdraw_instruction, find_system_pda,
-    find_vector_pda, VectorAccount, VectorError, VectorSigner, ID as PROGRAM_ID,
+    find_vector_pda, VectorAccount, VectorError, ID as PROGRAM_ID,
 };
 
 use crate::common::{
@@ -341,7 +342,7 @@ fn an_unfinished_account_acts_for_no_one() {
     // The client signs at no zero nonce, so this is signed at another. The
     // `Advance` reads the account before it makes the digest.
     let withdraw = create_withdraw_instruction(&vector, &receiver, 1);
-    let passthrough = passthrough(&[signer.at(NONCE)], &[withdraw]);
+    let passthrough = passthrough(&mut [signer.at(NONCE)], &[withdraw]);
     let transaction =
         advance(&mut [signer.at(NONCE)], std::slice::from_ref(&passthrough)).instructions;
 

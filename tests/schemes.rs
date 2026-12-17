@@ -1,6 +1,7 @@
 //! One program serves every scheme, and knows none of them: an account
 //! names its verifier, and its address commits to it.
 
+use crate::keys::VectorSigner;
 use mollusk_svm::{
     program::keyed_account_for_system_program,
     result::{types::TransactionProgramResult, Check, ProgramResult},
@@ -13,7 +14,7 @@ use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
 use vector_signer::{
     create_withdraw_instruction, find_system_pda, find_vector_pda, NonceAccount, VectorAccount,
-    VectorError, VectorSigner, ID as PROGRAM_ID, MAX_PASSTHROUGH_SIGNERS,
+    VectorError, ID as PROGRAM_ID, MAX_PASSTHROUGH_SIGNERS,
 };
 
 use crate::common::{
@@ -162,7 +163,7 @@ fn advance_refuses_an_account_that_is_not_a_vector_account() {
     let zeroed = Account::new(10_000_000, account_len(&KEY), &PROGRAM_ID);
     let withdraw = create_withdraw_instruction(&vector, &to, 1);
     mollusk.process_and_validate_instruction(
-        &passthrough(&[signer.at(NONCE)], &[withdraw]),
+        &passthrough(&mut [signer.at(NONCE)], &[withdraw]),
         &[(vector, zeroed), (to, Account::default())],
         &[Check::err(VectorError::NotAdvanced.into())],
     );

@@ -1,6 +1,7 @@
 //! Full transaction execution: stable PDA, current-key authority and rollback,
 //! for the keys that rotate.
 
+use crate::keys::VectorSigner;
 use mollusk_svm::result::{types::TransactionProgramResult, Check};
 use solana_account::Account;
 use solana_address::Address;
@@ -8,8 +9,8 @@ use solana_program_error::ProgramError;
 use solana_winternitz::hazmat;
 use solana_xmss as xmss;
 use vector_signer::{
-    create_close_instruction, create_withdraw_instruction, execute, Approval, Options,
-    VectorAccount, VectorError, VectorSigner, ID as PROGRAM_ID,
+    create_close_instruction, create_withdraw_instruction, execute, Options, VectorAccount,
+    VectorError, ID as PROGRAM_ID,
 };
 
 use crate::common::{
@@ -287,10 +288,8 @@ fn a_key_rotates_over_a_nonce_account_and_its_second_signature_is_refused() {
     // The same key, over each nonce account. Signing twice with a one-time
     // key is what a signer must never do.
     let [landed, second] = nonces.map(|nonce| {
-        let approval = Approval {
-            nonce_account: Some((nonce, first)),
-            ..signer.at(NONCE)
-        };
+        let mut approval = signer.at(NONCE);
+        approval.nonce_account = Some((nonce, first));
         let executed = advance(&mut [approval], &[]);
         (executed.instructions, executed.next_nonce)
     });
@@ -349,7 +348,7 @@ fn closes(verifier: &Address, identity: &[u8], mut signer: VectorSigner) {
     let receiver = Address::new_unique();
     let vector = signer.address();
     let close = passthrough(
-        &[signer.at(NONCE)],
+        &mut [signer.at(NONCE)],
         &[create_close_instruction(&vector, &receiver)],
     );
     let result = process_transaction(

@@ -20,19 +20,16 @@ export const signedHash = (digest: Uint8Array): Uint8Array => sha256(signed(dige
 export type SignBytes = (bytes: Uint8Array) => Uint8Array | Promise<Uint8Array>;
 
 /**
- * A key that controls a vector account, whatever its verifier. Each scheme
- * makes one from a public key and a function that signs bytes
- * (`ed25519Signer` and the like), so the code that uses it never depends on
- * the scheme.
+ * A public key of one verifier, as that verifier's client knows it: what the
+ * account holds, and what its signatures look like. No private key. Each
+ * scheme makes one from a public key (`ed25519(publicKey)` and the like), so
+ * the code that uses it never depends on the scheme.
+ *
+ * `U` names the update a signature writes, for a key that changes as it
+ * signs: the leaf that signs (XMSS), the next key (Winternitz). Nothing for a
+ * key that never changes.
  */
-export interface VectorSigner {
-  /** The vector account: what holds the key, and signs for most programs. */
-  readonly address: PublicKey;
-  /**
-   * Its system account, for what only an account of the System program can do:
-   * System transfers, or paying for new accounts.
-   */
-  readonly systemAddress: PublicKey;
+export interface Key<U = void> {
   /** The program that checks its signatures. */
   readonly verifier: PublicKey;
   /** What the account is created with: the key, as its verifier reads it. */
@@ -44,57 +41,134 @@ export interface VectorSigner {
    * its verifier requires: 0 for a key that never changes.
    */
   readonly mutableLength: number;
-  /**
-   * What the next transaction writes over the start of the identity, as its
-   * verifier checks it (Winternitz: the hash of the next key; XMSS: the next
-   * leaf). The digest covers it. Empty for most. A key with an update signs
-   * last.
-   */
-  readonly update: Uint8Array;
-  /** Length of its signatures: the digest covers it. */
+  /** Length of a signature as its `Verify` carries it: the digest covers it. */
   readonly signatureLength: number;
-  /** Sign a transaction's digest: the signature as the verifier reads it. */
-  readonly sign: SignBytes;
+  /**
+   * What a signature named by `update` writes over the start of the identity,
+   * as its verifier checks it. The digest covers it.
+   */
+  update(update: U): Uint8Array;
+  /** What the private key signs for a transaction's `digest`. */
+  message(digest: Uint8Array): Uint8Array;
+  /** A signature of {@link Key.message} as its `Verify` carries it. */
+  encode(signature: Uint8Array): Uint8Array;
 }
 
 /**
- * The signer of a key of any verifier, for one that has no client here.
- * `sign` signs a transaction's digest as the verifier checks it: most are
- * over {@link signed} of it.
+ * The key of a verifier with no client here. `message` defaults to
+ * {@link signed}, `encode` to the signature as it is, `identityLength` to
+ * that of `identity`, and a key that never changes has no update.
  */
-export function vectorSigner(key: {
+export function verifierKey<U = void>(key: {
   verifier: PublicKey;
   identity: Uint8Array;
-  /** Length of its signatures: the digest covers it. */
   signatureLength: number;
-  sign: SignBytes;
-  /** Default: that of `identity`, for a verifier that adds nothing to it. */
   identityLength?: number;
-  /** Default: 0, a key that never changes. */
   mutableLength?: number;
-  /** Default: none. */
-  update?: Uint8Array;
-}): VectorSigner {
-  const [address] = findVectorPda(key.verifier, key.identity);
+  update?: (update: U) => Uint8Array;
+  message?: (digest: Uint8Array) => Uint8Array;
+  encode?: (signature: Uint8Array) => Uint8Array;
+}): Key<U> {
   return {
-    ...key,
+    verifier: key.verifier,
+    identity: key.identity,
+    signatureLength: key.signatureLength,
     identityLength: key.identityLength ?? key.identity.length,
     mutableLength: Number(fits(16, key.mutableLength ?? 0, "mutableLength")),
-    update: key.update ?? new Uint8Array(),
-    address,
-    systemAddress: findSystemPda(address)[0],
+    update: key.update ?? (() => new Uint8Array()),
+    message: key.message ?? signed,
+    encode: key.encode ?? ((signature) => signature),
   };
 }
 
+/** One account's part in a transaction: its key, its nonce, its update. */
+export interface Approval {
+  readonly key: Key<any>;
+  /** The vector account. */
+  readonly address: PublicKey;
+  /** Its system account. */
+  readonly systemAddress: PublicKey;
+  /** The vector account's own nonce. */
+  nonce: Uint8Array;
+  /** What its signature writes over the start of its identity. */
+  readonly update: Uint8Array;
+  /** The nonce account it signs over instead, if any. */
+  nonceAccount?: { address: PublicKey; nonce: Uint8Array };
+  /**
+   * The private key's signature of the bytes it is given
+   * ({@link Key.message}), as the key's library returns it. `execute` needs
+   * it; `prepare` does not.
+   */
+  sign?: SignBytes;
+}
+
+/** A vector account, and the key it holds. */
+export interface Account<U = void> {
+  readonly key: Key<U>;
+  /** The vector account: what holds the key, and signs for most programs. */
+  readonly address: PublicKey;
+  /**
+   * Its system account, for what only an account of the System program can
+   * do: System transfers, or paying for new accounts.
+   */
+  readonly systemAddress: PublicKey;
+  /**
+   * Create the account, paid for by `payer`. One instruction for most
+   * verifiers. For one that adds to the key, as many as it takes, in one
+   * transaction or several: anyone can send the later ones.
+   *
+   * Accounts: `[payer, vector, system program, verifier]`. Data:
+   * `[VectorInstruction.Initialize, mutableLength (u16 LE), ...identity]`,
+   * the later ones without the identity.
+   */
+  initialize(payer: PublicKey): TransactionInstruction[];
+  /**
+   * Move the account to `key`: {@link Account.initialize} of it, but the first
+   * instruction is a `Migrate`, which the account signs. Run that one through
+   * `execute`, as the current key. The later ones, if any, go in its `after`
+   * or in other transactions. Then `vector(key, address)` is the account.
+   *
+   * `key` does not sign here, so make sure that it can: an account whose key
+   * is lost is lost.
+   */
+  migrate(payer: PublicKey, key: Key<any>): TransactionInstruction[];
+  /**
+   * Sign at `nonce`, the account's, with the update `update` names: none for
+   * a key that never changes.
+   */
+  at(nonce: Uint8Array, ...update: U extends void ? [] : [U]): Approval;
+}
+
 /**
- * The signer of an account that migrated to `signer`'s key: its address is
- * still that of its first key.
+ * The account created with `key`, or the one at `address` that holds it:
+ * an account that migrated to `key` keeps the address of its first key.
  */
-export const atAddress = (vector: PublicKey, signer: VectorSigner): VectorSigner => ({
-  ...signer,
-  address: vector,
-  systemAddress: findSystemPda(vector)[0],
-});
+export function vector<U = void>(key: Key<U>, address?: PublicKey): Account<U> {
+  const vector = address ?? findVectorPda(key.verifier, key.identity)[0];
+  const systemAddress = findSystemPda(vector)[0];
+  return {
+    key,
+    address: vector,
+    systemAddress,
+    initialize: (payer) => create(payer, vector, key),
+    migrate: (payer, to) => {
+      const [{ programId, keys, data }, ...later] = create(payer, vector, to);
+      const first = new TransactionInstruction({
+        programId,
+        keys: keys.map((meta, i) => (i === 1 ? { ...meta, isSigner: true } : meta)),
+        data: concatBytes(Uint8Array.of(VectorInstruction.Migrate), data.subarray(1)),
+      });
+      return [first, ...later];
+    },
+    at: (nonce, ...update) => ({
+      key,
+      address: vector,
+      systemAddress,
+      nonce,
+      update: key.update(update[0] as U),
+    }),
+  };
+}
 
 /** The most a verifier adds to an identity in one answer. */
 const EXPAND_LEN = 1024;
@@ -102,28 +176,20 @@ const EXPAND_LEN = 1024;
 /** The most an account grows in one instruction. */
 export const MAX_PERMITTED_DATA_INCREASE = 10240;
 
-/**
- * Create the account of a signer, paid for by `payer`. One instruction for
- * most verifiers. For one that adds to the key, as many as it takes, in one
- * transaction or several: anyone can send the later ones.
- *
- * Accounts: `[payer, vector, system program, verifier]`. Data:
- * `[VectorInstruction.Initialize, mutableLength (u16 LE), ...identity]`, the
- * later ones without the identity.
- */
-export function initialize(payer: PublicKey, signer: VectorSigner): TransactionInstruction[] {
+/** The instructions that store `key` in the account at `vector`. */
+function create(payer: PublicKey, vector: PublicKey, key: Key<any>): TransactionInstruction[] {
   const first = new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [
       { pubkey: payer, isSigner: true, isWritable: true },
-      { pubkey: signer.address, isSigner: false, isWritable: true },
+      { pubkey: vector, isSigner: false, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-      { pubkey: signer.verifier, isSigner: false, isWritable: false },
+      { pubkey: key.verifier, isSigner: false, isWritable: false },
     ],
     data: concatBytes(
       Uint8Array.of(VectorInstruction.Initialize),
-      u16(signer.mutableLength),
-      signer.identity
+      u16(key.mutableLength),
+      key.identity
     ),
   });
   const later = new TransactionInstruction({ ...first, data: first.data.subarray(0, 3) });
@@ -131,8 +197,8 @@ export function initialize(payer: PublicKey, signer: VectorSigner): TransactionI
   // `Initialize` appends what the verifier returns, a whole `EXPAND_LEN`
   // at a time, while the account can still grow by one, and an account
   // grows by `MAX_PERMITTED_DATA_INCREASE` bytes an instruction.
-  const whole = VECTOR_HEADER_LEN + signer.identityLength;
-  let len = VECTOR_HEADER_LEN + signer.identity.length;
+  const whole = VECTOR_HEADER_LEN + key.identityLength;
+  let len = VECTOR_HEADER_LEN + key.identity.length;
   let limit = MAX_PERMITTED_DATA_INCREASE;
   const instructions = [first];
   for (;;) {
@@ -143,23 +209,4 @@ export function initialize(payer: PublicKey, signer: VectorSigner): TransactionI
     limit = len + MAX_PERMITTED_DATA_INCREASE;
     instructions.push(later);
   }
-}
-
-/**
- * Migrate the account at `signer.address` ({@link atAddress}) to `signer`'s
- * key: {@link initialize}, but the first instruction is a `Migrate`, which the
- * account signs. Run that one through `execute`, as the current key. The later
- * ones, if any, go in its `after` or in other transactions.
- *
- * The new key does not sign, so make sure that it can: an account whose key is
- * lost is lost.
- */
-export function migrate(payer: PublicKey, signer: VectorSigner): TransactionInstruction[] {
-  const [{ programId, keys, data }, ...later] = initialize(payer, signer);
-  const first = new TransactionInstruction({
-    programId,
-    keys: keys.map((key, i) => (i === 1 ? { ...key, isSigner: true } : key)),
-    data: concatBytes(Uint8Array.of(VectorInstruction.Migrate), data.subarray(1)),
-  });
-  return [first, ...later];
 }

@@ -10,12 +10,12 @@ import {
   createWithdrawInstruction,
   execute,
   fetchVectorAccount,
-  initialize,
 } from "../src/index.js";
 import {
   RPC_URL,
   WS_URL,
   FEE_PAYER_SEED,
+  approve,
   describeScheme,
   ed25519Key,
   lamports,
@@ -37,7 +37,7 @@ describe("vector program", () => {
       SystemProgram.transfer({ fromPubkey: feePayer.publicKey, toPubkey, lamports: 5_000_000 });
     await sendTx(
       connection,
-      [...initialize(feePayer.publicKey, signer), fund(vector), fund(system)],
+      [...signer.initialize(feePayer.publicKey), fund(vector), fund(system)],
       [feePayer]
     );
   });
@@ -51,7 +51,7 @@ describe("vector program", () => {
     const before = await lamports(connection, vector);
     const { nonce } = await fetchVectorAccount(connection, vector);
     const { instructions } = await execute({
-      signers: [{ signer, nonce }],
+      signers: [approve(signer, nonce)],
       feePayer: feePayer.publicKey,
       instructions: [
         SystemProgram.transfer({ fromPubkey: system, toPubkey: receiver, lamports: 2_000_000 }),
@@ -70,7 +70,7 @@ describe("vector program", () => {
     const { nonce } = await fetchVectorAccount(connection, vector);
     const until = (validUntil: bigint) =>
       execute({
-        signers: [{ signer, nonce }],
+        signers: [approve(signer, nonce)],
         feePayer: feePayer.publicKey,
         instructions: [createWithdrawInstruction(vector, feePayer.publicKey, 1n)],
         validUntil,

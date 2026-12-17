@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
 import { concatBytes, exactly, view } from "../bytes.js";
-import { signedHash, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
+import { signedHash, verifierKey, type Key } from "../signer.js";
 
 /** Length of an XMSS signature. */
 export const XMSS_SIGNATURE_LEN = 1037;
@@ -33,24 +33,24 @@ export const xmssIdentity = (publicKey: Uint8Array, leaf: number): Uint8Array =>
   concatBytes(u32(leaf), exactly(XMSS_PUBLIC_KEY_LEN, publicKey, "An XMSS public key"));
 
 /**
- * The signer of the account of `publicKey`. `sign` signs at `leaf`, no lower
- * than the account's lowest: the update is the leaf after it, which the
- * `Advance` stores. A new tree is a `Migrate`.
+ * A 41-byte public key, of a tree of one-time leaves. Each signature names
+ * its leaf, no lower than the account's lowest: `account.at(nonce, { leaf })`.
+ * The `Advance` stores the leaf after it. A new tree is a `Migrate`.
  *
- * `sign` signs the 32-byte digest it is given. Use a signer that records each
- * leaf as used before it returns, such as the `SigningKey` of
+ * Its private key signs the 32-byte message at that leaf. Use a signer that
+ * records each leaf as used before it returns, such as the `SigningKey` of
  * `@blueshift-gg/solana-xmss/signer`, and never a copy of its key file. The
  * signature spends its leaf even if the transaction never lands: send the
  * same one again, or sign at a higher leaf, and never sign another digest with
  * that leaf.
  */
-export function xmssSigner(publicKey: Uint8Array, leaf: number, sign: SignBytes): VectorSigner {
-  return vectorSigner({
+export function xmss(publicKey: Uint8Array): Key<{ leaf: number }> {
+  return verifierKey({
     verifier: XMSS,
     identity: xmssIdentity(publicKey, 0),
     signatureLength: XMSS_SIGNATURE_LEN,
     mutableLength: 4,
-    update: u32(leaf + 1),
-    sign: async (digest) => sign(signedHash(digest)),
+    update: ({ leaf }) => u32(leaf + 1),
+    message: signedHash,
   });
 }

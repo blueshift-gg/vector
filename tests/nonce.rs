@@ -2,6 +2,7 @@
 //! vector's transactions land in any order and its key still signs. Moving
 //! the vector's own nonce cancels them all.
 
+use crate::keys::VectorSigner;
 use ed25519_dalek::SigningKey;
 use mollusk_svm::result::types::TransactionProgramResult;
 use solana_account::Account;
@@ -10,8 +11,7 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use vector_signer::{
     create_close_instruction, create_close_nonce_instruction, create_initialize_nonce_instruction,
-    create_withdraw_instruction, Approval, Executed, NonceAccount, VectorError, VectorSigner,
-    ID as PROGRAM_ID,
+    create_withdraw_instruction, Executed, NonceAccount, VectorError, ID as PROGRAM_ID,
 };
 
 use crate::common::{
@@ -83,7 +83,7 @@ impl World {
 
     /// A `Passthrough` running `instruction` as the vector.
     fn passthrough(&self, instruction: Instruction) -> Instruction {
-        passthrough(&[self.signer().at(NONCE)], &[instruction])
+        passthrough(&mut [self.signer().at(NONCE)], &[instruction])
     }
 
     /// A `Passthrough` withdrawing `lamports` to the receiver.
@@ -99,11 +99,10 @@ impl World {
     /// and what it holds.
     fn sign(&self, nonce_account: Option<(Address, [u8; 32])>, after: &[Instruction]) -> Executed {
         let mut signer = self.signer();
-        let approval = Approval {
-            nonce_account,
-            ..signer.at(NONCE)
-        };
-        advance(&mut [approval], after)
+        let mut approval = signer.at(NONCE);
+        approval.nonce_account = nonce_account;
+        let mut signers = [approval];
+        advance(&mut signers, after)
     }
 
     /// Run `transaction` in slot 1, after the nonce accounts' creation.
@@ -431,10 +430,8 @@ fn moving_the_vectors_nonce_cancels_every_nonce_account() {
     // The nonce accounts did not move; signed over the vector's new nonce,
     // they work again.
     let mut signer = world.signer();
-    let approval = Approval {
-        nonce_account: Some((zero, FIRST)),
-        ..signer.at(moved)
-    };
+    let mut approval = signer.at(moved);
+    approval.nonce_account = Some((zero, FIRST));
     let resigned = advance(&mut [approval], &[world.withdraw(1)]);
     let (result, _) = world.run(&resigned.instructions, &after);
     assert_eq!(result, TransactionProgramResult::Success);

@@ -12,7 +12,7 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_xmss::hazmat::SecretKey;
-use vector_signer::{create_withdraw_instruction, execute, Approval, Options, ID as PROGRAM_ID};
+use vector_signer::{create_withdraw_instruction, execute, Options, ID as PROGRAM_ID};
 
 use crate::common::{at, build_vector_account, process_transaction, with_mutable_len, NONCE};
 use crate::keys::{ed25519, ed25519_pubkey, xmss_identity, ED25519, XMSS};
@@ -86,13 +86,9 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
         (stranger, Account::new(1_000_000, 0, &Address::default())),
     ];
 
-    let signers = &mut [
-        Approval {
-            nonce_account: Some((nonce, FIRST)),
-            ..one.at(NONCE)
-        },
-        two.at(NONCE),
-    ];
+    let mut over_nonce = one.at(NONCE);
+    over_nonce.nonce_account = Some((nonce, FIRST));
+    let signers = &mut [over_nonce, two.at(NONCE)];
     let withdraw = create_withdraw_instruction(&alice_vector, &receiver, 1_000);
     let payer = Address::new_unique();
     let executed = execute(signers, &payer, &[withdraw], &Options::default()).unwrap();

@@ -1,6 +1,6 @@
 //! The Vector program for its clients, and for the program itself: its
-//! address, its accounts, its errors, and for clients a [`VectorSigner`],
-//! which names a key and its account, and [`execute`], which acts as it.
+//! address, its accounts, its errors, and for clients a [`Key`], a public key
+//! of one verifier, its [`Account`], and [`execute`], which acts as it.
 //!
 //! Vector checks no signature: an account names its verifier, the program
 //! that does. An account is named by its verifier and its identity, the key

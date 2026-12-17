@@ -12,8 +12,103 @@ pub use solana_falcon512::{
     FALCON_512_PUBKEY_LEN as FALCON512_PUBLIC_KEY_LEN,
     FALCON_512_SIGNATURE_LEN as FALCON512_SIGNATURE_LEN,
 };
+use solana_instruction::Instruction;
 pub use solana_xmss::PUBLIC_KEY_LEN as XMSS_PUBLIC_KEY_LEN;
-use vector_signer::{signed, signed_hash, SignError, VectorSigner};
+use vector_signer::{signed, signed_hash, Account, Approval, SignError};
+use vector_testing::AnyKey;
+
+type Sign<'a> = dyn FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a;
+
+/// A key of any verifier, its account, and what signs for it: the digest
+/// itself, as the test's `sign` makes a signature of it.
+pub struct VectorSigner<'a> {
+    account: Account<AnyKey>,
+    update: Vec<u8>,
+    sign: Box<Sign<'a>>,
+}
+
+impl<'a> VectorSigner<'a> {
+    pub fn new(
+        verifier: Address,
+        identity: &[u8],
+        signature_len: usize,
+        sign: impl FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a,
+    ) -> Self {
+        let key = AnyKey {
+            verifier,
+            identity: identity.to_vec(),
+            identity_len: identity.len(),
+            signature_len,
+            mutable_len: 0,
+        };
+        Self {
+            account: Account::new(key),
+            update: vec![],
+            sign: Box::new(sign),
+        }
+    }
+
+    fn with_key(self, change: impl FnOnce(&mut AnyKey)) -> Self {
+        let mut key = self.account.key().clone();
+        change(&mut key);
+        Self {
+            account: Account::from_address(self.account.address(), key),
+            ..self
+        }
+    }
+
+    pub fn with_identity_len(self, identity_len: usize) -> Self {
+        self.with_key(|key| key.identity_len = identity_len)
+    }
+
+    pub fn with_mutable_len(self, mutable_len: u16) -> Self {
+        self.with_key(|key| key.mutable_len = mutable_len)
+    }
+
+    pub fn with_update(self, update: Vec<u8>) -> Self {
+        Self { update, ..self }
+    }
+
+    /// The account at `vector`, which migrated to this key.
+    pub fn with_address(self, vector: Address) -> Self {
+        let key = self.account.key().clone();
+        Self {
+            account: Account::from_address(vector, key),
+            ..self
+        }
+    }
+
+    pub fn address(&self) -> Address {
+        self.account.address()
+    }
+
+    pub fn account(&self) -> &Account<AnyKey> {
+        &self.account
+    }
+
+    pub fn system_address(&self) -> Address {
+        self.account.system_address()
+    }
+
+    pub fn initialize(&self, payer: &Address) -> Vec<Instruction> {
+        self.account.initialize(payer)
+    }
+
+    /// The account at this signer's address moving to this signer's key.
+    pub fn migrate(&self, payer: &Address) -> Vec<Instruction> {
+        self.account.migrate(payer, self.account.key())
+    }
+
+    pub fn sign(&mut self, digest: &[u8; 32]) -> Result<Vec<u8>, SignError> {
+        (self.sign)(digest)
+    }
+
+    pub fn at(&mut self, nonce: [u8; 32]) -> Approval<'_> {
+        let sign = &mut self.sign;
+        (self.account.at(nonce, self.update.clone()))
+            .sign_with(move |digest| sign(digest.try_into()?))
+    }
+}
 
 // The address each verifier in `verifiers/` is built for.
 pub const ED25519: Address = Address::from_str_const("ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG");

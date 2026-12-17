@@ -20,12 +20,12 @@ import {
   execute,
   fetchNonceAccount,
   fetchVectorAccount,
-  initialize,
 } from "../src/index.js";
 import {
   RPC_URL,
   WS_URL,
   FEE_PAYER_SEED,
+  approve,
   ed25519Key,
   ethereumKey,
   falcon512Key,
@@ -61,7 +61,7 @@ describe("vector-multi", () => {
     await sendTx(
       connection,
       [
-        ...[ALICE, BOB, CAROL].flatMap((signer) => initialize(feePayer.publicKey, signer)),
+        ...[ALICE, BOB, CAROL].flatMap((signer) => signer.initialize(feePayer.publicKey)),
         ...[alice, bob].map((toPubkey) =>
           SystemProgram.transfer({ fromPubkey: feePayer.publicKey, toPubkey, lamports: 5_000_000 })
         )
@@ -99,13 +99,9 @@ describe("vector-multi", () => {
     const spend = await execute({
       // Alice over her nonce account.
       signers: [
-        {
-          signer: ALICE,
-          nonce: before[0],
-          nonceAccount: { address: nonceAccount.publicKey, nonce },
-        },
-        { signer: BOB, nonce: before[1] },
-        { signer: CAROL, nonce: before[2] },
+        { ...approve(ALICE, before[0]), nonceAccount: { address: nonceAccount.publicKey, nonce } },
+        approve(BOB, before[1]),
+        approve(CAROL, before[2]),
       ],
       feePayer: feePayer.publicKey,
       instructions: [
@@ -131,7 +127,7 @@ describe("vector-multi", () => {
 
   test("the vector closes its nonce account", async () => {
     const { instructions } = await execute({
-      signers: [{ signer: ALICE, nonce: await nonceOf(alice) }],
+      signers: [approve(ALICE, await nonceOf(alice))],
       feePayer: feePayer.publicKey,
       instructions: [
         createCloseNonceInstruction(alice, nonceAccount.publicKey, feePayer.publicKey),
@@ -147,16 +143,16 @@ describe("vector-multi", () => {
   // covers them. Ed25519, secp256k1 and Falcon-512 take about 300K.
   test("Falcon-512 with other signers: the compute limit is not signed", async () => {
     // A limit that is undefined is the default, not none: this would load no account.
-    await sendTx(connection, initialize(feePayer.publicKey, DAVE), [feePayer], {
+    await sendTx(connection, DAVE.initialize(feePayer.publicKey), [feePayer], {
       computeUnitLimit: undefined,
       loadedAccountsDataSizeLimit: undefined,
     });
     const before = await nonceOf(dave);
     const { instructions, nextNonce } = await execute({
       signers: [
-        { signer: ALICE, nonce: await nonceOf(alice) },
-        { signer: BOB, nonce: await nonceOf(bob) },
-        { signer: DAVE, nonce: before },
+        approve(ALICE, await nonceOf(alice)),
+        approve(BOB, await nonceOf(bob)),
+        approve(DAVE, before),
       ],
       feePayer: feePayer.publicKey,
       instructions: [],

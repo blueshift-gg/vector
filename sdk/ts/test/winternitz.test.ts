@@ -1,18 +1,18 @@
 import { expect, test } from "vitest";
 import { PublicKey } from "@solana/web3.js";
-import { createCloseInstruction, execute, initialize } from "../src/index.js";
-import { WINTERNITZ, winternitzIdentity, winternitzSigner } from "../src/schemes/winternitz.js";
+import { createCloseInstruction, execute, vector } from "../src/index.js";
+import { WINTERNITZ, winternitzIdentity, winternitz } from "../src/schemes/winternitz.js";
 
 // The address and the digest are as the Rust SDK makes them.
 test("Winternitz account and rotation digest match Rust", async () => {
   const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
   const nextKey = new Uint8Array(41).fill(7);
   const signature = new Uint8Array(849).fill(5);
-  const signer = winternitzSigner(publicKey, nextKey, () => signature);
+  const signer = vector(winternitz(publicKey));
   const [payer, receiver] = [8, 9].map((byte) => new PublicKey(new Uint8Array(32).fill(byte)));
   expect(signer.address.toBase58()).toBe("FW9iiCR12EJGH8kVdLiobJ4MZJKf35a7ZxbTYmKQtE4E");
 
-  const [create, ...more] = initialize(payer, signer);
+  const [create, ...more] = signer.initialize(payer);
   expect(more).toEqual([]);
   expect(create.keys[1].pubkey).toEqual(signer.address);
   // `mutable_len` 32: the update is the whole identity.
@@ -20,7 +20,7 @@ test("Winternitz account and rotation digest match Rust", async () => {
 
   const run = (validUntil?: bigint) =>
     execute({
-      signers: [{ signer, nonce: new Uint8Array(32).fill(255) }],
+      signers: [{ ...signer.at(new Uint8Array(32).fill(255), { nextKey }), sign: () => signature }],
       feePayer: payer,
       instructions: [createCloseInstruction(signer.address, receiver)],
       validUntil,

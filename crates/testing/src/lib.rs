@@ -1,7 +1,7 @@
 //! A test harness for a verifier of Vector accounts.
 //!
 //! It runs the Vector program and yours in Mollusk. Describe a key of your
-//! scheme as a [`Key`], and it takes the key through what every verifier has
+//! scheme as a [`Scheme`], and it takes the key through what every verifier has
 //! to support: an account is created, its advance lands, and through it the
 //! account withdraws, closes, and signs for another program; and what none
 //! may accept is refused. The helpers
@@ -38,20 +38,56 @@ use spl_token_interface::{
 use vector_interface::{split_update, MUTABLE_LEN};
 use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, find_system_pda,
-    find_vector_pda, prepare, Approval, Executed, Options, Prepared, VectorAccount, VectorSigner,
-    ID as PROGRAM_ID,
+    find_vector_pda, prepare, Account as Signer, Approval, Executed, Key, Options, Prepared,
+    SignError, VectorAccount, ID as PROGRAM_ID,
 };
+
+/// A key of any verifier, as the bytes it is made of: for a test that signs
+/// by hand, or badly. What it signs is the digest itself, and its signature
+/// is carried as given.
+#[derive(Clone)]
+pub struct AnyKey {
+    pub verifier: Address,
+    pub identity: Vec<u8>,
+    /// Of the identity once the verifier has added to it.
+    pub identity_len: usize,
+    pub signature_len: usize,
+    pub mutable_len: u16,
+}
+
+impl Key for AnyKey {
+    /// The update itself.
+    type Update = Vec<u8>;
+
+    fn verifier(&self) -> Address {
+        self.verifier
+    }
+    fn identity(&self) -> Vec<u8> {
+        self.identity.clone()
+    }
+    fn identity_len(&self) -> usize {
+        self.identity_len
+    }
+    fn mutable_len(&self) -> u16 {
+        self.mutable_len
+    }
+    fn update(&self, update: &Vec<u8>) -> Vec<u8> {
+        update.clone()
+    }
+    fn signature_len(&self) -> usize {
+        self.signature_len
+    }
+    fn message(&self, digest: &[u8; 32]) -> Vec<u8> {
+        digest.to_vec()
+    }
+}
 
 /// The `Passthrough` that runs `instructions` as the accounts of `signers`, to
 /// change before they sign it: pass it as one of [`Options::after`].
-pub fn passthrough(signers: &[Approval], instructions: &[Instruction]) -> Instruction {
+pub fn passthrough(signers: &mut [Approval], instructions: &[Instruction]) -> Instruction {
     let payer = Address::new_unique();
-    let prepared = prepare(signers, &payer, instructions, &Options::default()).unwrap();
-    prepared
-        .finish(&vec![[]; signers.len()])
-        .unwrap()
-        .pop()
-        .unwrap()
+    let executed = execute(signers, &payer, instructions, &Options::default()).unwrap();
+    executed.instructions.into_iter().last().unwrap()
 }
 
 /// The transaction that runs `instructions` as the account of `verifier` and
@@ -67,12 +103,16 @@ pub fn unsigned(
     nonce: [u8; 32],
     instructions: &[Instruction],
 ) -> Prepared {
-    let mut signer =
-        VectorSigner::new(*verifier, identity, signature_len, |_| Err("no key".into()))
-            .with_update(update.to_vec());
+    let key = AnyKey {
+        verifier: *verifier,
+        identity: identity.to_vec(),
+        identity_len: identity.len(),
+        signature_len,
+        mutable_len: 0,
+    };
     let payer = Address::new_unique();
     prepare(
-        &[signer.at(nonce)],
+        &[Signer::new(key).at(nonce, update.to_vec())],
         &payer,
         instructions,
         &Options::default(),
@@ -98,7 +138,7 @@ pub fn load_vector(mollusk: &mut Mollusk) {
 
 /// The verifier of a signer's account, its `mutable_len` (u16 LE), and the
 /// key it is created with.
-fn created_with(signer: &VectorSigner) -> (Address, [u8; 2], Vec<u8>) {
+fn created_with<K: Key>(signer: &Signer<K>) -> (Address, [u8; 2], Vec<u8>) {
     let initialize = &signer.initialize(&Address::default())[0];
     let (mutable_len, key) = initialize.data[1..].split_first_chunk().unwrap();
     (initialize.accounts[3].pubkey, *mutable_len, key.to_vec())
@@ -106,12 +146,12 @@ fn created_with(signer: &VectorSigner) -> (Address, [u8; 2], Vec<u8>) {
 
 /// What the account of `signer` holds after its header once it is complete:
 /// the key, and what its verifier adds.
-pub fn stored(mollusk: Mollusk, signer: &VectorSigner) -> Vec<u8> {
+pub fn stored<K: Key>(mollusk: Mollusk, signer: &Signer<K>) -> Vec<u8> {
     created(mollusk, signer).0.data[VectorAccount::HEADER_LEN..].to_vec()
 }
 
 /// The account of `signer` once it is complete, and what that cost.
-fn created(mut mollusk: Mollusk, signer: &VectorSigner) -> (Account, u64) {
+fn created<K: Key>(mut mollusk: Mollusk, signer: &Signer<K>) -> (Account, u64) {
     mollusk.compute_budget.compute_unit_limit = 1_400_000;
     let (verifier, ..) = created_with(signer);
     let (system_program, system_program_account) = keyed_account_for_system_program();
@@ -237,29 +277,43 @@ fn advanced(account: &Account, executed: &Executed) -> Vec<u8> {
 
 /// A key of the scheme under test, for the scenarios every verifier has to
 /// support.
-pub struct Key<'a> {
+pub struct Scheme<'a, K: Key, S> {
     /// What the lines that print compute units call the scheme.
     pub name: &'a str,
     /// The key, as its SDK makes it for a client.
-    pub signer: VectorSigner<'a>,
+    pub key: K,
+    /// The update each transaction it signs names.
+    pub update: K::Update,
+    /// Its private key's signature of a message.
+    pub sign: S,
     /// A fresh Mollusk with Vector and the verifier loaded.
     pub mollusk: fn() -> Mollusk,
 }
 
-impl Key<'_> {
+impl<K, S> Scheme<'_, K, S>
+where
+    K: Key + Clone + Send + Sync + 'static,
+    K::Update: Clone,
+    S: FnMut(&[u8]) -> Result<Vec<u8>, SignError>,
+{
+    /// The account of the key.
+    fn signer(&self) -> Signer<K> {
+        Signer::new(self.key.clone())
+    }
+
     /// The key's vector account at `NONCE`, holding `extra` above its rent,
     /// and a mollusk with room for any scheme.
     fn vector(&self, extra: u64) -> (Mollusk, Address, Account) {
         let mut mollusk = (self.mollusk)();
         mollusk.compute_budget.compute_unit_limit = 1_400_000;
-        let (verifier, mutable_len, identity) = created_with(&self.signer);
-        let stored = stored((self.mollusk)(), &self.signer);
+        let (verifier, mutable_len, identity) = created_with(&self.signer());
+        let stored = stored((self.mollusk)(), &self.signer());
         let rent = mollusk.sysvars.rent.minimum_balance(account_len(&stored));
         let account = with_mutable_len(
             build_vector_account(NONCE, &verifier, &identity, rent + extra, &stored),
             u16::from_le_bytes(mutable_len),
         );
-        (mollusk, self.signer.address(), account)
+        (mollusk, self.signer().address(), account)
     }
 
     /// Run `instructions` as the account at `NONCE`, then `after`.
@@ -269,7 +323,8 @@ impl Key<'_> {
             ..Options::default()
         };
         let payer = Address::new_unique();
-        execute(&mut [self.signer.at(NONCE)], &payer, instructions, &options).unwrap()
+        let approval = (self.signer().at(NONCE, self.update.clone())).sign_with(&mut self.sign);
+        execute(&mut [approval], &payer, instructions, &options).unwrap()
     }
 
     /// `Initialize` creates the account at the address of the verifier and
@@ -279,8 +334,8 @@ impl Key<'_> {
     /// whoever creates the account cannot make a key that changes keep still,
     /// or the reverse.
     pub fn initialize(self) {
-        let (verifier, mutable_len, identity) = created_with(&self.signer);
-        let (account, units) = created((self.mollusk)(), &self.signer);
+        let (verifier, mutable_len, identity) = created_with(&self.signer());
+        let (account, units) = created((self.mollusk)(), &self.signer());
         assert_eq!(account.owner, PROGRAM_ID);
         assert_ne!(account.data[..32], [0; 32]);
         assert_eq!(&account.data[64..96], verifier.as_ref());
@@ -292,11 +347,11 @@ impl Key<'_> {
         mollusk.compute_budget.compute_unit_limit = 1_400_000;
         let (system_program, system_program_account) = keyed_account_for_system_program();
         let payer = Address::new_unique();
-        let mut initialize = self.signer.initialize(&payer).swap_remove(0);
+        let mut initialize = self.signer().initialize(&payer).swap_remove(0);
         initialize.data[1] ^= 1;
         let accounts = [
             (payer, Account::new(10_000_000_000, 0, &system_program)),
-            (self.signer.address(), Account::default()),
+            (self.signer().address(), Account::default()),
             (system_program, system_program_account),
             (verifier, create_program_account_loader_v3(&verifier)),
         ];

@@ -9,7 +9,7 @@
 import { PublicKey } from "@solana/web3.js";
 
 import { view } from "../bytes.js";
-import { signed, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
+import { verifierKey, type Key } from "../signer.js";
 
 /** Length of the wire public key: a header byte, then 512 coefficients of 14 bits. */
 export const FALCON512_PUBLIC_KEY_LEN = 897;
@@ -74,19 +74,17 @@ export function falcon512Identity(wirePubkey: Uint8Array): Uint8Array {
 }
 
 /**
- * The signer of an 897-byte wire public key. `sign` signs the bytes it is
- * given: the compressed detached signature, padded or not.
+ * An 897-byte wire public key. Its signature is the compressed detached
+ * signature of the message, padded or not.
  */
-export function falcon512Signer(publicKey: Uint8Array, sign: SignBytes): VectorSigner {
-  return vectorSigner({
+export function falcon512(publicKey: Uint8Array): Key {
+  return verifierKey({
     verifier: FALCON512,
     signatureLength: FALCON512_SIGNATURE_LEN,
     identity: falcon512Identity(publicKey),
-    sign: async (digest) => {
-      const detached = await sign(signed(digest));
-      if (detached.length > FALCON512_SIGNATURE_LEN) {
-        throw new Error("The signature is longer than the verifier reads");
-      }
+    // Padded with zeros; one longer is left long, and refused.
+    encode: (detached) => {
+      if (detached.length > FALCON512_SIGNATURE_LEN) return detached;
       const signature = new Uint8Array(FALCON512_SIGNATURE_LEN);
       signature.set(detached);
       return signature;

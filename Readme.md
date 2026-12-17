@@ -47,21 +47,22 @@ A key that changes as it signs carries an update in its `Verify`: the hash of th
 Three calls: name a key, create its account, act as it. This sends SOL from an account that an Ethereum wallet controls:
 
 ```ts
-import { createWithdrawInstruction, execute, fetchVectorAccount, initialize } from "@blueshift-gg/vector";
-import { eip191Signer } from "@blueshift-gg/vector/eip191";
+import { createWithdrawInstruction, execute, fetchVectorAccount, vector } from "@blueshift-gg/vector";
+import { eip191 } from "@blueshift-gg/vector/eip191";
 
-// A public key, and whatever signs for it: a wallet, a device, a server.
-const signer = eip191Signer(ethAddress, (bytes) => wallet.personalSign(bytes));
+// A public key. No private key comes in.
+const account = vector(eip191(ethAddress));
 
 // Once. Anyone can pay for it.
-await send(initialize(feePayer, signer));
+await send(account.initialize(feePayer));
 
-// Any instructions, with the account as their signer.
-const { nonce } = await fetchVectorAccount(connection, signer.address);
+// Any instructions, with the account as their signer, signed by whatever
+// holds the key: a wallet, a device, a server.
+const { nonce } = await fetchVectorAccount(connection, account.address);
 const { instructions, nextNonce } = await execute({
-  signers: [{ signer, nonce }],
+  signers: [{ ...account.at(nonce), sign: (message) => wallet.personalSign(message) }],
   feePayer,
-  instructions: [createWithdrawInstruction(signer.address, receiver, 1_000_000n)],
+  instructions: [createWithdrawInstruction(account.address, receiver, 1_000_000n)],
   validUntil: slot + 150,
 });
 await send(instructions);
@@ -70,13 +71,13 @@ await send(instructions);
 The same in Rust, with an Ed25519 key:
 
 ```rust
-use vector_signer::{create_withdraw_instruction, execute, Options};
+use vector_signer::{create_withdraw_instruction, execute, Account, Options};
 
-let mut signer = vector_ed25519::signer(&public_key, |bytes| Ok(key.sign(bytes).to_bytes()));
-let withdraw = create_withdraw_instruction(&signer.address(), &receiver, 1_000_000);
+let account = Account::new(vector_ed25519::Ed25519::new(public_key));
+let withdraw = create_withdraw_instruction(&account.address(), &receiver, 1_000_000);
 
 let executed = execute(
-    &mut [signer.at(nonce)],
+    &mut [account.at(nonce, ()).sign_with(|message| Ok(key.sign(message).to_bytes().to_vec()))],
     &fee_payer,
     &[withdraw],
     &Options { valid_until: Some(slot + 150), ..Options::default() },
@@ -85,14 +86,15 @@ let executed = execute(
 
 The code doesn't change with the key:
 
-- **Swap the signer, keep the code.** A `VectorSigner` is a verifier's address, a public key and a function that signs. Every verifier's SDK makes one, and so can you, for a verifier of your own (`vectorSigner` / `VectorSigner::new`).
-- **Any program's instructions.** Build them with the account's address as the signer and pass them in. For a System transfer, use its system address (`signer.systemAddress` / `signer.system_address()`).
+- **Swap the key, keep the code.** A `Key` is a verifier's address and a public key. Every verifier's SDK makes one, and so can you, for a verifier of your own (`verifierKey` / `impl Key`). The private key only signs the bytes it is given.
+- **A key that changes as it signs** names its update when it signs: `account.at(nonce, { leaf })` for XMSS, `account.at(nonce, { nextKey })` for Winternitz.
+- **Any program's instructions.** Build them with the account's address as the signer and pass them in. For a System transfer, use its system address (`account.systemAddress` / `account.system_address()`).
 - **Several signers** are several entries in `signers`, of any schemes. They all sign the one transaction.
 - **Always set `validUntil`.** Without one, a transaction that failed can be sent again by anyone who saw it. One-time keys (Winternitz, XMSS) are the exception: read their Readmes first.
 - **Cancel a signature** by moving the nonce: an `execute` with no instructions, sent alone.
 - **It never sends, and never sees a private key.** You get instructions back, to send in any transaction in that order. `nextNonce` signs the transaction after it before this one lands.
-- **Nothing is signed until everything checks out:** the keys, the nonces, a signer listed twice, the limits. A one-time key is never spent on a transaction that can't be built.
-- **Keys on separate machines** use the two halves of `execute`. Everyone calls `prepare` with the same arguments and signs its `digest`; whoever has all the signatures calls `finish`.
+- **Nothing is signed until everything checks out:** the keys, the nonces, a signer listed twice, the limits, the size of the transaction. A signature of the wrong length stops the signing. A one-time key signs last, and is never spent on a transaction that can't be built.
+- **Keys on separate machines** use the two halves of `execute`. Everyone calls `prepare` with the same arguments, and each key signs its entry of `messages`; whoever has all the signatures calls `finish`.
 
 Other languages can generate a client from [`idl.json`](idl.json).
 
@@ -101,11 +103,18 @@ Other languages can generate a client from [`idl.json`](idl.json).
 An account can migrate to another key, of any verifier: Ed25519 today, post-quantum tomorrow. Its address, its system address and everything they hold or control stay.
 
 ```ts
-import { atAddress, execute, migrate } from "@blueshift-gg/vector";
+import { execute, vector } from "@blueshift-gg/vector";
+import { mldsa44 } from "@blueshift-gg/vector/mldsa44";
 
-const next = atAddress(signer.address, mldsa44Signer(publicKey, sign));
-const [first, ...after] = migrate(feePayer, next);
-const { instructions } = await execute({ signers: [{ signer, nonce }], feePayer, instructions: [first], after });
+const [first, ...after] = account.migrate(feePayer, mldsa44(publicKey));
+const { instructions } = await execute({
+  signers: [{ ...account.at(nonce), sign }],
+  feePayer,
+  instructions: [first],
+  after,
+});
+// From then on, the new key at the same address.
+const migrated = vector(mldsa44(publicKey), account.address);
 ```
 
 `Migrate` is `Initialize` for an account that exists, signed by its current key. A key that its verifier prepares onchain can take several transactions (MAYO-2 does): send the rest of `after` in later ones. Until the last, nothing acts for the account, and anyone can send them.
@@ -113,7 +122,7 @@ const { instructions } = await execute({ signers: [{ signer, nonce }], feePayer,
 - **The new key doesn't sign.** Make sure that you can sign with it first: an account whose key is lost is lost.
 - **Migrate before the old key is broken.** Whoever can sign with it can migrate the account too.
 - **Don't close a migrated account that still owns anything.** Its address can be created again, with its first key.
-- **Keep the address.** It is no longer the one the new key derives, so name it with `atAddress` / `with_address`.
+- **Keep the address.** It is no longer the one the new key derives, so name it: `vector(key, address)` / `Account::from_address(address, key)`.
 
 ## Verifiers
 

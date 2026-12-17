@@ -3,15 +3,14 @@
 
 use std::cell::RefCell;
 
+use crate::keys::VectorSigner;
 use ed25519_dalek::SigningKey;
 use mollusk_svm::{program::keyed_account_for_system_program, result::Check, Mollusk};
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_system_interface::instruction::transfer;
-use vector_signer::{
-    create_withdraw_instruction, execute, prepare, Approval, Options, VectorSigner,
-};
+use vector_signer::{create_withdraw_instruction, execute, prepare, Approval, Options};
 
 use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
 use crate::keys::{ed25519, ed25519_pubkey, ED25519};
@@ -116,8 +115,8 @@ fn nothing_to_run_moves_the_nonce() {
 }
 
 /// A one-time key is spent by signing. A key that rotates signs after every
-/// other signer, and not at all if one refuses or the transaction can't be
-/// built.
+/// other signer, and not at all if one refuses, signs at another length, or
+/// the transaction can't be built or sent.
 #[test]
 fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     let asked = RefCell::new(vec![]);
@@ -163,12 +162,28 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     let mut same = fake("once", true, false);
     run(&mut [once.at(NONCE), same.at(NONCE)], &[]).unwrap_err();
     run(&mut [once.at([0; 32])], &[]).unwrap_err();
-    let unfinished = Approval {
-        nonce_account: Some((payer, [0; 32])),
-        ..once.at(NONCE)
-    };
+    let mut unfinished = once.at(NONCE);
+    unfinished.nonce_account = Some((payer, [0; 32]));
     run(&mut [unfinished], &[]).unwrap_err();
     assert!(asked.borrow().is_empty());
+
+    // Too big for a V1 transaction once every signature is in.
+    let mut big = VectorSigner::new(ED25519, b"big", 4_096, |_| unreachable!());
+    let error = run(&mut [once.at(NONCE), big.at(NONCE)], &[]).unwrap_err();
+    assert!(
+        error.contains("over the 4096 of a V1 transaction"),
+        "{error}"
+    );
+    assert!(asked.borrow().is_empty());
+
+    // A signature of another length than the digest covers stops the
+    // signing before the one-time key.
+    let mut short = VectorSigner::new(ED25519, b"short", 64, |_| {
+        asked.borrow_mut().push("short");
+        Ok(vec![0; 63])
+    });
+    run(&mut [once.at(NONCE), short.at(NONCE)], &[]).unwrap_err();
+    assert_eq!(*asked.borrow(), ["short"]);
 }
 
 /// Two keys on two machines: each prepares the transaction, with a signer for

@@ -2,6 +2,7 @@
 //! verifier and this transaction. It checks no signature itself, so each test
 //! here is a way to have it take another.
 
+use crate::keys::VectorSigner;
 use ed25519_dalek::{Signer, SigningKey};
 use mollusk_svm::{
     program::keyed_account_for_system_program,
@@ -14,7 +15,7 @@ use solana_program_error::ProgramError;
 use solana_system_interface::instruction::transfer;
 use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, find_vector_pda, Options,
-    VectorAccount, VectorError, VectorSigner,
+    VectorAccount, VectorError,
 };
 
 use crate::common::{
@@ -52,7 +53,7 @@ impl World {
     }
 
     fn passthrough(&self, instruction: Instruction) -> Instruction {
-        passthrough(&[ed25519(&self.key).at(NONCE)], &[instruction])
+        passthrough(&mut [ed25519(&self.key).at(NONCE)], &[instruction])
     }
 
     fn close(&self) -> Instruction {

@@ -2,6 +2,7 @@
 //! `Initialize` until it is complete. The address stays, and only the new key
 //! acts.
 
+use crate::keys::VectorSigner;
 use ed25519_dalek::SigningKey;
 use fips204::{
     ml_dsa_44,
@@ -17,7 +18,7 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use vector_signer::{
-    create_withdraw_instruction, execute, signed, Options, VectorAccount, VectorError, VectorSigner,
+    create_withdraw_instruction, execute, signed, Options, VectorAccount, VectorError,
 };
 
 use crate::common::{at, build_vector_account, process_transaction, NONCE};
@@ -159,7 +160,7 @@ fn an_ed25519_account_migrates_to_mldsa44_and_keeps_its_address() {
         account.data[106..108],
         (MLDSA44_PUBLIC_KEY_LEN as u16).to_le_bytes()
     );
-    let fresh = crate::common::stored(at(5), &mldsa44(2));
+    let fresh = crate::common::stored(at(5), mldsa44(2).account());
     assert_eq!(account.data[HEADER..], fresh);
 
     // The address is the one the old key named, and only the new key acts.
