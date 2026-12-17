@@ -41,7 +41,7 @@ export enum VectorError {
 
 /**
  * The account header: `nonce[32] || seed[32] || verifier[32] || created[8] ||
- * bump[1] || system_bump[1] || key_len[2] || pad[4]`. The seed is the SHA-256
+ * bump[1] || system_bump[1] || key_len[2] || mutable_len[2] || awaits_key[1] || pad[1]`. The seed is the SHA-256
  * of the verifier and the identity the account was created with; `created` is
  * the slot it was created or last migrated in. The identity follows: the key, and whatever
  * its verifier added to it. Until `initialize` has all of that, the nonce is

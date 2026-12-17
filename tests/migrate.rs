@@ -1,32 +1,40 @@
-//! An account migrates to another key, of any verifier: `Migrate`, and
-//! `Initialize` until it is complete. The address stays, and only the new key
-//! acts.
+//! An account migrates to another key, of any verifier: `Migrate`, which
+//! names it by its hash, then `Initialize` of it until it is complete. The
+//! address stays, and only the new key acts.
 
 use crate::keys::Owner;
+use crate::rotation::fill;
 use ed25519_dalek::SigningKey;
 use fips204::{
     ml_dsa_44,
     traits::{SerDes, Signer},
 };
+use k256::ecdsa::{Signature as Secp256k1Signature, SigningKey as Secp256k1SigningKey};
 use mollusk_svm::{
     program::{create_program_account_loader_v3, keyed_account_for_system_program},
     result::types::TransactionProgramResult::{self, Failure, Success},
     Mollusk,
 };
+use pqcrypto_falcon::falcon512;
+use pqcrypto_traits::sign::{DetachedSignature, PublicKey as _};
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use vector_signer::{
-    create_withdraw_instruction, execute, signed, Options, VectorAccount, VectorError,
+    create_withdraw_instruction, execute, signed, signed_hash, Options, VectorAccount, VectorError,
 };
 use vector_testing::AnyKey;
 
-use crate::common::{at, build_vector_account, process_transaction, NONCE};
-use crate::keys::{
-    ed25519, ed25519_pubkey, signature_len, ED25519, MLDSA44, MLDSA44_IDENTITY_LEN,
-    MLDSA44_PUBLIC_KEY_LEN,
+use crate::common::{
+    at, build_vector_account, process_transaction, stored, with_mutable_len, NONCE,
 };
+use crate::keys::{
+    any_key, ed25519, ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity,
+    secp256k1_compressed_pubkey, signature_len, winternitz, xmss, ED25519, EIP191, FALCON512,
+    MLDSA44, MLDSA44_IDENTITY_LEN, MLDSA44_PUBLIC_KEY_LEN, SECP256K1, WINTERNITZ, XMSS,
+};
+use crate::schemes::SCHEMES;
 
 const HEADER: usize = VectorAccount::HEADER_LEN;
 const FUNDS: u64 = 10_000_000_000;
@@ -46,13 +54,76 @@ fn mldsa44(seed: u8) -> Owner<'static> {
     })
 }
 
+/// A new key of `verifier`, from `seed`, and what signs with it. A
+/// Winternitz or XMSS key signs once here.
+fn owner(verifier: Address, seed: u8) -> Owner<'static> {
+    let mut state = u64::from(seed);
+    match verifier {
+        ED25519 => ed25519(&SigningKey::from_bytes(&[seed; 32])),
+        MLDSA44 => mldsa44(seed),
+        FALCON512 => {
+            let (public, secret) = falcon512::keypair();
+            let identity = falcon512_identity(public.as_bytes().try_into().unwrap());
+            Owner::new(any_key(FALCON512, &identity), move |digest| {
+                let mut signature = falcon512::detached_sign(&signed(digest), &secret)
+                    .as_bytes()
+                    .to_vec();
+                signature.resize(signature_len(&FALCON512), 0);
+                Ok(signature)
+            })
+        }
+        SECP256K1 => {
+            let key = Secp256k1SigningKey::from_slice(&[seed; 32]).unwrap();
+            let identity = secp256k1_compressed_pubkey(&key);
+            Owner::new(any_key(SECP256K1, &identity), move |digest| {
+                let signature: Secp256k1Signature =
+                    k256::ecdsa::signature::hazmat::PrehashSigner::sign_prehash(
+                        &key,
+                        &signed_hash(digest),
+                    )?;
+                Ok(signature.to_bytes().to_vec())
+            })
+        }
+        EIP191 => {
+            let key = Secp256k1SigningKey::from_slice(&[seed; 32]).unwrap();
+            let identity = eip191_eth_address(&key);
+            Owner::new(any_key(EIP191, &identity), move |digest| {
+                let (signature, recovery) =
+                    key.sign_prehash_recoverable(&eip191_envelope_hash(digest))?;
+                Ok([&signature.to_bytes()[..], &[recovery.to_byte()]].concat())
+            })
+        }
+        WINTERNITZ => {
+            let key = solana_winternitz::hazmat::SecretKey::generate(fill(&mut state)).unwrap();
+            let next = solana_winternitz::hazmat::SecretKey::generate(fill(&mut state)).unwrap();
+            let public = key.verifying_key().to_bytes();
+            winternitz(&public, &next.verifying_key().to_bytes(), move |digest| {
+                Ok(key
+                    .sign_at(0, digest, fill(&mut state))?
+                    .as_bytes()
+                    .to_vec())
+            })
+        }
+        XMSS => {
+            let key = solana_xmss::hazmat::SecretKey::generate(fill(&mut state)).unwrap();
+            xmss(&key.verifying_key().to_bytes(), 0, move |digest| {
+                Ok(key
+                    .sign_at(0, digest, fill(&mut state))?
+                    .as_bytes()
+                    .to_vec())
+            })
+        }
+        _ => unreachable!("no verifier of these tests"),
+    }
+}
+
 /// `owner`'s key, at the account at `vector`, which migrates to it.
 fn at_vector(mut owner: Owner<'_>, vector: Address) -> Owner<'_> {
     owner.account = vector_signer::Account::from_address(vector, owner.account.key().clone());
     owner
 }
 
-/// The account of an Ed25519 key at [`NONCE`], and what a migration needs.
+/// The account of a key at [`NONCE`], and what a migration needs.
 struct World {
     mollusk: Mollusk,
     payer: Address,
@@ -63,26 +134,41 @@ struct World {
 
 impl World {
     fn new(key: &SigningKey) -> Self {
+        Self::of(&ed25519(key), 5_000_000)
+    }
+
+    /// The account of `owner`'s key, holding `lamports`.
+    fn of(owner: &Owner, lamports: u64) -> Self {
         let mut mollusk = at(5);
         mollusk.compute_budget.compute_unit_limit = 1_400_000;
         let [payer, receiver] = [(); 2].map(|()| Address::new_unique());
-        let vector = ed25519(key).account.address();
-        let identity = ed25519_pubkey(key);
-        let account = build_vector_account(NONCE, &ED25519, &identity, 5_000_000, &identity);
-        let program = |id| (id, create_program_account_loader_v3(&id));
+        let key = owner.account.key();
+        let vector = owner.account.address();
+        let account = with_mutable_len(
+            build_vector_account(
+                NONCE,
+                &key.verifier,
+                &key.identity,
+                lamports,
+                &stored(at(5), &owner.account),
+            ),
+            key.mutable_len,
+        );
+        let mut accounts = vec![
+            (vector, account),
+            (payer, Account::new(FUNDS, 0, &Address::default())),
+            (receiver, Account::new(FUNDS, 0, &Address::default())),
+            keyed_account_for_system_program(),
+        ];
+        for (_, verifier) in SCHEMES {
+            accounts.push((verifier, create_program_account_loader_v3(&verifier)));
+        }
         Self {
             mollusk,
             payer,
             receiver,
             vector,
-            accounts: vec![
-                (vector, account),
-                (payer, Account::new(FUNDS, 0, &Address::default())),
-                (receiver, Account::new(FUNDS, 0, &Address::default())),
-                keyed_account_for_system_program(),
-                program(ED25519),
-                program(MLDSA44),
-            ],
+            accounts,
         }
     }
 
@@ -219,7 +305,7 @@ fn a_migration_without_the_current_keys_signature_is_refused() {
         .account
         .migrate(&world.payer, new.account.key())
         .remove(0);
-    unsigned.accounts[1].is_signer = false;
+    unsigned.accounts[0].is_signer = false;
     assert_eq!(
         world.send(&[unsigned]),
         Failure(0, ProgramError::MissingRequiredSignature)
@@ -235,8 +321,9 @@ fn a_migration_without_the_current_keys_signature_is_refused() {
     assert_eq!(world.accounts, accounts);
 }
 
-/// A key its verifier cannot expand fails the whole transaction, so the
-/// account keeps the key it had. So does one that carries more than the key.
+/// A key its verifier cannot expand fails the whole transaction that names
+/// and gives it, so the account keeps the key it had. So does one that
+/// carries more than the key.
 #[test]
 fn a_migration_to_a_key_of_another_length_leaves_the_account() {
     let key = SigningKey::from_bytes(&[1; 32]);
@@ -248,7 +335,7 @@ fn a_migration_to_a_key_of_another_length_leaves_the_account() {
         let migrate = world.migrate(&mut ed25519(&key), &new);
         assert_eq!(
             world.send(&migrate),
-            Failure(2, ProgramError::InvalidAccountData)
+            Failure(3, ProgramError::InvalidAccountData)
         );
     }
     assert_eq!(world.accounts, accounts);
@@ -267,28 +354,24 @@ fn an_account_back_at_its_first_key_takes_nothing_signed_before() {
 
     let there = world.migrate(&mut old, &new);
     assert_eq!(world.send(&there), Success);
-    // It shrinks, and the rent it no longer needs is withdrawn with it.
-    let rent = |len| world.mollusk.sysvars.rent.minimum_balance(len);
-    let kept = rent(HEADER + ed25519_pubkey(&key).len());
-    let spare = world.account().lamports - kept;
-    let back = world.run(
-        &mut new,
-        &[
-            old.account
-                .migrate(&world.payer, old.account.key())
-                .remove(0),
-            create_withdraw_instruction(&world.vector, &world.receiver, spare),
-        ],
-        &[],
-    );
+    let back = world.migrate(&mut new, &at_vector(ed25519(&key), world.vector));
     assert_eq!(
         world.send(&back),
         Failure(2, VectorError::FreshVector.into())
     );
     world.mollusk.warp_to_slot(6);
     assert_eq!(world.send(&back), Success);
-
     assert_eq!(world.account().data[HEADER..], ed25519_pubkey(&key));
+
+    // It shrank, and its key withdraws the rent it no longer needs.
+    let kept = (world.mollusk.sysvars.rent).minimum_balance(HEADER + ed25519_pubkey(&key).len());
+    let spare = create_withdraw_instruction(
+        &world.vector,
+        &world.receiver,
+        world.account().lamports - kept,
+    );
+    let spare = world.run(&mut old, &[spare], &[]);
+    assert_eq!(world.send(&spare), Success);
     assert_eq!(world.account().lamports, kept);
     world.accounts[0].1.lamports += 1;
     for replay in [&before, &there, &back] {
@@ -296,4 +379,35 @@ fn an_account_back_at_its_first_key_takes_nothing_signed_before() {
     }
     let withdraw = world.withdraw(&mut old);
     assert_eq!(world.send(&withdraw), Success);
+}
+
+/// Every key migrates to every key, ML-DSA-44 to ML-DSA-44 too: the
+/// `Migrate` that the current key signs fits in a transaction, and the new
+/// key's `Initialize` follow, each in its own. Then the account holds what a
+/// new account of the new key would, and that key acts for it.
+#[test]
+fn every_key_migrates_to_every_key() {
+    for (i, (from, from_verifier)) in SCHEMES.into_iter().enumerate() {
+        for (j, (to, to_verifier)) in SCHEMES.into_iter().enumerate() {
+            let mut old = owner(from_verifier, 1 + i as u8);
+            let mut world = World::of(&old, 1_000_000_000);
+            let mut new = at_vector(owner(to_verifier, 10 + j as u8), world.vector);
+            let calls = new.account.migrate(&world.payer, new.account.key());
+
+            let migrate = world.run(&mut old, &calls[..1], &[]);
+            assert_eq!(world.send(&migrate), Success, "{from} to {to}");
+            for initialize in &calls[1..] {
+                assert_eq!(world.nonce(), [0; 32], "{from} to {to}");
+                let sent = world.send(std::slice::from_ref(initialize));
+                assert_eq!(sent, Success, "{from} to {to}");
+            }
+            let fresh = vector_signer::Account::new(new.account.key().clone());
+            let fresh = stored(at(5), &fresh);
+            assert_eq!(world.account().data[HEADER..], fresh, "{from} to {to}");
+
+            let withdraw = world.withdraw(&mut new);
+            world.accounts[0].1.lamports += 1;
+            assert_eq!(world.send(&withdraw), Success, "{from} to {to}");
+        }
+    }
 }

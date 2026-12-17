@@ -147,20 +147,35 @@ impl<K: Key> Account<K> {
         create(payer, &self.address, &*self.key)
     }
 
-    /// Move the account to `key`: [`initialize`](Self::initialize) of it, but
-    /// the first instruction is a `Migrate`, which the account signs. Run that
-    /// one through [`execute`](crate::execute), as the current key. The later
-    /// ones, if any, go after it ([`Options::after`](crate::Options)) or in
-    /// other transactions. Then [`from_address`](Self::from_address) of this
-    /// address is the account.
+    /// Move the account to `key`: a `Migrate`, which names it by its hash and
+    /// which the account signs, then [`initialize`](Self::initialize) of `key`
+    /// at this address. Run the first through [`execute`](crate::execute), as
+    /// the current key. The others go after it
+    /// ([`Options::after`](crate::Options)) or in other transactions, sent by
+    /// anyone. Then [`from_address`](Self::from_address) of this address is
+    /// the account.
     ///
-    /// `key` does not sign here, so make sure that it can: an account whose
-    /// key is lost is lost.
+    /// `key` does not sign here, so make sure that it can, and keep its bytes
+    /// until the last lands: an account whose key is lost is lost.
     pub fn migrate(&self, payer: &Address, key: &impl Key) -> Vec<Instruction> {
-        let mut instructions = create(payer, &self.address, key);
-        instructions[0].data[0] = VectorInstruction::Migrate as u8;
-        instructions[0].accounts[1].is_signer = true;
-        instructions
+        let key_hash = Sha256::new()
+            .chain_update(key.verifier())
+            .chain_update(key.identity())
+            .finalize();
+        let migrate = Instruction {
+            program_id: ID,
+            accounts: vec![
+                AccountMeta::new(self.address, true),
+                AccountMeta::new_readonly(key.verifier(), false),
+            ],
+            data: [
+                &[VectorInstruction::Migrate as u8][..],
+                &key.mutable_len().to_le_bytes(),
+                &key_hash,
+            ]
+            .concat(),
+        };
+        [vec![migrate], create(payer, &self.address, key)].concat()
     }
 
     /// Sign at `nonce`, the account's, with the update `update` names: `()`

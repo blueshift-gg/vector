@@ -62,8 +62,9 @@ pub enum VectorInstruction {
     )]
     Passthrough,
 
-    /// Create the account of a verifier and a key. For a verifier that adds
-    /// to the key, call it again without the key until the nonce is not zero.
+    /// Create the account of a verifier and a key, or give an account the key
+    /// `Migrate` named. For a verifier that adds to the key, call it again
+    /// without the key until the nonce is not zero.
     #[cfg_attr(
         feature = "idl",
         codama(account(name = "payer", signer, writable, default_value = payer)),
@@ -110,20 +111,18 @@ pub enum VectorInstruction {
     )]
     CloseNonce,
 
-    /// `Initialize` for an account that exists: give it another verifier and
-    /// key, and keep its address. Runs in a `Passthrough`. For a verifier that
-    /// adds to the key, `Initialize` continues it, without the key.
+    /// Name another verifier and key for an account that exists, by their
+    /// hash, and keep its address. Runs in a `Passthrough`. `Initialize` with
+    /// that key, sent by anyone, then gives the account the key.
     #[cfg_attr(
         feature = "idl",
-        codama(account(name = "payer", signer, writable, default_value = payer)),
         codama(account(name = "vector", signer, writable)),
-        codama(account(name = "system_program", default_value = program("system"))),
         codama(account(
             name = "verifier",
             docs = "The program that checks the new key's signatures"
         )),
         codama(argument("mutable_len", number(u16))),
-        codama(argument("key", bytes))
+        codama(argument("key_hash", fixed_size(bytes, 32), docs = "SHA256(verifier || key)"))
     )]
     Migrate,
 }

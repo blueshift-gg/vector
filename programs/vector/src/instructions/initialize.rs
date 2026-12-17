@@ -28,8 +28,8 @@ use crate::{
 /// nothing. Until then the account's nonce is zero, so
 /// nothing acts for it (see [`VectorAccount::is_initialized`]).
 ///
-/// It continues an account that `Migrate` gave another key in the same way,
-/// without the key.
+/// It gives an account that `Migrate` named another key that key, the one
+/// whose `SHA256(verifier || key)` it holds, and completes it in the same way.
 ///
 /// Idempotent: the calls that register a key land whoever sent some first, and
 /// one on a complete account changes nothing. Another verifier or another key
@@ -59,7 +59,7 @@ use crate::{
 /// Account Checks:
 /// - Vector: at the address derived from the verifier and the key, or
 ///   holding this verifier and `mutable_len` and, if a key is given, created
-///   with it. A complete one is left as it is
+///   with it, or waiting for it. A complete one is left as it is
 /// - Verifier: not the zero address
 /// - Payer, SystemProgram: not checked, since the CPIs fail on wrong ones
 pub struct Initialize<'a> {
@@ -124,7 +124,26 @@ impl<'a> Initialize<'a> {
             if waiting.mutable_len() != self.mutable_len {
                 return Err(ProgramError::InvalidInstructionData);
             }
-            if !self.key.is_empty() && hashv(&[self.verifier.as_ref(), self.key]) != waiting.seed {
+            let key = hashv(&[self.verifier.as_ref(), self.key]);
+            if waiting.awaits_key() {
+                // Migrated: the identity is the hash of the one key it takes.
+                // That key then grows as a new account's does.
+                //
+                // SAFETY: Scoped immutable borrow of the vector account data.
+                // No other borrow of account data is alive.
+                let named = unsafe { &self.vector.borrow_unchecked()[VectorAccount::HEADER_LEN..] };
+                if named != key {
+                    return Err(ProgramError::InvalidInstructionData);
+                }
+                store_key(self.vector, &self.verifier, self.mutable_len, self.key)?;
+                return complete(
+                    self.payer,
+                    self.vector,
+                    &self.verifier,
+                    MAX_PERMITTED_DATA_INCREASE,
+                );
+            }
+            if !self.key.is_empty() && key != waiting.seed {
                 return Err(ProgramError::InvalidInstructionData);
             }
 

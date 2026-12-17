@@ -17,10 +17,7 @@ use solana_address::Address;
 use solana_instruction::{error::InstructionError, AccountMeta, Instruction};
 use solana_program_runtime::solana_sbpf::program::BuiltinFunctionDefinition;
 use solana_system_interface::instruction::transfer;
-use vector_signer::{
-    create_close_instruction, create_withdraw_instruction, execute, Options, VectorInstruction,
-    ID as PROGRAM_ID,
-};
+use vector_signer::{create_close_instruction, create_withdraw_instruction, execute, Options};
 
 use crate::common::{account_len, at, build_vector_account, process_transaction, NONCE};
 use crate::keys::{ed25519, ed25519_pubkey, ED25519};
@@ -98,18 +95,11 @@ fn a_program_the_account_signs_for_cannot_call_back_in_as_it() {
         ),
     ];
 
-    // Another Ed25519 key, the same length: no rent to top up.
-    let other = ed25519_pubkey(&SigningKey::from_bytes(&[6; 32]));
-    let migrate = Instruction {
-        program_id: PROGRAM_ID,
-        accounts: vec![
-            AccountMeta::new(receiver, false),
-            AccountMeta::new(vector, true),
-            AccountMeta::new_readonly(system_program, false),
-            AccountMeta::new_readonly(ED25519, false),
-        ],
-        data: [&[VectorInstruction::Migrate as u8, 0, 0][..], &other].concat(),
-    };
+    // Another Ed25519 key.
+    let other = ed25519(&SigningKey::from_bytes(&[6; 32]));
+    let migrate = vector_signer::Account::from_address(vector, other.account.key().clone())
+        .migrate(&receiver, other.account.key())
+        .remove(0);
     // Verify, Advance, then the Passthrough at 2.
     let run = |instruction: Instruction| {
         let executed = execute(

@@ -59,8 +59,13 @@ pub struct VectorAccount {
     #[cfg_attr(feature = "idl", codama(type = number(u16)))]
     mutable_len: [u8; 2],
 
+    /// Not zero while the account waits for the key `Migrate` named: the
+    /// identity is then `SHA256(verifier || key)` of it, and `Initialize`
+    /// takes that key alone.
+    awaits_key: u8,
+
     /// Unused, and left as zero.
-    _padding: [u8; 2],
+    _padding: u8,
 }
 
 // The casts below need alignment 1.
@@ -119,6 +124,18 @@ impl VectorAccount {
     #[inline(always)]
     pub fn set_key_len(&mut self, len: u16) {
         self.key_len = len.to_le_bytes();
+    }
+
+    /// Returns `true` if the account waits for the key `Migrate` named.
+    #[inline(always)]
+    pub fn awaits_key(&self) -> bool {
+        self.awaits_key != 0
+    }
+
+    /// Sets whether the account waits for the key `Migrate` named.
+    #[inline(always)]
+    pub fn set_awaits_key(&mut self, awaits: bool) {
+        self.awaits_key = awaits.into();
     }
 
     /// Returns the most bytes an update writes.

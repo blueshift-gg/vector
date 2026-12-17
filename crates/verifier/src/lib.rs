@@ -39,7 +39,7 @@
 //! writes it over the start of the identity, after the verifier has checked
 //! it (Winternitz: the hash of the next key; XMSS: the next leaf). The digest
 //! covers it. An account holds at most `mutable_len` bytes of it, which
-//! `Initialize` and `Migrate` set and the verifier's `Expand` checks: 0 for a
+//! `Initialize` sets and the verifier's `Expand` checks: 0 for a
 //! key that never changes, so `Advance` refuses any update. The rest of the
 //! identity (a recovery key, say) only `Migrate` changes.
 //!

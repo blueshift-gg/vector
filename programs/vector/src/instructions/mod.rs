@@ -118,7 +118,8 @@ fn validate_nonce_account(nonce: &NonceAccount, vector: &Address, slot: u64) -> 
 
 /// Makes `key` all that a vector account holds after its header, with at
 /// most `mutable_len` bytes of it to update, and clears the nonce: nothing
-/// acts for the account until [`complete`] writes its first.
+/// acts for the account until [`complete`] writes its first. It waits for no
+/// other key.
 fn store_key(
     vector: &mut AccountView,
     verifier: &Address,
@@ -133,6 +134,7 @@ fn store_key(
     let (account, identity) =
         unsafe { VectorAccount::load_mut_unchecked(vector.borrow_unchecked_mut())? };
     account.nonce = [0; 32];
+    account.set_awaits_key(false);
     account.verifier = *verifier;
     // Note: The cast keeps the length, since the runtime takes at most 10 KiB
     // of instruction data.

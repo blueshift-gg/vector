@@ -100,18 +100,20 @@
             },
             {
               "kind": "structFieldTypeNode",
+              "name": "awaitsKey",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
               "name": "padding",
               "type": {
-                "kind": "arrayTypeNode",
-                "item": {
-                  "kind": "numberTypeNode",
-                  "format": "u8",
-                  "endian": "le"
-                },
-                "count": {
-                  "kind": "fixedCountNode",
-                  "value": 2
-                }
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
               }
             },
             {
@@ -671,28 +673,9 @@
         "accounts": [
           {
             "kind": "instructionAccountNode",
-            "name": "payer",
-            "isWritable": true,
-            "isSigner": true,
-            "defaultValue": {
-              "kind": "payerValueNode"
-            }
-          },
-          {
-            "kind": "instructionAccountNode",
             "name": "vector",
             "isWritable": true,
             "isSigner": true
-          },
-          {
-            "kind": "instructionAccountNode",
-            "name": "systemProgram",
-            "isWritable": false,
-            "isSigner": false,
-            "defaultValue": {
-              "kind": "publicKeyValueNode",
-              "publicKey": "11111111111111111111111111111111"
-            }
           },
           {
             "kind": "instructionAccountNode",
@@ -734,9 +717,16 @@
           },
           {
             "kind": "instructionArgumentNode",
-            "name": "key",
+            "name": "keyHash",
+            "docs": [
+              "SHA256(verifier || key)"
+            ],
             "type": {
-              "kind": "bytesTypeNode"
+              "kind": "fixedSizeTypeNode",
+              "size": 32,
+              "type": {
+                "kind": "bytesTypeNode"
+              }
             }
           }
         ],

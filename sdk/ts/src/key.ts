@@ -122,13 +122,14 @@ export interface Account<U = void> {
    */
   initialize(payer: PublicKey): TransactionInstruction[];
   /**
-   * Move the account to `key`: {@link Account.initialize} of it, but the first
-   * instruction is a `Migrate`, which the account signs. Run that one through
-   * `execute`, as the current key. The later ones, if any, go in its `after`
-   * or in other transactions. Then `vector(key, address)` is the account.
+   * Move the account to `key`: a `Migrate`, which names it by its hash and
+   * which the account signs, then {@link Account.initialize} of `key` at this
+   * address. Run the first through `execute`, as the current key. The others
+   * go in its `after` or in other transactions, sent by anyone. Then
+   * `vector(key, address)` is the account.
    *
-   * `key` does not sign here, so make sure that it can: an account whose key
-   * is lost is lost.
+   * `key` does not sign here, so make sure that it can, and keep its bytes
+   * until the last lands: an account whose key is lost is lost.
    */
   migrate(payer: PublicKey, key: Key<any>): TransactionInstruction[];
   /**
@@ -150,15 +151,21 @@ export function vector<U = void>(key: Key<U>, address?: PublicKey): Account<U> {
     address: vector,
     systemAddress,
     initialize: (payer) => create(payer, vector, key),
-    migrate: (payer, to) => {
-      const [{ programId, keys, data }, ...later] = create(payer, vector, to);
-      const first = new TransactionInstruction({
-        programId,
-        keys: keys.map((meta, i) => (i === 1 ? { ...meta, isSigner: true } : meta)),
-        data: concatBytes(Uint8Array.of(VectorInstruction.Migrate), data.subarray(1)),
-      });
-      return [first, ...later];
-    },
+    migrate: (payer, to) => [
+      new TransactionInstruction({
+        programId: PROGRAM_ID,
+        keys: [
+          { pubkey: vector, isSigner: true, isWritable: true },
+          { pubkey: to.verifier, isSigner: false, isWritable: false },
+        ],
+        data: concatBytes(
+          Uint8Array.of(VectorInstruction.Migrate),
+          u16(to.mutableLength),
+          sha256(to.verifier.toBytes(), to.identity)
+        ),
+      }),
+      ...create(payer, vector, to),
+    ],
     at: (nonce, ...update) => ({
       key,
       address: vector,
