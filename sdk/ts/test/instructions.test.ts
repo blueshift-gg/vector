@@ -14,7 +14,7 @@ import {
   prepare,
   vector,
   verifierKey,
-  type Approval,
+  type SigningApproval,
 } from "../src/index.js";
 import { MAX_PASSTHROUGH_SIGNERS } from "../src/execute.js";
 import { MAX_PERMITTED_DATA_INCREASE } from "../src/signer.js";
@@ -119,7 +119,7 @@ test("a one-time key signs last, and nothing that does not check out", async () 
   const asked: string[] = [];
   // A key that rotates names the hash of the next.
   const signer = (name: string, byte: number, signature: Uint8Array | Error, signatureLength = 64) =>
-    (nonce: Uint8Array, rotates = false): Approval => ({
+    (nonce: Uint8Array, rotates = false): SigningApproval => ({
       ...vector(
         verifierKey<Uint8Array>({
           verifier: ED25519,
@@ -136,7 +136,7 @@ test("a one-time key signs last, and nothing that does not check out", async () 
     });
   const once = (nonce = NONCE) => signer("once", 1, new Uint8Array(64))(nonce, true);
   const often = signer("often", 2, new Uint8Array(64));
-  const run = (signers: Approval[], more = {}) =>
+  const run = (signers: SigningApproval[], more = {}) =>
     execute({ signers, feePayer: address(1), instructions: [], ...more });
 
   await run([once(), often(NONCE)]);
@@ -162,7 +162,6 @@ test("a one-time key signs last, and nothing that does not check out", async () 
   // Too big for a V1 transaction once every signature is in.
   const big = signer("big", 5, new Uint8Array(4096), 4096)(NONCE);
   await expect(run([once(), big])).rejects.toThrow("over the 4096 of a V1 transaction");
-  await expect(run([{ ...once(), sign: undefined }])).rejects.toThrow("nothing to sign with");
   expect(asked).toEqual([]);
 });
 
@@ -191,4 +190,59 @@ test("the nonce account signs its initialization", () => {
   const init = createInitializeNonceInstruction(address(7), address(8));
   expect(Array.from(init.data)).toEqual([VectorInstruction.InitializeNonce]);
   expect(init.keys[0]).toMatchObject({ isSigner: true, isWritable: true });
+});
+
+// Run by the Rust SDK too, in `preflight_is_the_fixtures`.
+test("what is refused before any key signs is the fixture's", async () => {
+  const { feePayer, verifier, cases } = read("fixtures/preflight.json");
+  for (const { name, signers, signatureLength, sameAccount, nonce, error } of cases) {
+    let signed = 0;
+    const approvals = Array.from({ length: signers }, (_, i) => ({
+      ...vector(
+        verifierKey({
+          verifier: new PublicKey(verifier),
+          identity: new Uint8Array(32).fill(sameAccount ? 1 : i + 1),
+          signatureLength,
+        })
+      ).at(nonce ? Uint8Array.from(Buffer.from(nonce, "hex")) : NONCE),
+      sign: () => {
+        signed++;
+        return new Uint8Array(signatureLength);
+      },
+    }));
+    const run = execute({ signers: approvals, feePayer: new PublicKey(feePayer), instructions: [] });
+    if (!error) {
+      await expect(run, name).resolves.toBeDefined();
+      continue;
+    }
+    await expect(run, name).rejects.toThrow(new RegExp(error, "i"));
+    expect(signed, name).toBe(0);
+  }
+});
+
+test("what prepare returns does not change with what was passed to it", () => {
+  const signer = vector(ed25519(new Uint8Array(32).fill(7)));
+  const before = [new TransactionInstruction({ programId: address(9), keys: [], data: new Uint8Array(4) })];
+  const signers = [signer.at(NONCE)];
+  const prepared = prepare({ signers, feePayer: address(1), instructions: [], before });
+  const expected = prepared.finish([new Uint8Array(64)]);
+  // Changed while the key signs.
+  before[0].data = Buffer.alloc(4000);
+  before.push(before[0]);
+  signers[0].nonce.fill(1);
+  expect(prepared.finish([new Uint8Array(64)])).toEqual(expected);
+  // Nor does what it returns share anything with it.
+  expected[0].data[0] = 1;
+  expect(prepared.finish([new Uint8Array(64)])[0].data[0]).toBe(0);
+});
+
+test("an update its verifier refuses is refused before anything signs", () => {
+  const publicKey = Uint8Array.from({ length: 41 }, (_, i) => i);
+  const winternitz = vector(winternitzKey(publicKey));
+  expect(() => winternitz.at(NONCE, { nextKey: publicKey })).toThrow("signs once");
+  const xmss = vector(xmssKey(publicKey));
+  for (const leaf of [0.5, -1, 2 ** 32 - 1]) {
+    expect(() => xmss.at(NONCE, { leaf })).toThrow("not one that can sign");
+  }
+  expect(() => xmss.at(NONCE, { leaf: 2 ** 32 - 2 })).not.toThrow();
 });

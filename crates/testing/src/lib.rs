@@ -71,8 +71,8 @@ impl Key for AnyKey {
     fn mutable_len(&self) -> u16 {
         self.mutable_len
     }
-    fn update(&self, update: &Vec<u8>) -> Vec<u8> {
-        update.clone()
+    fn update(&self, update: &Vec<u8>) -> Result<Vec<u8>, SignError> {
+        Ok(update.clone())
     }
     fn signature_len(&self) -> usize {
         self.signature_len

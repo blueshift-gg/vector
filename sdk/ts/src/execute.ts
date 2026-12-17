@@ -15,7 +15,7 @@ import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@
 
 import { PROGRAM_ID, VectorInstruction } from "./account.js";
 import { concatBytes, exactly, fits, isZero, sha256, u16, view } from "./bytes.js";
-import type { Approval } from "./signer.js";
+import type { Approval, SignBytes } from "./signer.js";
 import { createV1Transaction } from "./transaction.js";
 
 /** Most accounts that sign the instructions: the runtime's limit on signers of one call. */
@@ -27,8 +27,18 @@ const MAX_TRANSACTION_SIZE = 4096;
 /** Most accounts of one instruction that the accounts run. */
 const MAX_ACCOUNTS = 64;
 
+/**
+ * An approval with what signs it, what {@link execute} takes: `sign` is the
+ * private key's signature of the bytes it is given ({@link Key.message}), as
+ * the key's library returns it.
+ */
+export type SigningApproval = Approval & { sign: SignBytes };
+
+/** What {@link prepare} takes: {@link ExecuteParams}, but nothing needs to sign. */
+export type PrepareParams = Omit<ExecuteParams, "signers"> & { signers: Approval[] };
+
 export interface ExecuteParams {
-  signers: Approval[];
+  signers: SigningApproval[];
   /** Who pays for the transaction. Anyone can. */
   feePayer: PublicKey;
   /** What to run as the signers' accounts. With none, this only moves their nonces. */
@@ -53,7 +63,8 @@ export interface Prepared {
   /**
    * The transaction's instructions, in the order they were signed: send them
    * as they are. `signatures` are the private keys' signatures of
-   * `messages`, in their order.
+   * `messages`, in their order. It reads only what `prepare` copied: what
+   * was passed to it may change meanwhile.
    */
   finish(signatures: Uint8Array[]): TransactionInstruction[];
 }
@@ -78,17 +89,15 @@ export interface Executed {
  * refuses.
  */
 export async function execute(params: ExecuteParams): Promise<Executed> {
-  for (const { address, sign } of params.signers) {
-    if (!sign) throw new Error(`${address.toBase58()} has nothing to sign with`);
-  }
+  const signs = params.signers.map(({ sign }) => sign);
   const prepared = prepareWith(params);
   const signatures: Uint8Array[] = [];
   for (const rotating of [false, true]) {
-    for (const [i, { update, sign }] of params.signers.entries()) {
-      if ((update.length > 0) !== rotating) continue;
+    for (const [i, sign] of signs.entries()) {
+      if (prepared.rotates[i] !== rotating) continue;
       // Checked before the next key signs: a one-time key is not spent on a
       // signature that would not go in.
-      signatures[i] = prepared.encode(i, await sign!(prepared.messages[i]));
+      signatures[i] = prepared.encode(i, await sign(prepared.messages[i]));
     }
   }
   return { instructions: prepared.assemble(signatures), nextNonce: prepared.digest };
@@ -99,7 +108,7 @@ export async function execute(params: ExecuteParams): Promise<Executed> {
  * Everyone prepares the same transaction, and each key signs its message;
  * whoever has all the signatures finishes it. No approval needs a `sign`.
  */
-export function prepare(params: ExecuteParams): Prepared {
+export function prepare(params: PrepareParams): Prepared {
   const { digest, messages, encode, assemble } = prepareWith(params);
   return {
     digest,
@@ -114,9 +123,25 @@ export function prepare(params: ExecuteParams): Prepared {
 }
 
 /** The digest and messages, and the two halves of `finish`, which `execute` runs between signatures. */
-function prepareWith(params: ExecuteParams) {
-  const { signers, feePayer, instructions, before = [], after = [] } = params;
+function prepareWith(params: PrepareParams) {
+  // Copies of everything `finish` reads, so that what the caller passed may
+  // change while the keys sign.
+  const signers = params.signers.map(({ key, address, systemAddress, nonce, update, nonceAccount }) => ({
+    key: { verifier: key.verifier, signatureLength: key.signatureLength, message: key.message.bind(key), encode: key.encode.bind(key) },
+    address,
+    systemAddress,
+    nonce: Uint8Array.from(nonce),
+    update: Uint8Array.from(update),
+    nonceAccount: nonceAccount && { address: nonceAccount.address, nonce: Uint8Array.from(nonceAccount.nonce) },
+  }));
+  const { feePayer } = params;
+  const [instructions, before, after] = [params.instructions, params.before ?? [], params.after ?? []].map(
+    (list) => list.map(copy)
+  );
   if (signers.length === 0) throw new Error("A transaction needs at least one signer");
+  if (signers.length > MAX_PASSTHROUGH_SIGNERS) {
+    throw new Error(`Over ${MAX_PASSTHROUGH_SIGNERS} accounts sign`);
+  }
   const listed = new Set<string>();
   for (const { address: vector, nonce, nonceAccount } of signers) {
     const address = vector.toBase58();
@@ -221,18 +246,20 @@ function prepareWith(params: ExecuteParams) {
 
   // The digest is an address, with no account there: every `Verify` names
   // it, and the transaction holds it once.
-  const assemble = (signatures: Uint8Array[]) => [
-    ...before,
-    ...verifies.map(
-      (verify, i) =>
-        new TransactionInstruction({
-          ...verify,
-          keys: [verify.keys[0], readonly(new PublicKey(digest))],
-          data: concatBytes(updates[i], signatures[i]),
-        })
-    ),
-    ...rest,
-  ];
+  // Copies again: what it returns is the caller's to change.
+  const assemble = (signatures: Uint8Array[]): TransactionInstruction[] =>
+    [
+      ...before,
+      ...verifies.map(
+        (verify, i) =>
+          new TransactionInstruction({
+            ...verify,
+            keys: [verify.keys[0], readonly(new PublicKey(digest))],
+            data: concatBytes(updates[i], signatures[i]),
+          })
+      ),
+      ...rest,
+    ].map(copy);
   // Measured with every limit set, so whatever limits it is sent with fit.
   const size = createV1Transaction({
     feePayer,
@@ -255,7 +282,13 @@ function prepareWith(params: ExecuteParams) {
     }
     return encoded;
   };
-  return { digest, messages: signers.map(({ key }) => key.message(digest)), encode, assemble };
+  return {
+    digest,
+    messages: signers.map(({ key }) => key.message(digest)),
+    rotates: signers.map(({ update }) => update.length > 0),
+    encode,
+    assemble,
+  };
 }
 
 /**
@@ -268,7 +301,7 @@ function prepareWith(params: ExecuteParams) {
  * account that signs (u8, increasing)..., data length (u16 LE), data}...]`.
  */
 function passthrough(
-  signers: Approval[],
+  signers: Pick<Approval, "address" | "systemAddress">[],
   instructions: TransactionInstruction[]
 ): TransactionInstruction {
   const signing = new Set(
@@ -325,6 +358,14 @@ function passthrough(
 }
 
 const readonly = (pubkey: PublicKey) => ({ pubkey, isSigner: false, isWritable: false });
+
+/** `ix`, with its own accounts and data. */
+const copy = (ix: TransactionInstruction) =>
+  new TransactionInstruction({
+    programId: ix.programId,
+    keys: ix.keys.map((meta) => ({ ...meta })),
+    data: Uint8Array.from(ix.data) as Buffer,
+  });
 
 
 /** How many of `keys` sign, then the index of each. */

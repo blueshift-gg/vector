@@ -39,6 +39,8 @@ export {
   type Executed,
   type ExecuteParams,
   type Prepared,
+  type PrepareParams,
+  type SigningApproval,
 } from "./execute.js";
 export {
   createCloseInstruction,

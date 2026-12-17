@@ -50,7 +50,13 @@ export function xmss(publicKey: Uint8Array): Key<{ leaf: number }> {
     identity: xmssIdentity(publicKey, 0),
     signatureLength: XMSS_SIGNATURE_LEN,
     mutableLength: 4,
-    update: ({ leaf }) => u32(leaf + 1),
+    // The leaf after it is a u32 too.
+    update: ({ leaf }) => {
+      if (!Number.isInteger(leaf) || leaf < 0 || leaf >= 2 ** 32 - 1) {
+        throw new Error(`Leaf ${leaf} is not one that can sign`);
+      }
+      return u32(leaf + 1);
+    },
     message: signedHash,
   });
 }

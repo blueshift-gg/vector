@@ -6,7 +6,7 @@
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
 import { Connection, Keypair, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import {
-  Approval,
+  SigningApproval,
   VECTOR_HEADER_LEN,
   createCloseInstruction,
   createWithdrawInstruction,
@@ -42,7 +42,7 @@ describe("vector-mldsa44", () => {
   const vectorPda = KEY.address;
   const nonceOf = async (signer: Signer) =>
     (await fetchVectorAccount(connection, signer.address)).nonce;
-  const signed = (signers: Approval[], instructions: TransactionInstruction[] = []) =>
+  const signed = (signers: SigningApproval[], instructions: TransactionInstruction[] = []) =>
     execute({ signers, feePayer: feePayer.publicKey, instructions });
 
   beforeAll(async () => {

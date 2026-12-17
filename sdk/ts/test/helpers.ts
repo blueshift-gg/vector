@@ -42,8 +42,8 @@ import {
   fetchVectorAccount,
   vector as account,
   type Account,
-  type Approval,
   type SignBytes,
+  type SigningApproval,
 } from "../src/index.js";
 import { findSystemPda, findVectorPda } from "../src/address.js";
 import { ed25519 as ed25519Public } from "../src/schemes/ed25519.js";
@@ -269,7 +269,7 @@ export function describeScheme(name: string, signer: Signer): void {
 export type Signer = Account & { sign: SignBytes };
 
 /** `signer`'s approval at `nonce`, which it signs. */
-export const approve = (signer: Signer, nonce: Uint8Array): Approval => ({
+export const approve = (signer: Signer, nonce: Uint8Array): SigningApproval => ({
   ...signer.at(nonce),
   sign: signer.sign,
 });

@@ -137,8 +137,8 @@ pub fn execute(
     let mut signatures = vec![vec![]; signers.len()];
     for rotating in [false, true] {
         for (i, approval) in signers.iter_mut().enumerate() {
-            if let (Some(sign), true) = (&mut approval.sign, approval.update.is_empty() != rotating)
-            {
+            let rotates = !approval.update().is_empty();
+            if let (Some(sign), true) = (&mut approval.sign, rotates == rotating) {
                 signatures[i] = prepared.encode(i, sign(&prepared.messages[i])?)?;
             }
         }
@@ -170,6 +170,9 @@ pub fn prepare(
     }
     for (i, approval) in signers.iter().enumerate() {
         let address = approval.address;
+        if let Err(error) = &approval.update {
+            return Err(format!("{address}: {error}").into());
+        }
         if signers[..i].iter().any(|s| s.address == address) {
             return Err(format!("{address} is listed twice: it signs a transaction once").into());
         }
@@ -214,7 +217,7 @@ pub fn prepare(
     // and the signature's length are hashed.
     let mut verifies = vec![];
     for approval in signers {
-        let Ok(len) = u16::try_from(approval.update.len()) else {
+        let Ok(len) = u16::try_from(approval.update().len()) else {
             return Err("an update is over u16::MAX bytes".into());
         };
         verifies.push(Instruction {
@@ -225,7 +228,7 @@ pub fn prepare(
             ],
             data: [
                 &len.to_le_bytes(),
-                &approval.update[..],
+                approval.update(),
                 &vec![0; approval.key.signature_len()],
             ]
             .concat(),
@@ -312,7 +315,7 @@ pub fn prepare(
     }
     // The signature comes in `finish`.
     for (verify, approval) in verifies.iter_mut().zip(signers) {
-        verify.data.truncate(2 + approval.update.len());
+        verify.data.truncate(2 + approval.update().len());
     }
     Ok(Prepared {
         digest,

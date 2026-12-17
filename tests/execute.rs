@@ -215,3 +215,57 @@ fn keys_on_separate_machines_sign_one_transaction() {
         &[Check::success()],
     );
 }
+
+/// `fixtures/preflight.json`, which the TypeScript SDK runs too: what is
+/// refused before any key signs, and the most that is not.
+#[test]
+fn preflight_is_the_fixtures() {
+    const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/preflight.json");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(FILE).unwrap()).unwrap();
+    let address = |value: &serde_json::Value| value.as_str().unwrap().parse::<Address>().unwrap();
+    let (fee_payer, verifier) = (address(&fixture["feePayer"]), address(&fixture["verifier"]));
+    for case in fixture["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let signature_len = case["signatureLength"].as_u64().unwrap() as usize;
+        let nonce = case["nonce"].as_str().map_or([0xff; 32], |hex| {
+            core::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+        });
+        let signed = RefCell::new(0);
+        let mut signers: Vec<Approval> = (0..case["signers"].as_u64().unwrap() as u8)
+            .map(|i| {
+                let byte = if case["sameAccount"] == true {
+                    1
+                } else {
+                    i + 1
+                };
+                let key = vector_testing::AnyKey {
+                    verifier,
+                    identity: vec![byte; 32],
+                    identity_len: 32,
+                    signature_len,
+                    mutable_len: 0,
+                };
+                let signed = &signed;
+                vector_signer::Account::new(key)
+                    .at(nonce, vec![])
+                    .sign_with(move |_| {
+                        *signed.borrow_mut() += 1;
+                        Ok(vec![0; signature_len])
+                    })
+            })
+            .collect();
+        let result = execute(&mut signers, &fee_payer, &[], &Options::default());
+        match case["error"].as_str() {
+            None => assert!(result.is_ok(), "{name}: {:?}", result.err()),
+            Some(error) => {
+                let Err(refused) = result else {
+                    panic!("{name} is not refused")
+                };
+                let refused = refused.to_string().to_lowercase();
+                assert!(refused.contains(&error.to_lowercase()), "{name}: {refused}");
+                assert_eq!(*signed.borrow(), 0, "{name}");
+            }
+        }
+    }
+}

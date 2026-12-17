@@ -45,7 +45,8 @@ export interface Key<U = void> {
   readonly signatureLength: number;
   /**
    * What a signature named by `update` writes over the start of the identity,
-   * as its verifier checks it. The digest covers it.
+   * as its verifier checks it. The digest covers it. Throws for an update its
+   * verifier refuses: `at` calls it, before anything is signed.
    */
   update(update: U): Uint8Array;
   /** What the private key signs for a transaction's `digest`. */
@@ -94,12 +95,6 @@ export interface Approval {
   readonly update: Uint8Array;
   /** The nonce account it signs over instead, if any. */
   nonceAccount?: { address: PublicKey; nonce: Uint8Array };
-  /**
-   * The private key's signature of the bytes it is given
-   * ({@link Key.message}), as the key's library returns it. `execute` needs
-   * it; `prepare` does not.
-   */
-  sign?: SignBytes;
 }
 
 /** A vector account, and the key it holds. */

@@ -49,8 +49,10 @@ pub trait Key {
     }
 
     /// What a signature named by `update` writes over the start of the
-    /// identity, as its verifier checks it. The digest covers it.
-    fn update(&self, update: &Self::Update) -> Vec<u8>;
+    /// identity, as its verifier checks it. The digest covers it. An error
+    /// for an update its verifier refuses: [`prepare`](crate::prepare)
+    /// returns it, before anything is signed.
+    fn update(&self, update: &Self::Update) -> Result<Vec<u8>, SignError>;
 
     /// Length of a signature as its `Verify` carries it: the digest covers it.
     fn signature_len(&self) -> usize;
@@ -228,7 +230,7 @@ pub struct Approval<'a> {
     pub nonce: [u8; 32],
     /// The nonce account it signs over instead, if any, and that one's nonce.
     pub nonce_account: Option<(Address, [u8; 32])>,
-    pub(crate) update: Vec<u8>,
+    pub(crate) update: Result<Vec<u8>, SignError>,
     pub(crate) sign: Option<Box<Sign<'a>>>,
 }
 
@@ -243,5 +245,11 @@ impl<'a> Approval<'a> {
     /// The vector account.
     pub fn address(&self) -> Address {
         self.address
+    }
+
+    /// The update its signature writes: empty for one its key refused, which
+    /// `prepare` refuses before anything reads this.
+    pub(crate) fn update(&self) -> &[u8] {
+        self.update.as_deref().unwrap_or_default()
     }
 }
