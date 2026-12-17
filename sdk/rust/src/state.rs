@@ -103,6 +103,24 @@ impl VectorAccount {
         self.created = slot.to_le_bytes();
     }
 
+    /// Returns the length of the key the account was given.
+    #[inline(always)]
+    pub fn key_len(&self) -> u16 {
+        u16::from_le_bytes(self.key_len)
+    }
+
+    /// Returns the identity of an initialized vector account from its data,
+    /// as its key's SDK made it, without what the verifier added after it:
+    /// for most keys the public key itself. An update may have changed its
+    /// start since: XMSS's `parse_identity` reads its lowest leaf.
+    #[inline(always)]
+    pub fn identity(bytes: &[u8]) -> Result<&[u8], ProgramError> {
+        let len = Self::load(bytes)?.key_len() as usize;
+        bytes[Self::HEADER_LEN..]
+            .get(..len)
+            .ok_or(ProgramError::InvalidAccountData)
+    }
+
     /// Sets the length of the key the account was given.
     #[inline(always)]
     pub fn set_key_len(&mut self, len: u16) {

@@ -13,7 +13,6 @@ import { Connection, Keypair, PublicKey, SystemProgram, TransactionInstruction }
 import { SecretKey as WinternitzSecretKey } from "@blueshift-gg/solana-winternitz/hazmat";
 import { SecretKey as XmssSecretKey } from "@blueshift-gg/solana-xmss/hazmat";
 import {
-  VECTOR_HEADER_LEN,
   createCloseInstruction,
   createWithdrawInstruction,
   execute,
@@ -23,7 +22,7 @@ import {
   type SignBytes,
 } from "../src/index.js";
 import { winternitz, winternitzIdentity } from "../src/schemes/winternitz.js";
-import { XmssError, xmss, xmssIdentity } from "../src/schemes/xmss.js";
+import { XmssError, parseXmssIdentity, xmss, xmssIdentity } from "../src/schemes/xmss.js";
 import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
 
 const fill = (bytes: Uint8Array) => {
@@ -36,10 +35,9 @@ const at =
   (digest: Uint8Array): Uint8Array =>
     key.signAt(leaf, digest, fill).toBytes();
 
-/** What the account stores now after its header: its identity. */
-async function onChain(connection: Connection, pda: PublicKey): Promise<Uint8Array> {
-  return Uint8Array.from((await connection.getAccountInfo(pda))!.data.subarray(VECTOR_HEADER_LEN));
-}
+/** The account's identity now. */
+const onChain = async (connection: Connection, pda: PublicKey): Promise<Uint8Array> =>
+  (await fetchVectorAccount(connection, pda)).identity;
 
 /** A verifier's custom error code in a failed transaction's message. */
 const custom = (code: XmssError) =>
@@ -143,7 +141,7 @@ describe("vector-rotating", () => {
 
     // Leaves may be skipped: 3 signs, and 1 and 2 are spent with it.
     await signAt(3);
-    expect(await onChain(connection, vector)).toEqual(xmssIdentity(firstKey, 4));
+    expect(parseXmssIdentity(await onChain(connection, vector))).toEqual({ publicKey: firstKey, leaf: 4 });
 
     // Leaf 2 is below the lowest: its verifier refuses it.
     await expect(signAt(2)).rejects.toThrow(custom(XmssError.LeafUsed));

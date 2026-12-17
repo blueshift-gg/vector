@@ -75,11 +75,10 @@ describe("vector-mldsa44", () => {
     // balance is not read.
     const info = await connection.getAccountInfo(vectorPda);
     expect(info!.data.length).toBe(VECTOR_HEADER_LEN + MLDSA44_IDENTITY_LEN);
-    expect(
-      new Uint8Array(info!.data.subarray(VECTOR_HEADER_LEN, VECTOR_HEADER_LEN + IDENTITY.length))
-    ).toEqual(IDENTITY);
     expect(Number(info!.lamports)).toBe(vectorRent);
     const account = await fetchVectorAccount(connection, vectorPda);
+    // The identity is the key it was given, without the verifier's expansion.
+    expect(account.identity).toEqual(IDENTITY);
     expect(account.verifier.equals(MLDSA44)).toBe(true);
     currentNonce = new Uint8Array(account.nonce);
 

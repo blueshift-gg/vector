@@ -36,6 +36,15 @@ export const xmssIdentity = (publicKey: Uint8Array, leaf: number): Uint8Array =>
   concatBytes(u32(leaf), exactly(XMSS_PUBLIC_KEY_LEN, publicKey, "An XMSS public key"));
 
 /**
+ * The key and the lowest leaf that may sign of an account's identity
+ * (`VectorAccount.identity`): the inverse of {@link xmssIdentity}.
+ */
+export function parseXmssIdentity(identity: Uint8Array): { publicKey: Uint8Array; leaf: number } {
+  exactly(4 + XMSS_PUBLIC_KEY_LEN, identity, "An XMSS identity");
+  return { publicKey: identity.slice(4), leaf: view(identity).getUint32(0, true) };
+}
+
+/**
  * A 41-byte public key, of a tree of one-time leaves. Each signature names
  * its leaf, no lower than the account's lowest: `account.at(nonce, { leaf })`.
  * The `Advance` stores the leaf after it. A new tree is a `Migrate`.

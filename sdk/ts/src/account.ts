@@ -59,6 +59,15 @@ export interface VectorAccount {
   created: bigint;
   bump: number; // 1 byte
   systemBump: number; // 1 byte
+  /**
+   * The identity as its key made it, without what the verifier added after
+   * it: for most keys the public key itself, so `ed25519(identity)` is the
+   * account's key. An update may have changed its start since:
+   * `parseXmssIdentity` reads XMSS's lowest leaf.
+   */
+  identity: Uint8Array;
+  /** The most bytes of the identity, from its start, that an update writes. */
+  mutableLength: number;
 }
 
 /** Read a vector account's data. Throws for one that is not finished: nothing signs for it yet. */
@@ -76,6 +85,8 @@ export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
     created: view(data).getBigUint64(96, true),
     bump: data[104],
     systemBump: data[105],
+    identity: data.slice(VECTOR_HEADER_LEN, VECTOR_HEADER_LEN + view(data).getUint16(106, true)),
+    mutableLength: view(data).getUint16(108, true),
   };
 }
 
