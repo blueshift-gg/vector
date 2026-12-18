@@ -119,7 +119,7 @@ const migrated = vector(mldsa44(publicKey), account.address);
 
 `Migrate`, signed by the current key, names the new one by `SHA256(verifier || key)`, so it costs the same for any key. Then `Initialize`, as for a new account, gives the account that key and no other. Send `after` with it when it fits, or in later transactions: ML-DSA-44 to ML-DSA-44 takes two. Until the last, nothing acts for the account, and anyone can send them.
 
-- **The new key doesn't sign.** Make sure that you can sign with it first, and keep its bytes until the last `Initialize` lands: an account whose key is lost is lost.
+- **The new key doesn't sign.** Make sure that you can sign with it first, and keep its bytes until the last `Initialize` lands. Once `Migrate` lands, the account holds only the hash: the old key can't withdraw, close or migrate it, and only the key whose hash it holds can finish it. An account whose key is lost, or whose verifier refuses that key, is lost with everything it holds.
 - **Send the first `Initialize` with `Migrate` when it fits.** A key its verifier refuses then fails the whole transaction, and the account keeps its key. Named alone, it waits for a key that never lands.
 - **Migrate before the old key is broken.** Whoever can sign with it can migrate the account too.
 - **Don't close a migrated account that still owns anything.** Its address can be created again, with its first key.

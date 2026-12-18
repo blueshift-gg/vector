@@ -13,8 +13,10 @@ use crate::instructions::{store_identity, validate_vector_account};
 /// account the key its address is made of, and anyone can send it. Until
 /// that completes, nothing acts for the account.
 ///
-/// The new key does not sign. One that nobody can sign with, or whose bytes
-/// are lost, loses the account.
+/// The new key does not sign. One that nobody can sign with, whose bytes are
+/// lost, or that its verifier refuses, loses the account and all it holds:
+/// from here the account holds only the hash, its nonce is zero, and nothing
+/// acts for it, the old key included, until that key's `Initialize` lands.
 ///
 /// > Store the verifier and `SHA256(verifier || key)` in place of the old
 /// >   ones: the identity is then a commitment to the key

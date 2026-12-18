@@ -622,3 +622,43 @@ fn a_verifier_takes_accounts_after_the_digest() {
         );
     }
 }
+
+/// An account holding a commitment to the key `Migrate` named has no nonce
+/// until that key's `Initialize` lands, so `Advance` refuses it, even behind
+/// a `Verify` that passes: here through a verifier that takes any signature.
+#[test]
+fn advance_refuses_an_account_holding_a_commitment() {
+    let (mollusk, any_signature) = any_signature();
+    let identity = [5; 32];
+    let mut signer = Owner::new(AnyKey::new(ANY_SIGNATURE, &identity, 8), |_| Ok(vec![1; 8]));
+    let vector = signer.account.address();
+    let account = build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity);
+    let transaction = execute(
+        &mut [signer.at(NONCE)],
+        &Address::new_unique(),
+        &[],
+        &Options::default(),
+    )
+    .unwrap()
+    .instructions;
+    let landed = process_transaction(
+        &mollusk,
+        &transaction,
+        &[(vector, account.clone()), any_signature.clone()],
+        &[],
+    );
+    assert_eq!(landed.program_result, TransactionProgramResult::Success);
+
+    // As `Migrate` leaves it: no nonce, and a commitment.
+    let mut committed = account;
+    committed.data[..32].fill(0);
+    let (header, _) = VectorAccount::load_mut_unchecked(&mut committed.data).unwrap();
+    header.set_commitment(true);
+    let accounts = [(vector, committed), any_signature];
+    let result = process_transaction(&mollusk, &transaction, &accounts, &[]);
+    assert_eq!(
+        result.program_result,
+        TransactionProgramResult::Failure(1, ProgramError::InvalidAccountData)
+    );
+    assert_eq!(result.resulting_accounts, accounts);
+}
