@@ -54,6 +54,10 @@
 //! Check the length of everything. `Initialize` stores any key as given, so
 //! the verifier is what refuses a malformed one.
 //!
+//! A verifier's own errors start at [`CUSTOM_ERRORS`]: one its `Expand`
+//! returns reaches clients as an error of Vector's `Initialize`, whose own
+//! codes are below it, so the code alone says which program refused.
+//!
 //! `Expand` is how an identity becomes more than the key it was created with.
 //! Vector's `Initialize` creates the account holding the key. It then calls
 //! the verifier with the account, read-only, and appends the return data (at
@@ -107,6 +111,10 @@ pub const VERIFIER: usize = 64;
 /// is the start of the identity, that many bytes: what a key changes as it
 /// signs. Its length is fixed, 0 for a key that never changes. See [`state`].
 pub const STATE_LEN: usize = 108;
+
+/// The first code of a verifier's own errors (`ProgramError::Custom`): Vector's
+/// are below it.
+pub const CUSTOM_ERRORS: u32 = 0x100;
 
 /// The state of the vector account holding `account`: the start of its
 /// identity, as long as the account's `state_len`.

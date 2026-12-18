@@ -50,6 +50,9 @@ pub enum VectorError {
     ListedTwice,
 }
 
+// A verifier's errors, which reach clients as Vector's, start above these.
+const _: () = assert!((VectorError::ListedTwice as u32) < vector_interface::CUSTOM_ERRORS);
+
 impl From<VectorError> for ProgramError {
     fn from(error: VectorError) -> Self {
         ProgramError::Custom(error as u32)
