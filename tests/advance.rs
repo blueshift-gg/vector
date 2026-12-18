@@ -572,3 +572,53 @@ fn the_digest_covers_a_verify_but_its_address_and_the_signature() {
     );
     assert_eq!(run(|verify| verify.accounts[1].is_writable = true), refused);
 }
+
+/// A verifier reads a `Verify`'s vector account and digest, and takes any
+/// accounts after them: a verifier may read more, and the digest covers them
+/// (see `the_digest_covers_accounts_after_the_digest` in `vector_interface`).
+/// Here the Ed25519 verifier alone, over a digest its key signed: with one
+/// account after the digest, or three, it checks the same signature.
+#[test]
+fn a_verifier_takes_accounts_after_the_digest() {
+    use solana_instruction::AccountMeta;
+
+    let key = SigningKey::from_bytes(&[3; 32]);
+    let identity = ed25519_pubkey(&key);
+    let (vector, _) = find_vector_pda(&ED25519, &identity);
+    let account = build_vector_account(NONCE, &ED25519, &identity, 10_000_000, &identity);
+    let digest = [7; 32];
+    let signature = key.sign(&vector_signer::signed(&digest)).to_bytes();
+    let verify = |more: usize, signature: &[u8]| Instruction {
+        program_id: ED25519,
+        accounts: [
+            vec![
+                AccountMeta::new_readonly(vector, false),
+                AccountMeta::new_readonly(digest.into(), false),
+            ],
+            (0..more)
+                .map(|_| AccountMeta::new_readonly(Address::new_unique(), false))
+                .collect(),
+        ]
+        .concat(),
+        data: signature.to_vec(),
+    };
+    let accounts = [(vector, account)];
+    let run = |instruction: Instruction| {
+        process_transaction(&at(1), &[instruction], &accounts, &[]).program_result
+    };
+
+    for more in [0, 1, 3] {
+        assert_eq!(
+            run(verify(more, &signature)),
+            TransactionProgramResult::Success,
+            "{more} more"
+        );
+        let mut other = signature;
+        other[0] ^= 1;
+        assert_eq!(
+            run(verify(more, &other)),
+            TransactionProgramResult::Failure(0, ProgramError::MissingRequiredSignature),
+            "{more} more"
+        );
+    }
+}
