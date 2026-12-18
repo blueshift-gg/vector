@@ -40,7 +40,7 @@ sequenceDiagram
 
 A Solana transaction lands whole or not at all, so if `Advance` succeeded, the `Verify` before it did too. The digest becomes the account's next nonce, so the signature can't be used again.
 
-A key that changes as it signs carries an update in its `Verify`: the hash of the next key (Winternitz), or the next leaf (XMSS). Its verifier checks it, the digest covers it, and `Advance` writes it over the start of the identity. The account's `mutable_len`, set when it is created and checked by its verifier, caps the update: 0 for a key that never changes, and the rest of the identity (a recovery key, say) never changes.
+A key that changes as it signs has a state: the start of its identity, `state_len` bytes, set when the account is created and checked by its verifier. Its `Verify` carries the next state, behind its length (u16): the hash of the next key (Winternitz), or the next leaf (XMSS). Its verifier checks it, the digest covers it, and `Advance` writes it over the account's. A key that never changes has a `state_len` of 0, and its `Verify` is the signature alone. The rest of the identity (a recovery key, say) never changes.
 
 ## Use it
 

@@ -71,7 +71,7 @@ pub enum VectorInstruction {
         codama(account(name = "vector", writable)),
         codama(account(name = "system_program", default_value = program("system"))),
         codama(account(name = "verifier", docs = "The program that checks the key's signatures")),
-        codama(argument("mutable_len", number(u16), docs = "The most bytes of the key, from its start, that an update writes; the verifier's own")),
+        codama(argument("state_len", number(u16), docs = "The length of the account's state, the start of the key; the verifier's own")),
         codama(argument("key", bytes, docs = "What the account is created with; empty to continue an account")),
     )]
     Initialize,
@@ -121,7 +121,7 @@ pub enum VectorInstruction {
             name = "verifier",
             docs = "The program that checks the new key's signatures"
         )),
-        codama(argument("mutable_len", number(u16))),
+        codama(argument("state_len", number(u16))),
         codama(argument("key_hash", fixed_size(bytes, 32), docs = "SHA256(verifier || key)"))
     )]
     Migrate,

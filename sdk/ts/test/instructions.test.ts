@@ -87,6 +87,7 @@ test("a one-time key signs last, and nothing that does not check out", async () 
         verifierKey<Uint8Array>({
           verifier: address(9),
           identity: new Uint8Array(32).fill(byte),
+          stateLength: rotates ? 32 : 0,
           update: (update) => update,
           signatureLength,
         })
@@ -193,3 +194,36 @@ test("what prepare returns does not change with what was passed to it", () => {
   expected[0].data[0] = 1;
   expect(prepared.finish([new Uint8Array(64)])[0].data[0]).toBe(0);
 });
+
+// A key that never changes signs a `Verify` that is the signature alone: its
+// account's `state_len` of 0 says there is no update. One that changes
+// carries its update behind its length. Pinned by the Rust test
+// `a_stateless_verify_is_the_signature_alone`.
+test("a stateless Verify is the signature alone, a stateful one leads with its update", () => {
+  const signature = new Uint8Array(64).fill(1);
+  const sign = () => signature;
+  const feePayer = address(8);
+
+  const [stateless] = prepareVerifies(vector(key(7)).at(NONCE), feePayer, sign);
+  expect(stateless.data).toEqual(signature);
+
+  const rotating = verifierKey<Uint8Array>({
+    verifier: address(9),
+    identity: new Uint8Array(32).fill(6),
+    signatureLength: 64,
+    stateLength: 4,
+    update: (update) => update,
+  });
+  const [stateful] = prepareVerifies(vector(rotating).at(NONCE, Uint8Array.of(7, 7)), feePayer, sign);
+  expect(stateful.data).toEqual(Uint8Array.from([2, 0, 7, 7, ...signature]));
+
+  expect(() =>
+    prepareVerifies(vector(rotating).at(NONCE, Uint8Array.of(7, 7, 7, 7, 7)), feePayer, sign)
+  ).toThrow("over the key's stateLength of 4");
+});
+
+/** The `Verify`s of a transaction `approval` signs alone, with `sign`. */
+function prepareVerifies(approval: Approval, feePayer: PublicKey, sign: () => Uint8Array) {
+  const prepared = prepare({ signers: [approval], feePayer, instructions: [] });
+  return prepared.finish(prepared.messages.map(sign)).slice(0, 1);
+}

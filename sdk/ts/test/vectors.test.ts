@@ -53,6 +53,7 @@ test.each(fixtures.map((fixture: any, i: number) => [i, fixture]) as [number, an
         verifierKey<Uint8Array>({
           verifier: new PublicKey(signer.verifier),
           identity: bytes(signer.identity),
+          stateLength: signer.stateLength,
           update: (update) => update,
           signatureLength: bytes(signer.signature).length,
         })

@@ -37,10 +37,10 @@ export interface Key<U = void> {
   /** Length of the identity once its verifier has added to it. */
   readonly identityLength: number;
   /**
-   * The most bytes of the identity, from its start, that an update writes, as
-   * its verifier requires: 0 for a key that never changes.
+   * The length of the account's state, the start of the identity, as its
+   * verifier requires: 0 for a key that never changes.
    */
-  readonly mutableLength: number;
+  readonly stateLength: number;
   /** Length of a signature as its `Verify` carries it: the digest covers it. */
   readonly signatureLength: number;
   /**
@@ -69,7 +69,7 @@ export function verifierKey<U = void>(key: {
   identity: Uint8Array;
   signatureLength: number;
   identityLength?: number;
-  mutableLength?: number;
+  stateLength?: number;
   update?: (update: U) => Uint8Array;
   message?: (digest: Uint8Array) => Uint8Array;
   encode?: (update: Uint8Array, signature: Uint8Array) => Uint8Array;
@@ -79,7 +79,7 @@ export function verifierKey<U = void>(key: {
     identity: Uint8Array.from(key.identity),
     signatureLength: key.signatureLength,
     identityLength: key.identityLength ?? key.identity.length,
-    mutableLength: Number(fits(16, key.mutableLength ?? 0, "mutableLength")),
+    stateLength: Number(fits(16, key.stateLength ?? 0, "stateLength")),
     update: key.update ?? (() => new Uint8Array()),
     message: key.message ?? signed,
     encode: key.encode ?? ((_, signature) => signature),
@@ -117,7 +117,7 @@ export interface Account<U = void> {
    * transaction or several: anyone can send the later ones.
    *
    * Accounts: `[payer, vector, system program, verifier]`. Data:
-   * `[VectorInstruction.Initialize, mutableLength (u16 LE), ...identity]`,
+   * `[VectorInstruction.Initialize, stateLength (u16 LE), ...identity]`,
    * the later ones without the identity.
    */
   initialize(payer: PublicKey): TransactionInstruction[];
@@ -160,7 +160,7 @@ export function vector<U = void>(key: Key<U>, address?: PublicKey): Account<U> {
         ],
         data: concatBytes(
           Uint8Array.of(VectorInstruction.Migrate),
-          u16(to.mutableLength),
+          u16(to.stateLength),
           sha256(to.verifier.toBytes(), to.identity)
         ),
       }),
@@ -194,7 +194,7 @@ function create(payer: PublicKey, vector: PublicKey, key: Key<any>): Transaction
     ],
     data: concatBytes(
       Uint8Array.of(VectorInstruction.Initialize),
-      u16(key.mutableLength),
+      u16(key.stateLength),
       key.identity
     ),
   });

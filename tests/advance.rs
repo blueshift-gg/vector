@@ -20,7 +20,7 @@ use vector_signer::{
 use vector_testing::AnyKey;
 
 use crate::common::{
-    at, build_vector_account, passthrough, process_transaction, with_mutable_len, NONCE,
+    at, build_vector_account, passthrough, process_transaction, with_state_len, NONCE,
 };
 use crate::keys::{ed25519, ed25519_pubkey, ED25519, SECP256K1};
 
@@ -425,21 +425,27 @@ fn any_signature() -> (mollusk_svm::Mollusk, (Address, Account)) {
 }
 
 /// `Advance` writes a signer's update over the start of its identity, and
-/// refuses one longer than the account's `mutable_len`: the rest of the
+/// refuses one longer than the account's `state_len`: the rest of the
 /// identity (a recovery key, say) never changes, and an account of a key
 /// that never changes takes no update at all. Here through a verifier that
 /// takes any signature and update, which is what would let one through.
 #[test]
-fn advance_writes_an_update_of_at_most_mutable_len() {
+fn advance_writes_an_update_of_at_most_state_len() {
     let (mollusk, any_signature) = any_signature();
     let identity = [5; 8];
-    let run = |mutable_len: u16, update: &[u8]| {
-        let mut signer = Owner::new(AnyKey::new(ANY_SIGNATURE, &identity, 8), |_| Ok(vec![1; 8]));
+    // `signed` is the `state_len` the key signs with, `state_len` the
+    // account's.
+    let run_signed = |signed: u16, state_len: u16, update: &[u8]| {
+        let key = AnyKey {
+            state_len: signed,
+            ..AnyKey::new(ANY_SIGNATURE, &identity, 8)
+        };
+        let mut signer = Owner::new(key, |_| Ok(vec![1; 8]));
         signer.update = update.to_vec();
         let vector = signer.account.address();
-        let account = with_mutable_len(
+        let account = with_state_len(
             build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity),
-            mutable_len,
+            state_len,
         );
         let transaction = execute(
             &mut [signer.at(NONCE)],
@@ -454,6 +460,7 @@ fn advance_writes_an_update_of_at_most_mutable_len() {
         let stored = result.resulting_accounts[0].1.data[VectorAccount::HEADER_LEN..].to_vec();
         (result.program_result, stored)
     };
+    let run = |state_len: u16, update: &[u8]| run_signed(state_len, state_len, update);
 
     let landed = TransactionProgramResult::Success;
     let refused = TransactionProgramResult::Failure(1, ProgramError::InvalidInstructionData);
@@ -463,8 +470,51 @@ fn advance_writes_an_update_of_at_most_mutable_len() {
         (landed.clone(), [&[7; 2][..], &[5; 6]].concat())
     );
     assert_eq!(run(4, &[]), (landed, identity.to_vec()));
-    assert_eq!(run(4, &[7; 5]).0, refused);
-    assert_eq!(run(0, &[7]).0, refused);
+    // Its SDK refuses an update over the key's `state_len`, and `Advance`
+    // one over the account's.
+    assert_eq!(run_signed(5, 4, &[7; 5]).0, refused);
+    // A Verify with an update, for an account that takes none: `Advance`
+    // reads all its data as the signature, so the digest is another.
+    assert_eq!(
+        run_signed(4, 0, &[7]),
+        (
+            TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature),
+            identity.to_vec()
+        )
+    );
+}
+
+/// A key that never changes signs a `Verify` whose data is the signature
+/// alone, as before there were updates: its account's `state_len` of 0 is
+/// what says there is none. Its SDK refuses an update for it.
+#[test]
+fn a_stateless_verify_is_the_signature_alone() {
+    let (mollusk, any_signature) = any_signature();
+    let identity = [5; 8];
+    let mut signer = Owner::new(AnyKey::new(ANY_SIGNATURE, &identity, 8), |_| Ok(vec![1; 8]));
+    let vector = signer.account.address();
+    let account = build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity);
+    let transaction = execute(
+        &mut [signer.at(NONCE)],
+        &Address::new_unique(),
+        &[],
+        &Options::default(),
+    )
+    .unwrap()
+    .instructions;
+    assert_eq!(transaction[0].data, vec![1; 8]);
+    let accounts = [(vector, account), any_signature];
+    let result = process_transaction(&mollusk, &transaction, &accounts, &[]);
+    assert_eq!(result.program_result, TransactionProgramResult::Success);
+
+    signer.update = vec![7];
+    assert!(execute(
+        &mut [signer.at(NONCE)],
+        &Address::new_unique(),
+        &[],
+        &Options::default(),
+    )
+    .is_err());
 }
 
 /// The digest covers every byte of a `Verify` but its own address and the
@@ -479,11 +529,15 @@ fn the_digest_covers_a_verify_but_its_address_and_the_signature() {
 
     let (mollusk, any_signature) = any_signature();
     let identity = [5; 32];
-    let mut signer = Owner::new(AnyKey::new(ANY_SIGNATURE, &identity, 8), |_| Ok(vec![1; 8]));
+    let key = AnyKey {
+        state_len: 1,
+        ..AnyKey::new(ANY_SIGNATURE, &identity, 8)
+    };
+    let mut signer = Owner::new(key, |_| Ok(vec![1; 8]));
     signer.update = vec![7];
     let vector = signer.account.address();
     let account = build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity);
-    let accounts = [(vector, with_mutable_len(account, 1)), any_signature];
+    let accounts = [(vector, with_state_len(account, 1)), any_signature];
     let signed = execute(
         &mut [signer.at(NONCE)],
         &Address::new_unique(),

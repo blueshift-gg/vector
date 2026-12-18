@@ -9,10 +9,10 @@
 //! `regenerate_vectors` and then checked: every byte that follows from the
 //! keys is rebuilt and compared, and the transaction is run on the programs.
 
-use crate::common::{at, build_vector_account, mollusk, stored, with_mutable_len, RENT};
+use crate::common::{at, build_vector_account, mollusk, stored, with_state_len, RENT};
 use crate::keys::{
     any_key, ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity,
-    mutable_len, secp256k1_compressed_pubkey, winternitz_identity, xmss_identity, ED25519, EIP191,
+    secp256k1_compressed_pubkey, state_len, winternitz_identity, xmss_identity, ED25519, EIP191,
     FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
 };
 use crate::rotation::fill;
@@ -171,6 +171,7 @@ impl Setup {
                     "seed": hex(&Sha256::digest([signer.verifier.as_ref(), &signer.identity].concat())),
                     "systemPda": find_system_pda(&vector).0.to_string(),
                     "nonce": hex(&signer.nonce),
+                    "stateLength": state_len(&signer.verifier),
                     "update": hex(&signer.update),
                     "signedOver": hex(&match i {
                         0 => Sha256::digest([self.nonce_account_nonce, signer.nonce].concat()).into(),
@@ -346,10 +347,7 @@ fn check(fixture: &Value, schemes: &[Address]) {
                 1_000_000_000,
                 &stored(mollusk(), &signer.client()),
             );
-            (
-                vector,
-                with_mutable_len(account, mutable_len(&signer.verifier)),
-            )
+            (vector, with_state_len(account, state_len(&signer.verifier)))
         })
         .collect();
     let nonce_account = Account {

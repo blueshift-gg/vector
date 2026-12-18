@@ -125,7 +125,7 @@ fn a_key_its_verifier_adds_nothing_to_is_complete_in_one_call() {
             &seed,
             SCHEME.as_ref(),
             &3u64.to_le_bytes(),
-            // The key's length, then `mutable_len`: 0, Ed25519 keys never
+            // The key's length, then `state_len`: 0, Ed25519 keys never
             // change.
             &[bump, system_bump, KEY.len() as u8, 0, 0, 0, 0, 0],
             &KEY,
@@ -229,11 +229,11 @@ fn initialize_leaves_a_complete_account_as_it_is() {
     );
 }
 
-/// The verifier's `Expand` refuses an account whose `mutable_len` is not its
+/// The verifier's `Expand` refuses an account whose `state_len` is not its
 /// scheme's: whoever sends the first `Initialize` cannot make a key that never
 /// changes take updates, or one that must change keep still.
 #[test]
-fn initialize_refuses_a_mutable_len_the_verifier_does_not_take() {
+fn initialize_refuses_a_state_len_the_verifier_does_not_take() {
     let mut world = World::new(0);
     world.refuses(
         |initialize| initialize.data[1] ^= 1,

@@ -26,9 +26,7 @@ use vector_signer::{
 };
 use vector_testing::AnyKey;
 
-use crate::common::{
-    at, build_vector_account, process_transaction, stored, with_mutable_len, NONCE,
-};
+use crate::common::{at, build_vector_account, process_transaction, stored, with_state_len, NONCE};
 use crate::keys::{
     any_key, ed25519, ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity,
     secp256k1_compressed_pubkey, signature_len, winternitz, xmss, ED25519, EIP191, FALCON512,
@@ -144,7 +142,7 @@ impl World {
         let [payer, receiver] = [(); 2].map(|()| Address::new_unique());
         let key = owner.account.key();
         let vector = owner.account.address();
-        let account = with_mutable_len(
+        let account = with_state_len(
             build_vector_account(
                 NONCE,
                 &key.verifier,
@@ -152,7 +150,7 @@ impl World {
                 lamports,
                 &stored(at(5), &owner.account),
             ),
-            key.mutable_len,
+            key.state_len,
         );
         let mut accounts = vec![
             (vector, account),

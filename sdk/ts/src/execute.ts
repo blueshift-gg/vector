@@ -132,7 +132,13 @@ function prepareWith(params: PrepareParams) {
   // Copies of everything `finish` reads, so that what the caller passed may
   // change while the keys sign.
   const signers = params.signers.map(({ key, address, systemAddress, nonce, update, nonceAccount }) => ({
-    key: { verifier: key.verifier, signatureLength: key.signatureLength, message: key.message.bind(key), encode: key.encode.bind(key) },
+    key: {
+      verifier: key.verifier,
+      stateLength: key.stateLength,
+      signatureLength: key.signatureLength,
+      message: key.message.bind(key),
+      encode: key.encode.bind(key),
+    },
     address,
     systemAddress,
     nonce: Uint8Array.from(nonce),
@@ -148,8 +154,13 @@ function prepareWith(params: PrepareParams) {
     throw new Error(`Over ${MAX_PASSTHROUGH_SIGNERS} accounts sign`);
   }
   const listed = new Set<string>();
-  for (const { address: vector, nonce, nonceAccount } of signers) {
+  for (const { address: vector, key, update, nonce, nonceAccount } of signers) {
     const address = vector.toBase58();
+    if (update.length > key.stateLength) {
+      throw new Error(
+        `${address}: an update of ${update.length} bytes, over the key's stateLength of ${key.stateLength}`
+      );
+    }
     if (listed.has(address)) throw new Error(`${address} is listed twice: it signs a transaction once`);
     listed.add(address);
     for (const value of [nonce, nonceAccount?.nonce ?? nonce]) {
@@ -180,14 +191,15 @@ function prepareWith(params: PrepareParams) {
     ...after,
   ];
 
-  // Each `Verify` before the digest and the signature are known: its update,
-  // behind its length, then the signature. The digest's address and the
-  // signature cannot be in what is hashed, so what stands in for them is not;
-  // the data's length is.
-  const updates = signers.map(({ update }) => {
-    fits(16, update.length, "An update's length");
-    return concatBytes(u16(update.length), update);
-  });
+  // Each `Verify` before the digest and the signature are known: for a key
+  // that changes as it signs, its update behind its length, then the
+  // signature; for one that never changes, the signature alone. The digest's
+  // address and the signature cannot be in what is hashed, so what stands in
+  // for them is not; the data's length is. An update fits its key's
+  // `stateLength`, a u16, as checked above.
+  const updates = signers.map(({ key, update }) =>
+    key.stateLength === 0 ? new Uint8Array() : concatBytes(u16(update.length), update)
+  );
   const verifies = signers.map(
     ({ key, address }, i) =>
       new TransactionInstruction({

@@ -116,33 +116,35 @@ fn validate_nonce_account(nonce: &NonceAccount, vector: &Address, slot: u64) -> 
     Ok(())
 }
 
-/// Makes `key` all that a vector account holds after its header, with at
-/// most `mutable_len` bytes of it to update, and clears the nonce: nothing
-/// acts for the account until [`complete`] writes its first. It waits for no
-/// other key.
-fn store_key(
+/// Makes `identity` all that a vector account holds after its header, its
+/// first `state_len` bytes the account's state, and clears the nonce: nothing
+/// acts for the account until [`complete`] writes its first. The identity is
+/// a key, or with `commitment`, `SHA256(verifier || key)` of the key
+/// `Initialize` then takes.
+fn store_identity(
     vector: &mut AccountView,
     verifier: &Address,
-    mutable_len: u16,
-    key: &[u8],
+    state_len: u16,
+    identity: &[u8],
+    commitment: bool,
 ) -> ProgramResult {
-    vector.resize(VectorAccount::HEADER_LEN + key.len())?;
+    vector.resize(VectorAccount::HEADER_LEN + identity.len())?;
 
     // SAFETY: Single mutable borrow of the vector account data, after the
-    // resize. No other borrow of account data is alive: `key` is instruction
-    // data.
-    let (account, identity) =
+    // resize. No other borrow of account data is alive: `identity` is
+    // instruction data.
+    let (account, stored) =
         unsafe { VectorAccount::load_mut_unchecked(vector.borrow_unchecked_mut())? };
     account.nonce = [0; 32];
-    account.set_awaits_key(false);
+    account.set_commitment(commitment);
     account.verifier = *verifier;
     // Note: The cast keeps the length, since the runtime takes at most 10 KiB
     // of instruction data.
-    account.set_key_len(key.len() as u16);
-    account.set_mutable_len(mutable_len);
+    account.set_key_len(identity.len() as u16);
+    account.set_state_len(state_len);
     // Note: The lengths are equal, since the account was resized to the
-    // header's length and the key's.
-    identity.copy_from_slice(key);
+    // header's length and the identity's.
+    stored.copy_from_slice(identity);
 
     Ok(())
 }

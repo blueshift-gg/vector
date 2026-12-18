@@ -41,7 +41,7 @@ export enum VectorError {
 
 /**
  * The account header: `nonce[32] || seed[32] || verifier[32] || created[8] ||
- * bump[1] || system_bump[1] || key_len[2] || mutable_len[2] || awaits_key[1] || pad[1]`. The seed is the SHA-256
+ * bump[1] || system_bump[1] || key_len[2] || state_len[2] || commitment[1] || pad[1]`. The seed is the SHA-256
  * of the verifier and the identity the account was created with; `created` is
  * the slot it was created or last migrated in. The identity follows: the key, and whatever
  * its verifier added to it. Until `initialize` has all of that, the nonce is
@@ -66,8 +66,8 @@ export interface VectorAccount {
    * `parseXmssIdentity` reads XMSS's lowest leaf.
    */
   identity: Uint8Array;
-  /** The most bytes of the identity, from its start, that an update writes. */
-  mutableLength: number;
+  /** The length of the account's state: the start of the identity. */
+  stateLength: number;
 }
 
 /** Read a vector account's data. Throws for one that is not finished: nothing signs for it yet. */
@@ -86,7 +86,7 @@ export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
     bump: data[104],
     systemBump: data[105],
     identity: data.slice(VECTOR_HEADER_LEN, VECTOR_HEADER_LEN + view(data).getUint16(106, true)),
-    mutableLength: view(data).getUint16(108, true),
+    stateLength: view(data).getUint16(108, true),
   };
 }
 

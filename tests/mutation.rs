@@ -14,7 +14,7 @@ use solana_instruction::Instruction;
 use solana_xmss::hazmat::SecretKey;
 use vector_signer::{create_withdraw_instruction, execute, Options, ID as PROGRAM_ID};
 
-use crate::common::{at, build_vector_account, process_transaction, with_mutable_len, NONCE};
+use crate::common::{at, build_vector_account, process_transaction, with_state_len, NONCE};
 use crate::keys::{ed25519, ed25519_pubkey, xmss_identity, ED25519, XMSS};
 use crate::rotation::fill;
 
@@ -81,7 +81,7 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
         ),
         (
             bob_vector,
-            with_mutable_len(build_vector_account(NONCE, &XMSS, &bob, FUNDS, &bob), 4),
+            with_state_len(build_vector_account(NONCE, &XMSS, &bob, FUNDS, &bob), 4),
         ),
         (stranger, Account::new(1_000_000, 0, &Address::default())),
     ];

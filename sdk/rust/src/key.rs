@@ -44,7 +44,7 @@ pub trait Key {
 
     /// The most bytes of the identity, from its start, that an update writes,
     /// as its verifier requires: 0 for a key that never changes.
-    fn mutable_len(&self) -> u16 {
+    fn state_len(&self) -> u16 {
         0
     }
 
@@ -75,6 +75,7 @@ pub trait Key {
 /// What a transaction needs of a key, whatever its [`Key::Update`].
 pub(crate) trait Signs {
     fn verifier(&self) -> Address;
+    fn state_len(&self) -> u16;
     fn signature_len(&self) -> usize;
     fn message(&self, digest: &[u8; 32]) -> Vec<u8>;
     fn encode(&self, update: &[u8], signature: Vec<u8>) -> Result<Vec<u8>, SignError>;
@@ -83,6 +84,9 @@ pub(crate) trait Signs {
 impl<K: Key> Signs for K {
     fn verifier(&self) -> Address {
         Key::verifier(self)
+    }
+    fn state_len(&self) -> u16 {
+        Key::state_len(self)
     }
     fn signature_len(&self) -> usize {
         Key::signature_len(self)
@@ -141,7 +145,7 @@ impl<K: Key> Account<K> {
     /// transaction or several: anyone can send the later ones.
     ///
     /// Accounts: `[payer, vector, system program, verifier]`. Data:
-    /// `[VectorInstruction::Initialize, mutable_len (u16 LE), ...identity]`,
+    /// `[VectorInstruction::Initialize, state_len (u16 LE), ...identity]`,
     /// the later ones without the identity.
     pub fn initialize(&self, payer: &Address) -> Vec<Instruction> {
         create(payer, &self.address, &*self.key)
@@ -170,7 +174,7 @@ impl<K: Key> Account<K> {
             ],
             data: [
                 &[VectorInstruction::Migrate as u8][..],
-                &key.mutable_len().to_le_bytes(),
+                &key.state_len().to_le_bytes(),
                 &key_hash,
             ]
             .concat(),
@@ -208,7 +212,7 @@ fn create(payer: &Address, vector: &Address, key: &impl Key) -> Vec<Instruction>
         ],
         data: [
             &[VectorInstruction::Initialize as u8][..],
-            &key.mutable_len().to_le_bytes(),
+            &key.state_len().to_le_bytes(),
             &identity,
         ]
         .concat(),
