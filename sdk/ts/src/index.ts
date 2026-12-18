@@ -1,14 +1,22 @@
 /**
- * Client of the Vector program. A signer names a key and its account;
- * `initialize` creates the account, and `execute` runs instructions as it.
+ * Client of the Vector program. A key is a public key of one verifier; its
+ * account is `vector(key)`. `account.initialize` creates it, and `execute`
+ * runs instructions as it.
  *
- * This entry point knows no verifier, and treats them all alike. Each scheme
- * with a client here is an entry point of its own. No private key enters any
- * of them: a scheme's signer takes a function that signs bytes.
+ * It knows no verifier, and treats them all alike: each verifier's package
+ * (`@blueshift-gg/vector-ed25519` and the like) makes its keys. No private
+ * key enters either: an approval's `sign` signs bytes.
  *
  * ```ts
- * import { execute } from "@blueshift-gg/vector";
- * import { ed25519Signer } from "@blueshift-gg/vector/ed25519";
+ * import { execute, vector } from "@blueshift-gg/vector";
+ * import { ed25519 } from "@blueshift-gg/vector-ed25519";
+ *
+ * const account = vector(ed25519(publicKey));
+ * await execute({
+ *   signers: [{ ...account.at(nonce), sign: (message) => wallet.signMessage(message) }],
+ *   feePayer,
+ *   instructions,
+ * });
  * ```
  */
 
@@ -28,10 +36,11 @@ export {
 export {
   execute,
   prepare,
-  type Approval,
   type Executed,
   type ExecuteParams,
   type Prepared,
+  type PrepareParams,
+  type SigningApproval,
 } from "./execute.js";
 export {
   createCloseInstruction,
@@ -40,13 +49,14 @@ export {
   createWithdrawInstruction,
 } from "./instructions.js";
 export {
-  atAddress,
-  initialize,
-  migrate,
   signed,
   signedHash,
-  vectorSigner,
+  vector,
+  verifierKey,
+  type Account,
+  type Approval,
+  type Key,
   type SignBytes,
-  type VectorSigner,
-} from "./signer.js";
+  type StateUpdate,
+} from "./key.js";
 export { createV1Transaction, type V1Limits } from "./transaction.js";

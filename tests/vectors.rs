@@ -1,6 +1,7 @@
-//! `fixtures/vectors.json`: one `Advance` signed by every scheme, Ed25519 over
-//! a nonce account, with a `Passthrough`, an expiry and the `Verify` of each
-//! signer, as reference signers made it. The TypeScript tests
+//! `fixtures/vectors.json`: two `Advance`s that every scheme signs one of, the
+//! first signer over a nonce account, with a `Passthrough`, an expiry and the
+//! `Verify` of each signer, as reference signers made it. All seven do not fit
+//! one V1 transaction. The TypeScript tests
 //! rebuild the same bytes from the same file, so the two SDKs cannot drift
 //! apart or from the program.
 //!
@@ -8,12 +9,11 @@
 //! `regenerate_vectors` and then checked: every byte that follows from the
 //! keys is rebuilt and compared, and the transaction is run on the programs.
 
-use crate::common::{at, build_vector_account, mollusk, stored, with_mutable_len, RENT};
+use crate::common::{at, build_vector_account, mollusk, stored, with_state_len, RENT};
 use crate::keys::{
-    ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity, mutable_len,
-    secp256k1_compressed_pubkey, signature_len, winternitz_identity, xmss_identity, ED25519,
-    EIP191, FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1,
-    WINTERNITZ, XMSS,
+    any_key, ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity,
+    secp256k1_compressed_pubkey, state_len, winternitz_identity, xmss_identity, ED25519, EIP191,
+    FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
 };
 use crate::rotation::fill;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -24,7 +24,7 @@ use fips204::{
 use k256::ecdsa::{Signature as Secp256k1Signature, SigningKey as Secp256k1SigningKey};
 use mollusk_svm::result::types::TransactionProgramResult;
 use pqcrypto_falcon::falcon512;
-use pqcrypto_traits::sign::{DetachedSignature, PublicKey as _};
+use pqcrypto_traits::sign::{DetachedSignature, PublicKey as _, SecretKey as _};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use solana_account::Account;
@@ -33,15 +33,26 @@ use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use solana_winternitz::hazmat;
 use vector_signer::{
-    create_withdraw_instruction, find_system_pda, find_vector_pda, prepare, signed, Options,
-    Prepared, VectorAccount, VectorSigner, ID as PROGRAM_ID,
+    create_withdraw_instruction, find_system_pda, find_vector_pda, prepare, signed,
+    Account as Vector, Approval, Options, Prepared, VectorAccount, ID as PROGRAM_ID,
 };
+use vector_testing::AnyKey;
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
+/// The Falcon-512 key the fixture signs with. `pqcrypto-falcon` draws keys and
+/// signatures from the system, so the key is kept here, written once, and a
+/// signature in the fixture is kept while what it signs is the same: so the
+/// fixture changes only where its format does.
+const FALCON512_KEY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../fixtures/vectors-falcon512.json"
+);
 const VALID_UNTIL: u64 = 1_234_567;
 const SCHEMES: [Address; 7] = [
     ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS,
 ];
+/// The schemes of each transaction, by their place in [`SCHEMES`].
+const TRANSACTIONS: [&[usize]; 2] = [&[0, 1, 2, 4], &[3, 5, 6]];
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -72,6 +83,7 @@ fn instruction_json(instruction: &Instruction) -> Value {
 }
 
 /// Everything about one signer that follows from its key and nonce.
+#[derive(Clone)]
 struct Signer {
     verifier: Address,
     identity: Vec<u8>,
@@ -81,22 +93,21 @@ struct Signer {
 }
 
 impl Signer {
-    /// It holds no key: the signatures come from the fixture, or the
-    /// reference signers.
-    fn client(&self) -> VectorSigner<'static> {
-        let client = VectorSigner::new(
-            self.verifier,
-            &self.identity,
-            signature_len(&self.verifier),
-            |_| unreachable!(),
-        );
-        let client = client
-            .with_mutable_len(mutable_len(&self.verifier))
-            .with_update(self.update.clone());
-        match self.verifier == MLDSA44 {
-            true => client.with_identity_len(MLDSA44_IDENTITY_LEN),
-            false => client,
-        }
+    /// Its account. It holds no key: the signatures come from the fixture,
+    /// or the reference signers.
+    fn client(&self) -> Vector<AnyKey> {
+        let key = any_key(self.verifier, &self.identity);
+        Vector::new(match self.verifier == MLDSA44 {
+            true => AnyKey {
+                identity_len: MLDSA44_IDENTITY_LEN,
+                ..key
+            },
+            false => key,
+        })
+    }
+
+    fn at(&self) -> Approval {
+        self.client().at(self.nonce, self.update.clone())
     }
 }
 
@@ -118,16 +129,11 @@ impl Setup {
         }
     }
 
-    /// The transaction every signer signs, Ed25519 over the nonce account: a
-    /// withdrawal of the Ed25519 account to the fee payer.
+    /// The transaction every signer signs, the first over the nonce account:
+    /// a withdrawal of the first one's account to the fee payer.
     fn prepare(&self, signers: &[Signer]) -> Prepared {
-        let mut clients: Vec<_> = signers.iter().map(Signer::client).collect();
-        let vector = clients[0].address();
-        let mut approvals: Vec<_> = clients
-            .iter_mut()
-            .zip(signers)
-            .map(|(client, signer)| client.at(signer.nonce))
-            .collect();
+        let vector = signers[0].client().address();
+        let mut approvals: Vec<_> = signers.iter().map(Signer::at).collect();
         approvals[0].nonce_account = Some((self.nonce_account, self.nonce_account_nonce));
         let withdraw = create_withdraw_instruction(&vector, &self.fee_payer, 1_000);
         let options = Options {
@@ -151,10 +157,8 @@ impl Setup {
                 after: std::slice::from_ref(passthrough),
                 ..Options::default()
             };
-            let mut client = signer.client();
-            prepare(&[client.at(signer.nonce)], &self.fee_payer, &[], &options)
-                .unwrap()
-                .digest
+            let prepared = prepare(&[signer.at()], &self.fee_payer, &[], &options);
+            prepared.unwrap().digest
         };
         json!({
             "validUntil": VALID_UNTIL.to_string(),
@@ -175,6 +179,7 @@ impl Setup {
                     "seed": hex(&Sha256::digest([signer.verifier.as_ref(), &signer.identity].concat())),
                     "systemPda": find_system_pda(&vector).0.to_string(),
                     "nonce": hex(&signer.nonce),
+                    "stateLength": state_len(&signer.verifier),
                     "update": hex(&signer.update),
                     "signedOver": hex(&match i {
                         0 => Sha256::digest([self.nonce_account_nonce, signer.nonce].concat()).into(),
@@ -194,8 +199,8 @@ fn regenerate_vectors() {
     let ed25519 = SigningKey::from_bytes(&[1; 32]);
     let secp256k1 = Secp256k1SigningKey::from_slice(&[2; 32]).unwrap();
     let eip191 = Secp256k1SigningKey::from_slice(&[3; 32]).unwrap();
-    let (falcon_pk, falcon_sk) = falcon512::keypair();
-    let (mldsa_pk, mldsa_sk) = ml_dsa_44::KG::try_keygen().unwrap();
+    let (falcon_pk, falcon_sk) = falcon512_key();
+    let (mldsa_pk, mldsa_sk) = ml_dsa_44::KG::keygen_from_seed(&[4; 32]);
     let mut state = 11;
     let winternitz = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
     let winternitz_next = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
@@ -235,54 +240,112 @@ fn regenerate_vectors() {
         })
         .collect();
 
-    let digest = setup.prepare(&signers).digest;
-    let signatures = vec![
-        ed25519.sign(&signed(&digest)).to_bytes().to_vec(),
-        {
+    let mut sign = |scheme: usize, digest: &[u8; 32]| match scheme {
+        0 => ed25519.sign(&signed(digest)).to_bytes().to_vec(),
+        1 => {
             let (signature, recovery) = eip191
-                .sign_prehash_recoverable(&eip191_envelope_hash(&digest))
+                .sign_prehash_recoverable(&eip191_envelope_hash(digest))
                 .unwrap();
             [&signature.to_bytes()[..], &[recovery.to_byte()]].concat()
-        },
-        {
+        }
+        2 => {
             let signature: Secp256k1Signature =
                 k256::ecdsa::signature::hazmat::PrehashSigner::sign_prehash(
                     &secp256k1,
-                    &vector_signer::signed_hash(&digest),
+                    &vector_signer::signed_hash(digest),
                 )
                 .unwrap();
             signature.to_bytes().to_vec()
-        },
-        {
-            let mut wire = falcon512::detached_sign(&signed(&digest), &falcon_sk)
+        }
+        3 => kept_signature(&FALCON512, digest).unwrap_or_else(|| {
+            let mut wire = falcon512::detached_sign(&signed(digest), &falcon_sk)
                 .as_bytes()
                 .to_vec();
             wire.resize(FALCON512_SIGNATURE_LEN, 0);
             wire
-        },
-        mldsa_sk.try_sign(&signed(&digest), &[]).unwrap().to_vec(),
+        }),
+        4 => mldsa_sk
+            .try_sign_with_seed(&[5; 32], &signed(digest), &[])
+            .unwrap()
+            .to_vec(),
         // The key, then the signature.
-        [
+        5 => [
             &winternitz.verifying_key().to_bytes()[..],
             winternitz
-                .sign_at(0, &vector_signer::signed_hash(&digest), fill(&mut state))
+                .sign_at(0, &vector_signer::signed_hash(digest), fill(&mut state))
                 .unwrap()
                 .as_bytes(),
         ]
         .concat(),
         // At a leaf past 0, so the update is not all zeros.
-        xmss.sign_at(5, &vector_signer::signed_hash(&digest), fill(&mut state))
+        _ => xmss
+            .sign_at(5, &vector_signer::signed_hash(digest), fill(&mut state))
             .unwrap()
             .as_bytes()
             .to_vec(),
-    ];
-    let json = setup.json(&signers, &signatures);
+    };
+    let json: Vec<Value> = TRANSACTIONS
+        .iter()
+        .map(|schemes| {
+            let signers: Vec<Signer> = schemes.iter().map(|&i| signers[i].clone()).collect();
+            let digest = setup.prepare(&signers).digest;
+            let signatures: Vec<Vec<u8>> = schemes.iter().map(|&i| sign(i, &digest)).collect();
+            setup.json(&signers, &signatures)
+        })
+        .collect();
     std::fs::write(FILE, serde_json::to_string_pretty(&json).unwrap() + "\n").unwrap();
+}
+
+/// The Falcon-512 key in [`FALCON512_KEY`], made and written if there is none.
+fn falcon512_key() -> (falcon512::PublicKey, falcon512::SecretKey) {
+    if let Ok(file) = std::fs::read_to_string(FALCON512_KEY) {
+        let key: Value = serde_json::from_str(&file).unwrap();
+        return (
+            falcon512::PublicKey::from_bytes(&unhex(&key["publicKey"])).unwrap(),
+            falcon512::SecretKey::from_bytes(&unhex(&key["secretKey"])).unwrap(),
+        );
+    }
+    let (public, secret) = falcon512::keypair();
+    let key = json!({
+        "about": "The Falcon-512 key fixtures/vectors.json signs with: a test key, for the fixture only.",
+        "publicKey": hex(public.as_bytes()),
+        "secretKey": hex(secret.as_bytes()),
+    });
+    std::fs::write(
+        FALCON512_KEY,
+        serde_json::to_string_pretty(&key).unwrap() + "\n",
+    )
+    .unwrap();
+    (public, secret)
+}
+
+/// The signature of `verifier`'s signer over `digest` in the fixture as it is,
+/// if it has one.
+fn kept_signature(verifier: &Address, digest: &[u8; 32]) -> Option<Vec<u8>> {
+    let fixtures: Value = serde_json::from_str(&std::fs::read_to_string(FILE).ok()?).ok()?;
+    fixtures
+        .as_array()?
+        .iter()
+        .filter(|fixture| fixture["digest"] == hex(digest))
+        .flat_map(|fixture| fixture["signers"].as_array().unwrap())
+        .find(|signer| address(&signer["verifier"]) == *verifier)
+        .map(|signer| unhex(&signer["signature"]))
 }
 
 #[test]
 fn vectors_are_what_the_program_and_sdk_compute() {
-    let fixture: Value = serde_json::from_str(&std::fs::read_to_string(FILE).unwrap()).unwrap();
+    let fixtures: Value = serde_json::from_str(&std::fs::read_to_string(FILE).unwrap()).unwrap();
+    let fixtures = fixtures.as_array().unwrap();
+    assert_eq!(fixtures.len(), TRANSACTIONS.len());
+    for (fixture, schemes) in fixtures.iter().zip(TRANSACTIONS) {
+        let schemes: Vec<Address> = schemes.iter().map(|&i| SCHEMES[i]).collect();
+        check(fixture, &schemes);
+    }
+}
+
+/// `fixture`, one transaction signed by `schemes`, is what the SDK builds and
+/// the programs take.
+fn check(fixture: &Value, schemes: &[Address]) {
     assert_eq!(fixture["validUntil"], VALID_UNTIL.to_string());
     let setup = Setup::new();
     assert_eq!(address(&fixture["feePayer"]), setup.fee_payer);
@@ -293,11 +356,11 @@ fn vectors_are_what_the_program_and_sdk_compute() {
     );
 
     let listed = fixture["signers"].as_array().unwrap();
-    assert_eq!(listed.len(), SCHEMES.len());
+    assert_eq!(listed.len(), schemes.len());
     let signers: Vec<Signer> = listed
         .iter()
-        .zip(SCHEMES)
-        .map(|(signer, verifier)| {
+        .zip(schemes)
+        .map(|(signer, &verifier)| {
             assert_eq!(address(&signer["verifier"]), verifier);
             Signer {
                 verifier,
@@ -313,7 +376,7 @@ fn vectors_are_what_the_program_and_sdk_compute() {
         .collect();
 
     // Every byte that follows from the keys, nonces and signatures.
-    assert_eq!(setup.json(&signers, &signatures), fixture);
+    assert_eq!(setup.json(&signers, &signatures), *fixture);
 
     // And the programs take it: the transaction lands as the fixture has
     // it, and moves every signer to the digest, Ed25519 by its nonce
@@ -331,10 +394,7 @@ fn vectors_are_what_the_program_and_sdk_compute() {
                 1_000_000_000,
                 &stored(mollusk(), &signer.client()),
             );
-            (
-                vector,
-                with_mutable_len(account, mutable_len(&signer.verifier)),
-            )
+            (vector, with_state_len(account, state_len(&signer.verifier)))
         })
         .collect();
     let nonce_account = Account {
@@ -390,11 +450,15 @@ fn vectors_are_what_the_program_and_sdk_compute() {
         assert!(account.data[VectorAccount::HEADER_LEN..].starts_with(&signer.update));
     }
 
-    // A signature moved to another signer's place does not verify.
-    let mut swapped = signatures.clone();
-    swapped[2] = signatures[0].clone();
-    assert_eq!(
-        run(&swapped).program_result,
-        TransactionProgramResult::Failure(2, ProgramError::MissingRequiredSignature)
-    );
+    // A signature moved to the place of another of its length does not
+    // verify there.
+    let same_len = (1..signatures.len()).find(|&i| signatures[i].len() == signatures[0].len());
+    if let Some(i) = same_len {
+        let mut swapped = signatures.clone();
+        swapped[i] = signatures[0].clone();
+        assert_eq!(
+            run(&swapped).program_result,
+            TransactionProgramResult::Failure(i, ProgramError::MissingRequiredSignature)
+        );
+    }
 }

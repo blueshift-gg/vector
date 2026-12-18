@@ -91,7 +91,7 @@
             },
             {
               "kind": "structFieldTypeNode",
-              "name": "mutableLen",
+              "name": "stateLen",
               "type": {
                 "kind": "numberTypeNode",
                 "format": "u16",
@@ -100,18 +100,20 @@
             },
             {
               "kind": "structFieldTypeNode",
+              "name": "commitment",
+              "type": {
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
               "name": "padding",
               "type": {
-                "kind": "arrayTypeNode",
-                "item": {
-                  "kind": "numberTypeNode",
-                  "format": "u8",
-                  "endian": "le"
-                },
-                "count": {
-                  "kind": "fixedCountNode",
-                  "value": 2
-                }
+                "kind": "numberTypeNode",
+                "format": "u8",
+                "endian": "le"
               }
             },
             {
@@ -441,9 +443,9 @@
           },
           {
             "kind": "instructionArgumentNode",
-            "name": "mutableLen",
+            "name": "stateLen",
             "docs": [
-              "The most bytes of the key, from its start, that an update writes; the verifier's own"
+              "The length of the account's state, the start of the key; the verifier's own"
             ],
             "type": {
               "kind": "numberTypeNode",
@@ -671,28 +673,9 @@
         "accounts": [
           {
             "kind": "instructionAccountNode",
-            "name": "payer",
-            "isWritable": true,
-            "isSigner": true,
-            "defaultValue": {
-              "kind": "payerValueNode"
-            }
-          },
-          {
-            "kind": "instructionAccountNode",
             "name": "vector",
             "isWritable": true,
             "isSigner": true
-          },
-          {
-            "kind": "instructionAccountNode",
-            "name": "systemProgram",
-            "isWritable": false,
-            "isSigner": false,
-            "defaultValue": {
-              "kind": "publicKeyValueNode",
-              "publicKey": "11111111111111111111111111111111"
-            }
           },
           {
             "kind": "instructionAccountNode",
@@ -725,7 +708,7 @@
           },
           {
             "kind": "instructionArgumentNode",
-            "name": "mutableLen",
+            "name": "stateLen",
             "type": {
               "kind": "numberTypeNode",
               "format": "u16",
@@ -734,9 +717,16 @@
           },
           {
             "kind": "instructionArgumentNode",
-            "name": "key",
+            "name": "keyHash",
+            "docs": [
+              "SHA256(verifier || key)"
+            ],
             "type": {
-              "kind": "bytesTypeNode"
+              "kind": "fixedSizeTypeNode",
+              "size": 32,
+              "type": {
+                "kind": "bytesTypeNode"
+              }
             }
           }
         ],

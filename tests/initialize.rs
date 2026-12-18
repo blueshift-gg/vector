@@ -21,8 +21,9 @@ use solana_program_error::ProgramError;
 use solana_program_runtime::solana_sbpf::program::BuiltinFunctionDefinition;
 use vector_signer::{
     create_initialize_nonce_instruction, create_withdraw_instruction, find_system_pda,
-    find_vector_pda, VectorAccount, VectorError, VectorSigner, ID as PROGRAM_ID,
+    find_vector_pda, VectorAccount, VectorError, ID as PROGRAM_ID,
 };
+use vector_testing::AnyKey;
 
 use crate::common::{
     account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
@@ -39,7 +40,7 @@ const FUNDS: u64 = 10_000_000_000;
 
 /// The `Initialize` of the account of `verifier` and `key`.
 fn initialize(payer: &Address, verifier: Address, key: &[u8]) -> Instruction {
-    VectorSigner::new(verifier, key, 0, |_| unreachable!())
+    vector_signer::Account::new(AnyKey::new(verifier, key, 0))
         .initialize(payer)
         .remove(0)
 }
@@ -124,7 +125,7 @@ fn a_key_its_verifier_adds_nothing_to_is_complete_in_one_call() {
             &seed,
             SCHEME.as_ref(),
             &3u64.to_le_bytes(),
-            // The key's length, then `mutable_len`: 0, Ed25519 keys never
+            // The key's length, then `state_len`: 0, Ed25519 keys never
             // change.
             &[bump, system_bump, KEY.len() as u8, 0, 0, 0, 0, 0],
             &KEY,
@@ -228,11 +229,11 @@ fn initialize_leaves_a_complete_account_as_it_is() {
     );
 }
 
-/// The verifier's `Expand` refuses an account whose `mutable_len` is not its
+/// The verifier's `Expand` refuses an account whose `state_len` is not its
 /// scheme's: whoever sends the first `Initialize` cannot make a key that never
 /// changes take updates, or one that must change keep still.
 #[test]
-fn initialize_refuses_a_mutable_len_the_verifier_does_not_take() {
+fn initialize_refuses_a_state_len_the_verifier_does_not_take() {
     let mut world = World::new(0);
     world.refuses(
         |initialize| initialize.data[1] ^= 1,
@@ -332,7 +333,7 @@ fn an_unfinished_account_acts_for_no_one() {
     let key = SigningKey::from_bytes(&[5; 32]);
     let identity = ed25519_pubkey(&key);
     let mut signer = ed25519(&key);
-    let vector = signer.address();
+    let vector = signer.account.address();
     let mut account = build_vector_account(NONCE, &ED25519, &identity, 1_000_000_000, &identity);
     account.data[..32].fill(0);
     let receiver = Address::new_unique();
@@ -341,7 +342,7 @@ fn an_unfinished_account_acts_for_no_one() {
     // The client signs at no zero nonce, so this is signed at another. The
     // `Advance` reads the account before it makes the digest.
     let withdraw = create_withdraw_instruction(&vector, &receiver, 1);
-    let passthrough = passthrough(&[signer.at(NONCE)], &[withdraw]);
+    let passthrough = passthrough(&mut [signer.at(NONCE)], &[withdraw]);
     let transaction =
         advance(&mut [signer.at(NONCE)], std::slice::from_ref(&passthrough)).instructions;
 

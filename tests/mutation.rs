@@ -12,9 +12,9 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_xmss::hazmat::SecretKey;
-use vector_signer::{create_withdraw_instruction, execute, Approval, Options, ID as PROGRAM_ID};
+use vector_signer::{create_withdraw_instruction, execute, Options, ID as PROGRAM_ID};
 
-use crate::common::{at, build_vector_account, process_transaction, with_mutable_len, NONCE};
+use crate::common::{at, build_vector_account, process_transaction, with_state_len, NONCE};
 use crate::keys::{ed25519, ed25519_pubkey, xmss_identity, ED25519, XMSS};
 use crate::rotation::fill;
 
@@ -50,7 +50,7 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     let bob_key = xmss.verifying_key().to_bytes();
     let bob = xmss_identity(&bob_key, 0);
     let mut one = ed25519(&alice_key);
-    let alice_vector = one.address();
+    let alice_vector = one.account.address();
     // Bob keeps his key: leaf 0 signs, leaf 1 is next.
     let mut two = crate::keys::xmss(&bob_key, 0, |digest| {
         Ok(xmss
@@ -58,7 +58,7 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
             .as_bytes()
             .to_vec())
     });
-    let bob_vector = two.address();
+    let bob_vector = two.account.address();
 
     let receiver = Address::new_unique();
     // Named by no instruction, as signed.
@@ -81,22 +81,18 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
         ),
         (
             bob_vector,
-            with_mutable_len(build_vector_account(NONCE, &XMSS, &bob, FUNDS, &bob), 4),
+            with_state_len(build_vector_account(NONCE, &XMSS, &bob, FUNDS, &bob), 4),
         ),
         (stranger, Account::new(1_000_000, 0, &Address::default())),
     ];
 
-    let signers = &mut [
-        Approval {
-            nonce_account: Some((nonce, FIRST)),
-            ..one.at(NONCE)
-        },
-        two.at(NONCE),
-    ];
+    let mut over_nonce = one.at(NONCE);
+    over_nonce.approval.nonce_account = Some((nonce, FIRST));
+    let signers = &mut [over_nonce, two.at(NONCE)];
     let withdraw = create_withdraw_instruction(&alice_vector, &receiver, 1_000);
     let payer = Address::new_unique();
     let executed = execute(signers, &payer, &[withdraw], &Options::default()).unwrap();
-    let (transaction, digest) = (executed.instructions, executed.next_nonce);
+    let (transaction, digest) = (executed.instructions, executed.digest);
 
     let mollusk = at(1);
     let run =

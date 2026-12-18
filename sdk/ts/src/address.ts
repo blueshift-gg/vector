@@ -1,4 +1,4 @@
-/** The addresses of a vector account and of its system account. Internal: a signer holds its own. */
+/** The addresses of a vector account and of its system account. Internal: an account holds its own. */
 import { PublicKey } from "@solana/web3.js";
 
 import { PROGRAM_ID } from "./account.js";
@@ -20,7 +20,7 @@ export const findVectorPda = (verifier: PublicKey, identity: Uint8Array) =>
 export const findSystemPda = (vector: PublicKey) => findPda(vector.toBytes());
 
 /**
- * `@solana/web3.js` 3 derives addresses only asynchronously, and a signer is
+ * `@solana/web3.js` 3 derives addresses only asynchronously, and an account is
  * made synchronously. Same algorithm: the first bump from 255 down whose hash
  * is off the ed25519 curve.
  */

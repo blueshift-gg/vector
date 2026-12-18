@@ -12,22 +12,13 @@ import {
   execute,
   fetchVectorAccount,
   prepare,
-  vectorSigner,
+  vector,
+  verifierKey,
+  type Approval,
+  type SigningApproval,
 } from "../src/index.js";
 import { MAX_PASSTHROUGH_SIGNERS } from "../src/execute.js";
-import { MAX_PERMITTED_DATA_INCREASE } from "../src/signer.js";
-import { ED25519, ED25519_SIGNATURE_LEN, ed25519Signer } from "../src/schemes/ed25519.js";
-import { EIP191, EIP191_SIGNATURE_LEN } from "../src/schemes/eip191.js";
-import {
-  FALCON512_IDENTITY_LEN,
-  FALCON512_PUBLIC_KEY_LEN,
-  FALCON512_SIGNATURE_LEN,
-  FALCON512,
-} from "../src/schemes/falcon512.js";
-import { MLDSA44_IDENTITY_LEN, MLDSA44_SIGNATURE_LEN, MLDSA44 } from "../src/schemes/mldsa44.js";
-import { SECP256K1, SECP256K1_SIGNATURE_LEN } from "../src/schemes/secp256k1.js";
-import { WINTERNITZ, winternitzSigner } from "../src/schemes/winternitz.js";
-import { XMSS_PUBLIC_KEY_LEN, XMSS, xmssSigner } from "../src/schemes/xmss.js";
+import { MAX_PERMITTED_DATA_INCREASE } from "../src/key.js";
 
 const read = (path: string) =>
   JSON.parse(readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"));
@@ -46,50 +37,23 @@ test("the SDK's address, instructions and errors are the IDL's", () => {
 });
 
 // Pinned by the Rust test `the_program_fixture_is_the_programs`.
-test("the SDK's lengths and verifiers are the program's", () => {
-  const sign = () => new Uint8Array();
-  const winternitz = winternitzSigner(new Uint8Array(41), new Uint8Array(41), sign);
-  const xmss = xmssSigner(new Uint8Array(XMSS_PUBLIC_KEY_LEN), 0, sign);
+test("the SDK's lengths are the program's", () => {
   expect({
     headerLen: VECTOR_HEADER_LEN,
     nonceAccountLen: NONCE_ACCOUNT_LEN,
     maxDataIncrease: MAX_PERMITTED_DATA_INCREASE,
     maxPassthroughSigners: MAX_PASSTHROUGH_SIGNERS,
-    mldsa44IdentityLen: MLDSA44_IDENTITY_LEN,
-    falcon512PublicKeyLen: FALCON512_PUBLIC_KEY_LEN,
-    falcon512IdentityLen: FALCON512_IDENTITY_LEN,
-    xmssPublicKeyLen: XMSS_PUBLIC_KEY_LEN,
-    ed25519SignatureLen: ED25519_SIGNATURE_LEN,
-    mldsa44SignatureLen: MLDSA44_SIGNATURE_LEN,
-    falcon512SignatureLen: FALCON512_SIGNATURE_LEN,
-    secp256k1SignatureLen: SECP256K1_SIGNATURE_LEN,
-    eip191SignatureLen: EIP191_SIGNATURE_LEN,
-    // What a `Verify` of a key that rotates carries after its update: the key
-    // the identity commits to (Winternitz), then the signature.
-    winternitzSignatureLen: winternitz.signatureLength,
-    xmssSignatureLen: xmss.signatureLength,
-    // How many bytes of the identity an update writes.
-    winternitzMutableLen: winternitz.mutableLength,
-    xmssMutableLen: xmss.mutableLength,
-    verifiers: Object.fromEntries(
-      Object.entries({
-        ed25519: ED25519,
-        mldsa44: MLDSA44,
-        falcon512: FALCON512,
-        secp256k1: SECP256K1,
-        eip191: EIP191,
-        winternitz: WINTERNITZ,
-        xmss: XMSS,
-      }).map(([name, verifier]) => [name, verifier.toBase58()])
-    ),
   }).toEqual(read("fixtures/program.json"));
 });
 
 const address = (byte: number) => new PublicKey(new Uint8Array(32).fill(byte));
 const NONCE = new Uint8Array(32).fill(0xff);
+/** The key of a verifier that this file names by address only: none runs here. */
+const key = (byte: number) =>
+  verifierKey({ verifier: address(9), identity: new Uint8Array(32).fill(byte), signatureLength: 64 });
 
 test("an instruction keeps the signers that are not vector accounts", () => {
-  const signer = ed25519Signer(new Uint8Array(32).fill(7), () => new Uint8Array(64));
+  const signer = vector(key(7));
   const nested = new TransactionInstruction({
     programId: address(9),
     keys: [
@@ -99,7 +63,7 @@ test("an instruction keeps the signers that are not vector accounts", () => {
     data: new Uint8Array(),
   });
   const passthrough = prepare({
-    signers: [{ signer, nonce: NONCE }],
+    signers: [signer.at(NONCE)],
     feePayer: address(1),
     instructions: [nested],
   })
@@ -116,51 +80,56 @@ test("an instruction keeps the signers that are not vector accounts", () => {
 
 test("a one-time key signs last, and nothing that does not check out", async () => {
   const asked: string[] = [];
-  const signer = (name: string, byte: number, rotates = false, refuses = false) =>
-    vectorSigner({
-      verifier: ED25519,
-      identity: new Uint8Array(32).fill(byte),
-      // A key that rotates names the hash of the next.
-      update: rotates ? address(7).toBytes() : undefined,
-      signatureLength: 64,
+  // A key that rotates names the hash of the next.
+  const signer = (name: string, byte: number, signature: Uint8Array | Error, signatureLength = 64) =>
+    (nonce: Uint8Array, rotates = false): SigningApproval => ({
+      ...vector(
+        verifierKey<Uint8Array>({
+          verifier: address(9),
+          identity: new Uint8Array(32).fill(byte),
+          stateLength: rotates ? 32 : 0,
+          update: (update) => update,
+          signatureLength,
+        })
+      ).at(nonce, rotates ? address(7).toBytes() : new Uint8Array()),
       sign: () => {
         asked.push(name);
-        if (refuses) throw new Error("refused");
-        return new Uint8Array(64);
+        if (signature instanceof Error) throw signature;
+        return signature;
       },
     });
-  const once = signer("once", 1, true);
-  const often = signer("often", 2);
-  const run = (signers: Parameters<typeof execute>[0]["signers"], more = {}) =>
+  const once = (nonce = NONCE) => signer("once", 1, new Uint8Array(64))(nonce, true);
+  const often = signer("often", 2, new Uint8Array(64));
+  const run = (signers: SigningApproval[], more = {}) =>
     execute({ signers, feePayer: address(1), instructions: [], ...more });
 
-  await run([once, often].map((signer) => ({ signer, nonce: NONCE })));
+  await run([once(), often(NONCE)]);
   expect(asked.splice(0)).toEqual(["often", "once"]);
 
-  const refuses = signer("refuses", 3, false, true);
-  await expect(run([once, refuses].map((signer) => ({ signer, nonce: NONCE })))).rejects.toThrow("refused");
+  await expect(run([once(), signer("refuses", 3, new Error("refused"))(NONCE)])).rejects.toThrow("refused");
   expect(asked.splice(0)).toEqual(["refuses"]);
+  // A signature of another length than the digest covers.
+  const short = signer("short", 4, new Uint8Array(63))(NONCE);
+  await expect(run([once(), short])).rejects.toThrow("signature 1 is 63 bytes");
+  expect(asked.splice(0)).toEqual(["short"]);
 
-  const good = { signer: once, nonce: NONCE };
   const foreign = new TransactionInstruction({ programId: address(9), keys: [], data: new Uint8Array() });
   await expect(run([])).rejects.toThrow("at least one signer");
-  await expect(run([good, good])).rejects.toThrow("listed twice");
-  await expect(run([{ signer: once, nonce: new Uint8Array() }])).rejects.toThrow("A nonce is 32 bytes");
-  await expect(run([{ signer: once, nonce: new Uint8Array(32) }])).rejects.toThrow("not finished");
+  await expect(run([once(), once()])).rejects.toThrow("listed twice");
+  await expect(run([once(new Uint8Array())])).rejects.toThrow("A nonce is 32 bytes");
+  await expect(run([once(new Uint8Array(32))])).rejects.toThrow("not finished");
   await expect(
-    run([{ ...good, nonceAccount: { address: address(5), nonce: new Uint8Array(32) } }])
+    run([{ ...once(), nonceAccount: { address: address(5), nonce: new Uint8Array(32) } }])
   ).rejects.toThrow("not finished");
-  await expect(run([good], { validUntil: -1 })).rejects.toThrow("u64");
-  await expect(run([good], { instructions: [foreign] })).rejects.toThrow("as a signer");
+  await expect(run([once()], { validUntil: -1 })).rejects.toThrow("u64");
+  await expect(run([once()], { instructions: [foreign] })).rejects.toThrow("as a signer");
+  // Too big for a V1 transaction once every signature is in.
+  const big = signer("big", 5, new Uint8Array(4096), 4096)(NONCE);
+  await expect(run([once(), big])).rejects.toThrow("over the 4096 of a V1 transaction");
   expect(asked).toEqual([]);
 });
 
-test("a key or an account that is not one is refused where it comes in", async () => {
-  const sign = () => new Uint8Array(64);
-  expect(() => ed25519Signer(new Uint8Array(31), sign)).toThrow("32 bytes, got 31");
-  expect(() => winternitzSigner(new Uint8Array(41), new Uint8Array(40), sign)).toThrow("41 bytes, got 40");
-  expect(() => xmssSigner(new Uint8Array(40), 0, sign)).toThrow("41 bytes, got 40");
-
+test("an account that is not one is refused where it comes in", async () => {
   const holding = (owner: PublicKey, data: Uint8Array) =>
     fetchVectorAccount({ getAccountInfo: async () => ({ owner, data }) } as unknown as Connection, address(1));
   const data = new Uint8Array(VECTOR_HEADER_LEN + 32).fill(9);
@@ -181,3 +150,133 @@ test("the nonce account signs its initialization", () => {
   expect(Array.from(init.data)).toEqual([VectorInstruction.InitializeNonce]);
   expect(init.keys[0]).toMatchObject({ isSigner: true, isWritable: true });
 });
+
+// Run by the Rust SDK too, in `preflight_is_the_fixtures`.
+test("what is refused before any key signs is the fixture's", async () => {
+  const { feePayer, verifier, cases } = read("fixtures/preflight.json");
+  for (const { name, signers, signatureLength, sameAccount, nonce, error } of cases) {
+    let signed = 0;
+    const approvals = Array.from({ length: signers }, (_, i) => ({
+      ...vector(
+        verifierKey({
+          verifier: new PublicKey(verifier),
+          identity: new Uint8Array(32).fill(sameAccount ? 1 : i + 1),
+          signatureLength,
+        })
+      ).at(nonce ? Uint8Array.from(Buffer.from(nonce, "hex")) : NONCE),
+      sign: () => {
+        signed++;
+        return new Uint8Array(signatureLength);
+      },
+    }));
+    const run = execute({ signers: approvals, feePayer: new PublicKey(feePayer), instructions: [] });
+    if (!error) {
+      await expect(run, name).resolves.toBeDefined();
+      continue;
+    }
+    await expect(run, name).rejects.toThrow(new RegExp(error, "i"));
+    expect(signed, name).toBe(0);
+  }
+});
+
+test("what prepare returns does not change with what was passed to it", () => {
+  const signer = vector(key(7));
+  const before = [new TransactionInstruction({ programId: address(9), keys: [], data: new Uint8Array(4) })];
+  const signers = [signer.at(NONCE)];
+  const prepared = prepare({ signers, feePayer: address(1), instructions: [], before });
+  const expected = prepared.finish([new Uint8Array(64)]);
+  // Changed while the key signs.
+  before[0].data = Buffer.alloc(4000);
+  before.push(before[0]);
+  signers[0].nonce.fill(1);
+  expect(prepared.finish([new Uint8Array(64)])).toEqual(expected);
+  // Nor does what it returns share anything with it.
+  expected[0].data[0] = 1;
+  expect(prepared.finish([new Uint8Array(64)])[0].data[0]).toBe(0);
+});
+
+// A key that never changes signs a `Verify` that is the signature alone: its
+// account's `state_len` of 0 says there is no update. One that changes
+// carries its update behind its length. Pinned by the Rust test
+// `a_stateless_verify_is_the_signature_alone`.
+test("a stateless Verify is the signature alone, a stateful one leads with its updates", () => {
+  const signature = new Uint8Array(64).fill(1);
+  const sign = () => signature;
+  const feePayer = address(8);
+
+  const [stateless] = prepareVerifies(vector(key(7)).at(NONCE), feePayer, sign);
+  expect(stateless.data).toEqual(signature);
+
+  const rotating = verifierKey<Uint8Array>({
+    verifier: address(9),
+    identity: new Uint8Array(32).fill(6),
+    signatureLength: 64,
+    stateLength: 4,
+    update: (update) => update,
+  });
+  const [stateful] = prepareVerifies(vector(rotating).at(NONCE, Uint8Array.of(7, 7)), feePayer, sign);
+  // One update, at 0, of 2 bytes.
+  expect(stateful.data).toEqual(Uint8Array.from([1, 0, 0, 2, 0, 7, 7, ...signature]));
+
+  expect(() =>
+    prepareVerifies(vector(rotating).at(NONCE, Uint8Array.of(7, 7, 7, 7, 7)), feePayer, sign)
+  ).toThrow("past the key's stateLength of 4");
+});
+
+// Pinned by the Rust test `advance_writes_each_update_within_the_state`.
+test("a stateful Verify carries any number of updates, each within the state, in order", () => {
+  const signature = new Uint8Array(64).fill(1);
+  const sign = () => signature;
+  const feePayer = address(8);
+  const patching = verifierKey<[number, number[]][]>({
+    verifier: address(9),
+    identity: new Uint8Array(32).fill(6),
+    signatureLength: 64,
+    stateLength: 8,
+    updates: (updates) => updates.map(([offset, bytes]) => ({ offset, bytes: Uint8Array.from(bytes) })),
+  });
+  const verifies = (updates: [number, number[]][]) =>
+    prepareVerifies(vector(patching).at(NONCE, updates), feePayer, sign);
+
+  // Two updates: 2 bytes at 0, 1 at 5.
+  const [two] = verifies([
+    [0, [7, 7]],
+    [5, [9]],
+  ]);
+  expect(two.data).toEqual(Uint8Array.from([2, 0, 0, 2, 0, 7, 7, 5, 0, 1, 0, 9, ...signature]));
+  // None, and one to the very end of the state.
+  expect(verifies([])[0].data).toEqual(Uint8Array.from([0, ...signature]));
+  expect(verifies([[6, [7, 7]]])[0].data.subarray(0, 7)).toEqual(Uint8Array.of(1, 6, 0, 2, 0, 7, 7));
+
+  // Past the state, over each other, or out of order.
+  for (const updates of [
+    [[7, [7, 7]]],
+    [
+      [0, [7, 7]],
+      [1, [9]],
+    ],
+    [
+      [5, [9]],
+      [0, [7]],
+    ],
+  ] as [number, number[]][][]) {
+    expect(() => verifies(updates)).toThrow("out of order or over each other");
+  }
+
+  // A key that never changes takes none.
+  const fixed = verifierKey<[number, number[]][]>({
+    verifier: address(9),
+    identity: new Uint8Array(32).fill(5),
+    signatureLength: 64,
+    updates: (updates) => updates.map(([offset, bytes]) => ({ offset, bytes: Uint8Array.from(bytes) })),
+  });
+  expect(() =>
+    prepareVerifies(vector(fixed).at(NONCE, [[0, [7]]]), feePayer, sign)
+  ).toThrow("never changes takes no update");
+});
+
+/** The `Verify`s of a transaction `approval` signs alone, with `sign`. */
+function prepareVerifies(approval: Approval, feePayer: PublicKey, sign: () => Uint8Array) {
+  const prepared = prepare({ signers: [approval], feePayer, instructions: [] });
+  return prepared.finish(prepared.messages.map(sign)).slice(0, 1);
+}

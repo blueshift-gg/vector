@@ -10,10 +10,11 @@ export const sha256 = (...parts: Uint8Array[]): Uint8Array => nobleSha256(concat
 export const view = (bytes: Uint8Array) =>
   new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
-/** `bytes`, which came from the caller, if there are `length` of them. */
+/** A copy of `bytes`, which came from the caller, if there are `length` of them. */
 export function exactly(length: number, bytes: Uint8Array, what: string): Uint8Array {
   if (bytes.length !== length) throw new Error(`${what} is ${length} bytes, got ${bytes.length}`);
-  return bytes;
+  // A copy: what a key holds does not change with the caller's buffer.
+  return Uint8Array.from(bytes);
 }
 
 /** `value`, which came from the caller, if it fits: a `DataView` would write another number. */

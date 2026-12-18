@@ -12,8 +12,42 @@ pub use solana_falcon512::{
     FALCON_512_PUBKEY_LEN as FALCON512_PUBLIC_KEY_LEN,
     FALCON_512_SIGNATURE_LEN as FALCON512_SIGNATURE_LEN,
 };
-pub use solana_xmss::PUBLIC_KEY_LEN as XMSS_PUBLIC_KEY_LEN;
-use vector_signer::{signed, signed_hash, SignError, VectorSigner};
+use vector_signer::{signed, signed_hash, Account, SignError, Signing};
+use vector_testing::AnyKey;
+
+type Sign<'a> = dyn FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a;
+
+/// An account of a key of any verifier, and what signs for it: the digest
+/// itself, as the test's `sign` makes a signature of it.
+pub struct Owner<'a> {
+    pub account: Account<AnyKey>,
+    /// What its signatures write over the start of the identity.
+    pub update: Vec<u8>,
+    sign: Box<Sign<'a>>,
+}
+
+impl<'a> Owner<'a> {
+    pub fn new(
+        key: AnyKey,
+        sign: impl FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a,
+    ) -> Self {
+        Self {
+            account: Account::new(key),
+            update: vec![],
+            sign: Box::new(sign),
+        }
+    }
+
+    pub fn sign(&mut self, digest: &[u8; 32]) -> Result<Vec<u8>, SignError> {
+        (self.sign)(digest)
+    }
+
+    pub fn at(&mut self, nonce: [u8; 32]) -> Signing<'_> {
+        let sign = &mut self.sign;
+        (self.account.at(nonce, self.update.clone()))
+            .sign_with(move |digest| sign(digest.try_into()?))
+    }
+}
 
 // The address each verifier in `verifiers/` is built for.
 pub const ED25519: Address = Address::from_str_const("ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG");
@@ -48,7 +82,7 @@ pub fn signature_len(verifier: &Address) -> usize {
 
 /// How many bytes of the identity an update of `verifier`'s scheme writes:
 /// the hash of the next key, or the next leaf.
-pub fn mutable_len(verifier: &Address) -> u16 {
+pub fn state_len(verifier: &Address) -> u16 {
     match *verifier {
         WINTERNITZ => 32,
         XMSS => 4,
@@ -78,22 +112,30 @@ pub fn xmss_identity(key: &[u8], leaf: u32) -> Vec<u8> {
     [&leaf.to_le_bytes()[..], key].concat()
 }
 
+/// The key of `verifier` and `identity`, as its scheme has it: its
+/// signature's length and its `state_len`.
+pub fn any_key(verifier: Address, identity: &[u8]) -> AnyKey {
+    AnyKey {
+        state_len: state_len(&verifier),
+        ..AnyKey::new(verifier, identity, signature_len(&verifier))
+    }
+}
+
 /// A Winternitz signer of `key`, of its own account, which names
 /// `next_key`. `sign` signs once, the SHA-256 of what Vector signs.
 pub fn winternitz<'a>(
     key: &[u8],
     next_key: &[u8],
     mut sign: impl FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a,
-) -> VectorSigner<'a> {
+) -> Owner<'a> {
     let key = key.to_vec();
-    VectorSigner::new(
-        WINTERNITZ,
-        &winternitz_identity(&key),
-        signature_len(&WINTERNITZ),
-        move |digest| Ok([&key[..], &sign(&signed_hash(digest))?].concat()),
-    )
-    .with_mutable_len(mutable_len(&WINTERNITZ))
-    .with_update(winternitz_identity(next_key).to_vec())
+    Owner {
+        update: winternitz_identity(next_key).to_vec(),
+        ..Owner::new(
+            any_key(WINTERNITZ, &winternitz_identity(&key)),
+            move |digest| Ok([&key[..], &sign(&signed_hash(digest))?].concat()),
+        )
+    }
 }
 
 /// An XMSS signer of `key`. `sign` signs at `leaf`, the SHA-256 of what
@@ -102,15 +144,13 @@ pub fn xmss<'a>(
     key: &[u8],
     leaf: u32,
     mut sign: impl FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a,
-) -> VectorSigner<'a> {
-    VectorSigner::new(
-        XMSS,
-        &xmss_identity(key, 0),
-        signature_len(&XMSS),
-        move |digest| sign(&signed_hash(digest)),
-    )
-    .with_mutable_len(mutable_len(&XMSS))
-    .with_update((leaf + 1).to_le_bytes().to_vec())
+) -> Owner<'a> {
+    Owner {
+        update: (leaf + 1).to_le_bytes().to_vec(),
+        ..Owner::new(any_key(XMSS, &xmss_identity(key, 0)), move |digest| {
+            sign(&signed_hash(digest))
+        })
+    }
 }
 
 /// The identity of an Ed25519 key.
@@ -118,14 +158,11 @@ pub fn ed25519_pubkey(signing_key: &SigningKey) -> [u8; 32] {
     signing_key.verifying_key().to_bytes()
 }
 
-pub fn ed25519(key: &SigningKey) -> VectorSigner<'static> {
+pub fn ed25519(key: &SigningKey) -> Owner<'static> {
     let key = key.clone();
-    VectorSigner::new(
-        ED25519,
-        &ed25519_pubkey(&key),
-        signature_len(&ED25519),
-        move |digest| Ok(key.sign(&signed(digest)).to_vec()),
-    )
+    Owner::new(any_key(ED25519, &ed25519_pubkey(&key)), move |digest| {
+        Ok(key.sign(&signed(digest)).to_vec())
+    })
 }
 
 /// The identity of a plain secp256k1 key: its compressed point.

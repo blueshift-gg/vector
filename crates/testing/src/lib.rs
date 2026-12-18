@@ -1,7 +1,7 @@
 //! A test harness for a verifier of Vector accounts.
 //!
 //! It runs the Vector program and yours in Mollusk. Describe a key of your
-//! scheme as a [`Key`], and it takes the key through what every verifier has
+//! scheme as a [`Scheme`], and it takes the key through what every verifier has
 //! to support: an account is created, its advance lands, and through it the
 //! account withdraws, closes, and signs for another program; and what none
 //! may accept is refused. The helpers
@@ -35,30 +35,81 @@ use spl_token_interface::{
     instruction::{mint_to, set_authority, AuthorityType},
     state::{Account as TokenAccount, AccountState, Mint},
 };
-use vector_interface::{split_update, MUTABLE_LEN};
+use vector_interface::{split_verify, STATE_LEN};
 use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, find_system_pda,
-    find_vector_pda, prepare, Approval, Executed, Options, Prepared, VectorAccount, VectorSigner,
-    ID as PROGRAM_ID,
+    find_vector_pda, prepare, Account as Vector, Executed, Key, Options, Prepared, SignError,
+    Signing, VectorAccount, ID as PROGRAM_ID,
 };
+
+/// A key of any verifier, as the bytes it is made of: for a test that signs
+/// by hand, or badly. What it signs is the digest itself, and its signature
+/// is carried as given.
+#[derive(Clone)]
+pub struct AnyKey {
+    pub verifier: Address,
+    pub identity: Vec<u8>,
+    /// Of the identity once the verifier has added to it.
+    pub identity_len: usize,
+    pub signature_len: usize,
+    pub state_len: u16,
+}
+
+impl AnyKey {
+    /// The key `identity` of `verifier`, whole as given, that never changes.
+    pub fn new(verifier: Address, identity: &[u8], signature_len: usize) -> Self {
+        Self {
+            verifier,
+            identity: identity.to_vec(),
+            identity_len: identity.len(),
+            signature_len,
+            state_len: 0,
+        }
+    }
+}
+
+impl Key for AnyKey {
+    /// The update itself.
+    type Update = Vec<u8>;
+
+    fn verifier(&self) -> Address {
+        self.verifier
+    }
+    fn identity(&self) -> Vec<u8> {
+        self.identity.clone()
+    }
+    fn identity_len(&self) -> usize {
+        self.identity_len
+    }
+    fn state_len(&self) -> u16 {
+        self.state_len
+    }
+    fn update(&self, update: &Vec<u8>) -> Result<Vec<u8>, SignError> {
+        Ok(update.clone())
+    }
+    fn signature_len(&self) -> usize {
+        self.signature_len
+    }
+    fn message(&self, digest: &[u8; 32]) -> Vec<u8> {
+        digest.to_vec()
+    }
+}
 
 /// The `Passthrough` that runs `instructions` as the accounts of `signers`, to
 /// change before they sign it: pass it as one of [`Options::after`].
-pub fn passthrough(signers: &[Approval], instructions: &[Instruction]) -> Instruction {
+pub fn passthrough(signers: &mut [Signing], instructions: &[Instruction]) -> Instruction {
     let payer = Address::new_unique();
-    let prepared = prepare(signers, &payer, instructions, &Options::default()).unwrap();
-    prepared
-        .finish(&vec![[]; signers.len()])
-        .unwrap()
-        .pop()
-        .unwrap()
+    let executed = execute(signers, &payer, instructions, &Options::default()).unwrap();
+    executed.instructions.into_iter().last().unwrap()
 }
 
 /// The transaction that runs `instructions` as the account of `verifier` and
 /// `identity`, at `nonce`, for a test that signs it by hand, or badly: see
 /// [`Prepared::finish`]. `update` is what the `Advance` writes over the
-/// start of the identity. The digest covers it, and `signature_len`, the
-/// length of the signature to come.
+/// start of the identity: the key's `state_len` is its length, so none is
+/// a key that never changes, whose `Verify` is the signature alone. The
+/// digest covers it, and `signature_len`, the length of the signature to
+/// come.
 pub fn unsigned(
     verifier: &Address,
     identity: &[u8],
@@ -67,12 +118,77 @@ pub fn unsigned(
     nonce: [u8; 32],
     instructions: &[Instruction],
 ) -> Prepared {
-    let mut signer =
-        VectorSigner::new(*verifier, identity, signature_len, |_| Err("no key".into()))
-            .with_update(update.to_vec());
+    let key = AnyKey {
+        state_len: update.len().try_into().unwrap(),
+        ..AnyKey::new(*verifier, identity, signature_len)
+    };
     let payer = Address::new_unique();
     prepare(
-        &[signer.at(nonce)],
+        &[Vector::new(key).at(nonce, update.to_vec())],
+        &payer,
+        instructions,
+        &Options::default(),
+    )
+    .unwrap()
+}
+
+/// A key whose `Verify` carries the updates it is given: see
+/// [`unsigned_updates`].
+#[derive(Clone)]
+struct UpdatesKey {
+    key: AnyKey,
+}
+
+impl Key for UpdatesKey {
+    type Update = Vec<(u16, Vec<u8>)>;
+
+    fn verifier(&self) -> Address {
+        self.key.verifier
+    }
+    fn identity(&self) -> Vec<u8> {
+        self.key.identity.clone()
+    }
+    fn identity_len(&self) -> usize {
+        self.key.identity_len
+    }
+    fn state_len(&self) -> u16 {
+        self.key.state_len
+    }
+    fn update(&self, _: &Self::Update) -> Result<Vec<u8>, SignError> {
+        Ok(vec![])
+    }
+    fn updates(&self, updates: &Self::Update) -> Result<Vec<(u16, Vec<u8>)>, SignError> {
+        Ok(updates.clone())
+    }
+    fn signature_len(&self) -> usize {
+        self.key.signature_len
+    }
+    fn message(&self, digest: &[u8; 32]) -> Vec<u8> {
+        digest.to_vec()
+    }
+}
+
+/// [`unsigned`], with `updates` of the state, each an offset in it and the
+/// bytes there, in place of one over its start: for a test of how a verifier
+/// reads the state they make. `state_len` is the key's.
+pub fn unsigned_updates(
+    verifier: &Address,
+    identity: &[u8],
+    signature_len: usize,
+    state_len: u16,
+    updates: &[(u16, Vec<u8>)],
+    nonce: [u8; 32],
+    instructions: &[Instruction],
+) -> Prepared {
+    let key = UpdatesKey {
+        key: AnyKey {
+            state_len,
+            ..AnyKey::new(*verifier, identity, signature_len)
+        },
+    };
+    let payer = Address::new_unique();
+    prepare(
+        &[Vector::new(key).at(nonce, updates.to_vec())],
         &payer,
         instructions,
         &Options::default(),
@@ -96,22 +212,22 @@ pub fn load_vector(mollusk: &mut Mollusk) {
     );
 }
 
-/// The verifier of a signer's account, its `mutable_len` (u16 LE), and the
+/// The verifier of a signer's account, its `state_len` (u16 LE), and the
 /// key it is created with.
-fn created_with(signer: &VectorSigner) -> (Address, [u8; 2], Vec<u8>) {
+fn created_with<K: Key>(signer: &Vector<K>) -> (Address, [u8; 2], Vec<u8>) {
     let initialize = &signer.initialize(&Address::default())[0];
-    let (mutable_len, key) = initialize.data[1..].split_first_chunk().unwrap();
-    (initialize.accounts[3].pubkey, *mutable_len, key.to_vec())
+    let (state_len, key) = initialize.data[1..].split_first_chunk().unwrap();
+    (initialize.accounts[3].pubkey, *state_len, key.to_vec())
 }
 
 /// What the account of `signer` holds after its header once it is complete:
 /// the key, and what its verifier adds.
-pub fn stored(mollusk: Mollusk, signer: &VectorSigner) -> Vec<u8> {
+pub fn stored<K: Key>(mollusk: Mollusk, signer: &Vector<K>) -> Vec<u8> {
     created(mollusk, signer).0.data[VectorAccount::HEADER_LEN..].to_vec()
 }
 
 /// The account of `signer` once it is complete, and what that cost.
-fn created(mut mollusk: Mollusk, signer: &VectorSigner) -> (Account, u64) {
+fn created<K: Key>(mut mollusk: Mollusk, signer: &Vector<K>) -> (Account, u64) {
     mollusk.compute_budget.compute_unit_limit = 1_400_000;
     let (verifier, ..) = created_with(signer);
     let (system_program, system_program_account) = keyed_account_for_system_program();
@@ -196,10 +312,10 @@ pub fn build_vector_account(
     }
 }
 
-/// `account`, a vector account, holding `mutable_len`: the most bytes an
+/// `account`, a vector account, holding `state_len`: the most bytes an
 /// update writes over the start of its identity.
-pub fn with_mutable_len(mut account: Account, mutable_len: u16) -> Account {
-    account.data[MUTABLE_LEN..MUTABLE_LEN + 2].copy_from_slice(&mutable_len.to_le_bytes());
+pub fn with_state_len(mut account: Account, state_len: u16) -> Account {
+    account.data[STATE_LEN..STATE_LEN + 2].copy_from_slice(&state_len.to_le_bytes());
     account
 }
 
@@ -229,37 +345,53 @@ pub fn expected_advanced_data(
 /// and the update its `Verify` carries over the start of the identity.
 fn advanced(account: &Account, executed: &Executed) -> Vec<u8> {
     let mut data = account.data.clone();
-    data[..32].copy_from_slice(&executed.next_nonce);
-    let (update, _) = split_update(&executed.instructions[0].data).unwrap();
-    data[VectorAccount::HEADER_LEN..][..update.len()].copy_from_slice(update);
+    data[..32].copy_from_slice(&executed.digest);
+    let state_len = u16::from_le_bytes([account.data[STATE_LEN], account.data[STATE_LEN + 1]]);
+    let (updates, _) = split_verify(&executed.instructions[0].data, state_len).unwrap();
+    let state = &mut data[VectorAccount::HEADER_LEN..][..usize::from(state_len)];
+    updates.apply(state).unwrap();
     data
 }
 
 /// A key of the scheme under test, for the scenarios every verifier has to
 /// support.
-pub struct Key<'a> {
+pub struct Scheme<'a, K: Key, S> {
     /// What the lines that print compute units call the scheme.
     pub name: &'a str,
     /// The key, as its SDK makes it for a client.
-    pub signer: VectorSigner<'a>,
+    pub key: K,
+    /// The update each transaction it signs names.
+    pub update: K::Update,
+    /// Its private key's signature of a message.
+    pub sign: S,
     /// A fresh Mollusk with Vector and the verifier loaded.
     pub mollusk: fn() -> Mollusk,
 }
 
-impl Key<'_> {
+impl<K, S> Scheme<'_, K, S>
+where
+    K: Key + Clone + Send + Sync + 'static,
+    K::Update: Clone,
+    S: FnMut(&[u8]) -> Result<Vec<u8>, SignError>,
+{
+    /// The account of the key.
+    fn signer(&self) -> Vector<K> {
+        Vector::new(self.key.clone())
+    }
+
     /// The key's vector account at `NONCE`, holding `extra` above its rent,
     /// and a mollusk with room for any scheme.
     fn vector(&self, extra: u64) -> (Mollusk, Address, Account) {
         let mut mollusk = (self.mollusk)();
         mollusk.compute_budget.compute_unit_limit = 1_400_000;
-        let (verifier, mutable_len, identity) = created_with(&self.signer);
-        let stored = stored((self.mollusk)(), &self.signer);
+        let (verifier, state_len, identity) = created_with(&self.signer());
+        let stored = stored((self.mollusk)(), &self.signer());
         let rent = mollusk.sysvars.rent.minimum_balance(account_len(&stored));
-        let account = with_mutable_len(
+        let account = with_state_len(
             build_vector_account(NONCE, &verifier, &identity, rent + extra, &stored),
-            u16::from_le_bytes(mutable_len),
+            u16::from_le_bytes(state_len),
         );
-        (mollusk, self.signer.address(), account)
+        (mollusk, self.signer().address(), account)
     }
 
     /// Run `instructions` as the account at `NONCE`, then `after`.
@@ -269,22 +401,23 @@ impl Key<'_> {
             ..Options::default()
         };
         let payer = Address::new_unique();
-        execute(&mut [self.signer.at(NONCE)], &payer, instructions, &options).unwrap()
+        let approval = (self.signer().at(NONCE, self.update.clone())).sign_with(&mut self.sign);
+        execute(&mut [approval], &payer, instructions, &options).unwrap()
     }
 
     /// `Initialize` creates the account at the address of the verifier and
-    /// the key, names the verifier and `mutable_len` in its header and stores
+    /// the key, names the verifier and `state_len` in its header and stores
     /// the key as given, before what the verifier adds. Complete, it has a
-    /// nonce. The verifier refuses another `mutable_len` than its scheme's:
+    /// nonce. The verifier refuses another `state_len` than its scheme's:
     /// whoever creates the account cannot make a key that changes keep still,
     /// or the reverse.
     pub fn initialize(self) {
-        let (verifier, mutable_len, identity) = created_with(&self.signer);
-        let (account, units) = created((self.mollusk)(), &self.signer);
+        let (verifier, state_len, identity) = created_with(&self.signer());
+        let (account, units) = created((self.mollusk)(), &self.signer());
         assert_eq!(account.owner, PROGRAM_ID);
         assert_ne!(account.data[..32], [0; 32]);
         assert_eq!(&account.data[64..96], verifier.as_ref());
-        assert_eq!(account.data[MUTABLE_LEN..MUTABLE_LEN + 2], mutable_len);
+        assert_eq!(account.data[STATE_LEN..STATE_LEN + 2], state_len);
         assert!(account.data[VectorAccount::HEADER_LEN..].starts_with(&identity));
         println!("{} initialize: {units} CUs", self.name);
 
@@ -292,11 +425,11 @@ impl Key<'_> {
         mollusk.compute_budget.compute_unit_limit = 1_400_000;
         let (system_program, system_program_account) = keyed_account_for_system_program();
         let payer = Address::new_unique();
-        let mut initialize = self.signer.initialize(&payer).swap_remove(0);
+        let mut initialize = self.signer().initialize(&payer).swap_remove(0);
         initialize.data[1] ^= 1;
         let accounts = [
             (payer, Account::new(10_000_000_000, 0, &system_program)),
-            (self.signer.address(), Account::default()),
+            (self.signer().address(), Account::default()),
             (system_program, system_program_account),
             (verifier, create_program_account_loader_v3(&verifier)),
         ];
@@ -305,6 +438,58 @@ impl Key<'_> {
             &accounts,
             &[Check::err(ProgramError::InvalidAccountData)],
         );
+    }
+
+    /// `idl`, the verifier's `idl.json`, describes the `Verify` the SDK
+    /// builds: for a key that changes as it signs, the number of its updates
+    /// (`updateCount`), as a u8 first; then fields that are as long as the
+    /// data, so a client generated from it builds the same bytes.
+    pub fn verify_is_the_idls(mut self, idl: &str) {
+        let idl: serde_json::Value = serde_json::from_str(idl).expect("an IDL");
+        let [verify] = &idl["program"]["instructions"]
+            .as_array()
+            .expect("instructions")[..]
+        else {
+            panic!("the IDL has one instruction, Verify");
+        };
+        let size = |node: &serde_json::Value| -> usize {
+            let number = |node: &serde_json::Value| match node["format"].as_str() {
+                Some("u8") => 1,
+                Some("u16") => 2,
+                Some("u32") => 4,
+                Some("u64") => 8,
+                other => panic!("no size for {other:?}"),
+            };
+            match node["kind"].as_str() {
+                Some("numberTypeNode") => number(node),
+                Some("arrayTypeNode") => {
+                    assert_eq!(node["count"]["kind"], "fixedCountNode");
+                    node["count"]["value"].as_u64().unwrap() as usize * number(&node["item"])
+                }
+                other => panic!("no size for {other:?}"),
+            }
+        };
+        // A key that changes as it signs leads with the number of its updates
+        // (u8), then each one's offset, length and bytes. The `Verify` of one
+        // that never changes is the signature alone.
+        let executed = self.execute(&[], &[]);
+        let data = &executed.instructions[0].data;
+        let arguments = verify["arguments"].as_array().expect("arguments");
+        let leads_with_updates = arguments[0]["name"] == "updateCount";
+        assert_eq!(
+            leads_with_updates,
+            self.key.state_len() > 0,
+            "{}",
+            self.name
+        );
+        if leads_with_updates {
+            assert_eq!(arguments[0]["type"]["format"], "u8");
+        }
+        let len: usize = arguments
+            .iter()
+            .map(|argument| size(&argument["type"]))
+            .sum();
+        assert_eq!(len, data.len(), "{}", self.name);
     }
 
     /// An advance with nothing around it moves the nonce to its digest.
@@ -328,10 +513,11 @@ impl Key<'_> {
     }
 
     /// The verifier refuses a signature of another digest or of another
-    /// length, an account after the digest, an account whose identity is not
-    /// as long as it should be, and any but the one vector account of this
-    /// verifier and identity: one not Vector's, or one that names another
-    /// verifier.
+    /// length, an account whose identity is not as long as it should be, and
+    /// any but the one vector account of this verifier and identity: one not
+    /// Vector's, or one that names another verifier. It takes an account
+    /// after the digest, which the digest covers: `Advance` refuses one added
+    /// after the signature.
     pub fn refusals(mut self) {
         let (mollusk, vector, account) = self.vector(0);
         let transaction = self.execute(&[], &[]).instructions;
@@ -347,18 +533,18 @@ impl Key<'_> {
         more_accounts
             .accounts
             .push(AccountMeta::new_readonly(Address::new_unique(), false));
-        for (verify, error) in [
-            (other_message, ProgramError::MissingRequiredSignature),
-            (shorter, ProgramError::InvalidInstructionData),
-            (longer, ProgramError::InvalidInstructionData),
-            (more_accounts, ProgramError::InvalidArgument),
+        for (verify, index, error) in [
+            (other_message, 0, ProgramError::MissingRequiredSignature),
+            (shorter, 0, ProgramError::InvalidInstructionData),
+            (longer, 0, ProgramError::InvalidInstructionData),
+            (more_accounts, 1, ProgramError::MissingRequiredSignature),
         ] {
             let transaction = [verify, transaction[1].clone()];
             let accounts = [(vector, account.clone())];
             let result = process_transaction(&mollusk, &transaction, &accounts, &[]);
             assert_eq!(
                 result.program_result,
-                TransactionProgramResult::Failure(0, error)
+                TransactionProgramResult::Failure(index, error)
             );
             assert_eq!(result.resulting_accounts, accounts);
         }
@@ -545,3 +731,87 @@ impl Key<'_> {
         );
     }
 }
+
+/// `path`, the fixture a verifier's TypeScript package rebuilds byte for
+/// byte: its key from `publicKey`, the account's address, its `initialize`,
+/// and the instructions of `prepare` at [`NONCE`] finished with `signature`.
+///
+/// It is checked against what this SDK builds from the public key and the
+/// signature it holds, and written anew, with a fresh key from `generate`
+/// and its signature, when the environment sets `VECTOR_WRITE_FIXTURES`.
+/// `update` goes to `at`, and `update_json` is the same as the TypeScript
+/// `at` takes it, in JSON.
+pub fn sdk_fixture<K: Key + Send + Sync + 'static>(
+    path: &str,
+    key: impl Fn(&[u8]) -> K,
+    update: K::Update,
+    update_json: &str,
+    generate: impl FnOnce() -> (Vec<u8>, SignFn),
+) {
+    use serde_json::{json, Value};
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let unhex = |value: &Value| -> Vec<u8> {
+        let s = value.as_str().expect("hex");
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let write = std::env::var_os("VECTOR_WRITE_FIXTURES").is_some();
+    let held = (!write).then(|| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).expect(path)).expect("JSON")
+    });
+    let (public_key, mut sign) = match &held {
+        Some(held) => {
+            let signature = unhex(&held["signature"]);
+            (
+                unhex(&held["publicKey"]),
+                Box::new(move |_: &[u8]| Ok(signature.clone())) as SignFn,
+            )
+        }
+        None => generate(),
+    };
+    let fee_payer = Address::new_from_array([2; 32]);
+    let account = Vector::new(key(&public_key));
+    let approval = account.at(NONCE, update);
+    let prepared = prepare(&[approval], &fee_payer, &[], &Options::default()).unwrap();
+    let (digest, message) = (prepared.digest, prepared.messages[0].clone());
+    let signature = sign(&message).unwrap();
+    let instructions = prepared.finish(&[&signature]).unwrap();
+    let instruction_json = |instruction: &Instruction| {
+        json!({
+            "programId": instruction.program_id.to_string(),
+            "keys": instruction.accounts.iter().map(|meta| json!({
+                "pubkey": meta.pubkey.to_string(),
+                "isSigner": meta.is_signer,
+                "isWritable": meta.is_writable,
+            })).collect::<Vec<_>>(),
+            "data": hex(&instruction.data),
+        })
+    };
+    let key = account.key();
+    let built = json!({
+        "verifier": key.verifier().to_string(),
+        "signatureLength": key.signature_len(),
+        "identityLength": key.identity_len(),
+        "stateLength": key.state_len(),
+        "publicKey": hex(&public_key),
+        "identity": hex(&key.identity()),
+        "address": account.address().to_string(),
+        "update": serde_json::from_str::<Value>(update_json).expect("JSON"),
+        "nonce": hex(&NONCE),
+        "feePayer": fee_payer.to_string(),
+        "digest": hex(&digest),
+        "message": hex(&message),
+        "signature": hex(&signature),
+        "initialize": account.initialize(&fee_payer).iter().map(instruction_json).collect::<Vec<_>>(),
+        "instructions": instructions.iter().map(instruction_json).collect::<Vec<_>>(),
+    });
+    match held {
+        Some(held) => assert_eq!(built, held, "{path} is not what the SDK builds"),
+        None => std::fs::write(path, serde_json::to_string_pretty(&built).unwrap() + "\n").unwrap(),
+    }
+}
+
+/// What signs a message: a reference signer, or the fixture's signature.
+pub type SignFn = Box<dyn FnMut(&[u8]) -> Result<Vec<u8>, SignError>>;

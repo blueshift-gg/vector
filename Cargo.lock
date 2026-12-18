@@ -3482,8 +3482,10 @@ dependencies = [
  "pinocchio",
  "sha2 0.10.9",
  "solana-address 2.9.1",
+ "solana-hash",
  "solana-instruction 3.5.1",
  "solana-instructions-sysvar 3.0.0",
+ "solana-message",
  "vector-interface",
 ]
 
@@ -3493,6 +3495,7 @@ version = "0.2.0-rc.1"
 dependencies = [
  "mollusk-svm",
  "mollusk-svm-programs-token",
+ "serde_json",
  "sha2 0.10.9",
  "solana-account",
  "solana-address 2.9.1",

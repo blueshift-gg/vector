@@ -1,0 +1,25 @@
+{
+  "about": "What both SDKs refuse before any key signs. Each case is `signers` approvals of keys of `verifier` with signatures of `signatureLength` bytes, signer i holding the 32-byte identity of i + 1 (all 1 when `sameAccount`), at a nonce of 0xff bytes unless `nonce`, paid by `feePayer`, with nothing to run. A case with an `error` is refused with a message that contains it, ignoring case, and no key signs.",
+  "feePayer": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+  "verifier": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+  "cases": [
+    { "name": "16 signers, the most", "signers": 16, "signatureLength": 64 },
+    { "name": "17 signers", "signers": 17, "signatureLength": 64, "error": "over 16 accounts sign" },
+    { "name": "4,096 bytes, the most", "signers": 1, "signatureLength": 3757 },
+    {
+      "name": "4,097 bytes",
+      "signers": 1,
+      "signatureLength": 3758,
+      "error": "the transaction is 4097 bytes, over the 4096 of a V1 transaction"
+    },
+    { "name": "no signer", "signers": 0, "signatureLength": 64, "error": "at least one signer" },
+    { "name": "an account twice", "signers": 2, "signatureLength": 64, "sameAccount": true, "error": "listed twice" },
+    {
+      "name": "an unfinished account",
+      "signers": 1,
+      "signatureLength": 64,
+      "nonce": "0000000000000000000000000000000000000000000000000000000000000000",
+      "error": "no nonce"
+    }
+  ]
+}

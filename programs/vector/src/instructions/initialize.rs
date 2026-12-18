@@ -10,7 +10,7 @@ use pinocchio_system::instructions::CreateAccountAllowPrefund;
 use solana_nostd_sha256::hashv;
 
 use crate::{
-    instructions::{complete, store_key},
+    instructions::{complete, store_identity},
     state::{VectorAccount, VECTOR_SEED},
 };
 
@@ -28,8 +28,8 @@ use crate::{
 /// nothing. Until then the account's nonce is zero, so
 /// nothing acts for it (see [`VectorAccount::is_initialized`]).
 ///
-/// It continues an account that `Migrate` gave another key in the same way,
-/// without the key.
+/// It gives an account that `Migrate` named another key that key, the one
+/// whose `SHA256(verifier || key)` it holds, and completes it in the same way.
 ///
 /// Idempotent: the calls that register a key land whoever sent some first, and
 /// one on a complete account changes nothing. Another verifier or another key
@@ -51,22 +51,22 @@ use crate::{
 ///
 /// Parameters:
 ///
-/// - mutable_len: u16 LE, the most bytes of the key, from its start, that
-///   `Advance` updates (see [`vector_interface`]). The verifier's `Expand`
-///   refuses another than its scheme's. On a later call, the same
+/// - state_len: u16 LE, the length of the account's state: the start of the
+///   key, which `Advance` writes (see [`vector_interface`]). The verifier's
+///   `Expand` refuses another than its scheme's. On a later call, the same
 /// - key: as the verifier reads it. On a later call, none or the same key
 ///
 /// Account Checks:
 /// - Vector: at the address derived from the verifier and the key, or
-///   holding this verifier and `mutable_len` and, if a key is given, created
-///   with it. A complete one is left as it is
+///   holding this verifier and `state_len` and, if a key is given, created
+///   with it, or committed to it. A complete one is left as it is
 /// - Verifier: not the zero address
 /// - Payer, SystemProgram: not checked, since the CPIs fail on wrong ones
 pub struct Initialize<'a> {
     payer: &'a AccountView,
     vector: &'a mut AccountView,
     verifier: Address,
-    mutable_len: u16,
+    state_len: u16,
     key: &'a [u8],
 }
 
@@ -85,7 +85,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Initialize<'a> {
             return Err(ProgramError::IncorrectProgramId);
         }
 
-        let Some((mutable_len, key)) = data.split_first_chunk() else {
+        let Some((state_len, key)) = data.split_first_chunk() else {
             return Err(ProgramError::InvalidInstructionData);
         };
 
@@ -93,7 +93,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Initialize<'a> {
             payer,
             vector,
             verifier: *verifier.address(),
-            mutable_len: u16::from_le_bytes(*mutable_len),
+            state_len: u16::from_le_bytes(*state_len),
             key,
         })
     }
@@ -112,7 +112,7 @@ impl<'a> Initialize<'a> {
 
         if self.vector.owned_by(&crate::ID) {
             // Validates the vector account. It exists, so it is continued only
-            // with the verifier and `mutable_len` it holds, and with no key or
+            // with the verifier and `state_len` it holds, and with no key or
             // the one it was created with.
 
             // SAFETY: Scoped immutable borrow of the vector account data. No
@@ -121,10 +121,30 @@ impl<'a> Initialize<'a> {
             if waiting.verifier != self.verifier {
                 return Err(ProgramError::IncorrectProgramId);
             }
-            if waiting.mutable_len() != self.mutable_len {
+            if waiting.state_len() != self.state_len {
                 return Err(ProgramError::InvalidInstructionData);
             }
-            if !self.key.is_empty() && hashv(&[self.verifier.as_ref(), self.key]) != waiting.seed {
+            let key = hashv(&[self.verifier.as_ref(), self.key]);
+            if waiting.has_commitment() {
+                // Migrated: the identity is a commitment to the one key it
+                // takes, its hash.
+                // That key then grows as a new account's does.
+                //
+                // SAFETY: Scoped immutable borrow of the vector account data.
+                // No other borrow of account data is alive.
+                let named = unsafe { &self.vector.borrow_unchecked()[VectorAccount::HEADER_LEN..] };
+                if named != key {
+                    return Err(ProgramError::InvalidInstructionData);
+                }
+                store_identity(self.vector, &self.verifier, self.state_len, self.key, false)?;
+                return complete(
+                    self.payer,
+                    self.vector,
+                    &self.verifier,
+                    MAX_PERMITTED_DATA_INCREASE,
+                );
+            }
+            if !self.key.is_empty() && key != waiting.seed {
                 return Err(ProgramError::InvalidInstructionData);
             }
 
@@ -169,7 +189,7 @@ impl<'a> Initialize<'a> {
 
         // Writes the key and the rest of the header.
 
-        store_key(self.vector, &self.verifier, self.mutable_len, self.key)?;
+        store_identity(self.vector, &self.verifier, self.state_len, self.key, false)?;
 
         let (_, system_bump) = Address::find_program_address(&[address.as_ref()], &crate::ID);
 

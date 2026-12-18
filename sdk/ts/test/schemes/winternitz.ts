@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 
-import { concatBytes, exactly, sha256 } from "../bytes.js";
-import { signedHash, vectorSigner, type SignBytes, type VectorSigner } from "../signer.js";
+import { concatBytes, exactly, sha256 } from "../../src/bytes.js";
+import { signedHash, verifierKey, type Key } from "../../src/key.js";
 
 /** Length of a Winternitz public key. */
 export const WINTERNITZ_PUBLIC_KEY_LEN = 41;
@@ -23,30 +23,32 @@ export const winternitzIdentity = (publicKey: Uint8Array): Uint8Array =>
   sha256(exactly(WINTERNITZ_PUBLIC_KEY_LEN, publicKey, "A Winternitz public key"));
 
 /**
- * The signer of `publicKey`. `nextKey` is the public key that signs after it:
- * the `Verify`'s update is its SHA-256, so the digest covers it, and the
- * `Advance` stores it as the identity. The account is that of `publicKey`: for a later key, give it the
- * account's address with `atAddress`.
+ * A 41-byte public key, which signs once. Each signature names the key that
+ * signs after it: `account.at(nonce, { nextKey })`. The account keeps the
+ * address of its first key: `vector(winternitz(nextKey), account.address)`.
  *
- * `sign` is the key's, of the 32-byte digest it is given. Use one that records
- * the key as used before it returns, such as the `SigningKey` of
+ * Its private key signs the 32-byte message. Use one that records the key as
+ * used before it returns, such as the `SigningKey` of
  * `@blueshift-gg/solana-winternitz/signer`, and never a copy of its key file.
  * The signature spends the key even if the transaction never lands: send the
  * same one again, and never sign another digest with that key.
  */
-export function winternitzSigner(
-  publicKey: Uint8Array,
-  nextKey: Uint8Array,
-  sign: SignBytes
-): VectorSigner {
+export function winternitz(publicKey: Uint8Array): Key<{ nextKey: Uint8Array }> {
   const key = exactly(WINTERNITZ_PUBLIC_KEY_LEN, publicKey, "A Winternitz public key");
-  return vectorSigner({
+  return verifierKey({
     verifier: WINTERNITZ,
     identity: winternitzIdentity(key),
-    // After the update: the key, then the signature.
+    // The key, then the signature.
     signatureLength: WINTERNITZ_PUBLIC_KEY_LEN + WINTERNITZ_SIGNATURE_LEN,
-    mutableLength: 32,
-    update: winternitzIdentity(nextKey),
-    sign: async (digest) => concatBytes(key, await sign(signedHash(digest))),
+    stateLength: 32,
+    // Its verifier refuses the key itself as the next (`KeyReused`).
+    update: ({ nextKey }) => {
+      if (exactly(WINTERNITZ_PUBLIC_KEY_LEN, nextKey, "A Winternitz public key").every((b, i) => b === key[i])) {
+        throw new Error("The next key is this key: a Winternitz key signs once");
+      }
+      return winternitzIdentity(nextKey);
+    },
+    message: signedHash,
+    encode: (_, signature) => concatBytes(key, signature),
   });
 }
