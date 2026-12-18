@@ -145,7 +145,7 @@ fn round_trip(
     // Winternitz's key is another; XMSS's leaf has signed.
     let replay = process_transaction(&mollusk, &transaction, &rotated, &[]);
     let used = match *verifier {
-        XMSS => ProgramError::Custom(0),
+        XMSS => ProgramError::Custom(0x100),
         _ => ProgramError::MissingRequiredSignature,
     };
     assert_eq!(

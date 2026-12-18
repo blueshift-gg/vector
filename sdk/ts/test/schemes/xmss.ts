@@ -15,7 +15,7 @@ export const XMSS_PUBLIC_KEY_LEN = 41;
 /** The verifier program's own errors, as `ProgramError::Custom(code)`. */
 export enum XmssError {
   /** The signature's leaf has signed before. */
-  LeafUsed = 0,
+  LeafUsed = 0x100,
 }
 
 /** `leaf` as a u32 LE. */

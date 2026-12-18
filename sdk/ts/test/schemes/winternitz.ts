@@ -12,7 +12,7 @@ export const WINTERNITZ_SIGNATURE_LEN = 849;
 /** The verifier program's own errors, as `ProgramError::Custom(code)`. */
 export enum WinternitzError {
   /** The next key is the key that just signed. */
-  KeyReused = 0,
+  KeyReused = 0x100,
 }
 
 /** The Winternitz verifier. */
