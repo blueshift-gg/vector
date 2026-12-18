@@ -560,4 +560,139 @@ mod tests {
         assert_eq!(covered(&sysvar, 0..2, &[0]), None);
         assert_eq!(covered(&sysvar, 0..1, &[0, 0]), None);
     }
+
+    /// The data of `updates`, as a stateful `Verify` carries them, then a
+    /// signature of 2 bytes.
+    fn encoded(updates: &[(u16, &[u8])]) -> Vec<u8> {
+        let mut data = std::vec![updates.len() as u8];
+        for (offset, bytes) in updates {
+            data.extend(offset.to_le_bytes());
+            data.extend((bytes.len() as u16).to_le_bytes());
+            data.extend(*bytes);
+        }
+        data.extend([0xee, 0xee]);
+        data
+    }
+
+    /// Applies what `split_verify` takes of `data` to a state of `state_len`
+    /// bytes in the middle of a larger buffer, and checks that no byte outside
+    /// the state changed. Returns whether it took the data.
+    fn writes_within_the_state(data: &[u8], state_len: u16) -> bool {
+        const SENTINEL: u8 = 0x5a;
+        let Some((updates, _)) = split_verify(data, state_len) else {
+            return false;
+        };
+        let state_len = usize::from(state_len);
+        let mut buffer = std::vec![SENTINEL; 64 + state_len + 64];
+        let state = &mut buffer[64..64 + state_len];
+        state.fill(0);
+        // The state is exactly `state_len` bytes, so every update fits.
+        assert_eq!(updates.apply(state), Some(()), "{data:?}");
+        for update in updates.iter() {
+            assert!(
+                usize::from(update.offset) + update.bytes.len() <= state_len,
+                "{data:?}"
+            );
+        }
+        assert!(buffer[..64].iter().all(|&b| b == SENTINEL), "{data:?}");
+        assert!(
+            buffer[64 + state_len..].iter().all(|&b| b == SENTINEL),
+            "{data:?}"
+        );
+        true
+    }
+
+    /// Every single update, at every offset and of every length up to past the
+    /// state, for every state up to 8 bytes: what is taken writes within the
+    /// state, and what would reach past it is refused.
+    #[test]
+    fn no_single_update_writes_past_the_state() {
+        let bytes = [7; 12];
+        for state_len in 0..=8u16 {
+            for offset in 0..=12u16 {
+                for len in 0..=12usize {
+                    let data = encoded(&[(offset, &bytes[..len])]);
+                    let fits = usize::from(offset) + len <= usize::from(state_len);
+                    let taken = writes_within_the_state(&data, state_len);
+                    // A key with no state takes the data as a signature: no
+                    // update at all.
+                    match state_len {
+                        0 => assert!(taken && split_verify(&data, 0).unwrap().0.is_empty()),
+                        _ => assert_eq!(taken, fits, "{offset} + {len} in {state_len}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lists of updates, drawn from a fixed seed: what is taken writes within
+    /// the state, in order and none over another, and every list whose
+    /// updates would reach past the state, or overlap, is refused.
+    #[test]
+    fn no_list_of_updates_writes_past_the_state() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        let bytes = [7; 16];
+        let (mut taken, mut refused) = (0, 0);
+        for _ in 0..20_000 {
+            let state_len = 1 + next(16) as u16;
+            let count = next(5) as usize;
+            let updates: Vec<(u16, &[u8])> = (0..count)
+                .map(|_| (next(20) as u16, &bytes[..next(10) as usize]))
+                .collect();
+            let mut end = 0;
+            let valid = updates.iter().all(|(offset, bytes)| {
+                let ok = usize::from(*offset) >= end
+                    && usize::from(*offset) + bytes.len() <= usize::from(state_len);
+                end = usize::from(*offset) + bytes.len();
+                ok
+            });
+            let data = encoded(&updates);
+            assert_eq!(
+                writes_within_the_state(&data, state_len),
+                valid,
+                "{updates:?} in {state_len}"
+            );
+            if valid {
+                taken += 1;
+            } else {
+                refused += 1;
+            }
+        }
+        // Both kinds are drawn, many times over.
+        assert!(
+            taken > 1_000 && refused > 1_000,
+            "{taken} taken, {refused} refused"
+        );
+    }
+
+    /// Offsets and lengths at the edge of a u16, whose sum would wrap one: all
+    /// past any state.
+    #[test]
+    fn an_update_at_the_edge_of_a_u16_is_refused() {
+        for state_len in [1, 8, u16::MAX] {
+            for (offset, len) in [
+                (u16::MAX, 1u16),
+                (u16::MAX, u16::MAX),
+                (1, u16::MAX),
+                (state_len, 1),
+            ] {
+                let mut data = std::vec![1];
+                data.extend(offset.to_le_bytes());
+                data.extend(len.to_le_bytes());
+                data.extend(std::vec![7; usize::from(len)]);
+                assert_eq!(split_verify(&data, state_len), None, "{offset} + {len}");
+            }
+        }
+        // The whole of the largest state is one update.
+        let mut data = std::vec![1, 0, 0];
+        data.extend(u16::MAX.to_le_bytes());
+        data.extend(std::vec![7; usize::from(u16::MAX)]);
+        assert!(writes_within_the_state(&data, u16::MAX));
+    }
 }

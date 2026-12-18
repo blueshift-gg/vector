@@ -766,3 +766,196 @@ fn advance_writes_each_update_within_the_state() {
         )
     );
 }
+
+/// A signed `Verify` of two updates, then each part of them changed after the
+/// signature: the number of updates, an offset, a length, a byte, their
+/// order. `Advance` refuses each and the account stays: one that still reads
+/// as updates within the state is another digest, and one that does not is
+/// no `Verify`. Here through a verifier that takes any signature, so that
+/// nothing but `Advance` refuses them.
+#[test]
+fn advance_refuses_every_change_to_signed_updates() {
+    let (mollusk, any_signature) = any_signature();
+    let identity = [5; 12];
+    let key = Updating {
+        identity: identity.to_vec(),
+        state_len: 8,
+    };
+    let account = vector_signer::Account::new(key);
+    let vector = account.address();
+    let stored = with_state_len(
+        build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity),
+        8,
+    );
+    let signed = execute(
+        &mut [account
+            .at(NONCE, vec![(0, vec![7, 7]), (5, vec![9])])
+            .sign_with(|_| Ok(vec![1; 8]))],
+        &Address::new_unique(),
+        &[],
+        &Options::default(),
+    )
+    .unwrap()
+    .instructions;
+    // Two updates, 2 bytes at 0 and 1 at 5, then the signature.
+    assert_eq!(
+        signed[0].data,
+        [&[2, 0, 0, 2, 0, 7, 7, 5, 0, 1, 0, 9][..], &[1; 8]].concat()
+    );
+    let accounts = [(vector, stored), any_signature];
+    let run = |change: &dyn Fn(&mut Vec<u8>)| {
+        let mut transaction = signed.clone();
+        change(&mut transaction[0].data);
+        let result = process_transaction(&mollusk, &transaction, &accounts, &[]);
+        assert_eq!(result.resulting_accounts, accounts);
+        result.program_result
+    };
+    let resigned = TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature);
+    let malformed = TransactionProgramResult::Failure(1, ProgramError::InvalidInstructionData);
+
+    // Unchanged, it lands.
+    assert_eq!(
+        process_transaction(&mollusk, &signed, &accounts, &[]).program_result,
+        TransactionProgramResult::Success
+    );
+    for (name, change, refused) in [
+        // Read as fewer updates, the rest as the signature.
+        (
+            "one update",
+            &(|d: &mut Vec<u8>| d[0] = 1) as &dyn Fn(&mut Vec<u8>),
+            &resigned,
+        ),
+        ("no update", &|d: &mut Vec<u8>| d[0] = 0, &resigned),
+        // A third update read out of the signature reaches past the state.
+        ("three updates", &|d: &mut Vec<u8>| d[0] = 3, &malformed),
+        // Moved within the state, to its end, or past it.
+        ("first at 1", &|d: &mut Vec<u8>| d[1] = 1, &resigned),
+        ("second at 6", &|d: &mut Vec<u8>| d[7] = 6, &resigned),
+        ("second at 7", &|d: &mut Vec<u8>| d[7] = 7, &resigned),
+        ("second at 8", &|d: &mut Vec<u8>| d[7] = 8, &malformed),
+        ("second at 256 + 5", &|d: &mut Vec<u8>| d[8] = 1, &malformed),
+        // Over the first.
+        ("second at 1", &|d: &mut Vec<u8>| d[7] = 1, &malformed),
+        // Lengths: shorter, so the next reads from the update's bytes; longer,
+        // into the signature, or past the state.
+        ("first of 1", &|d: &mut Vec<u8>| d[3] = 1, &malformed),
+        ("second of 2", &|d: &mut Vec<u8>| d[9] = 2, &resigned),
+        ("second of 4", &|d: &mut Vec<u8>| d[9] = 4, &malformed),
+        (
+            "second of 256 + 1",
+            &|d: &mut Vec<u8>| d[10] = 1,
+            &malformed,
+        ),
+        // The bytes it writes.
+        ("first byte", &|d: &mut Vec<u8>| d[5] = 8, &resigned),
+        ("second byte", &|d: &mut Vec<u8>| d[11] = 8, &resigned),
+        // Their order.
+        (
+            "swapped",
+            &|d: &mut Vec<u8>| {
+                let swapped = [&d[7..12], &d[1..7]].concat();
+                d[1..12].copy_from_slice(&swapped);
+            },
+            &malformed,
+        ),
+        // One more, past the state, in place of the signature's first bytes.
+        (
+            "a third, past the state",
+            &|d: &mut Vec<u8>| {
+                d[0] = 3;
+                d[12..17].copy_from_slice(&[9, 0, 1, 0, 9]);
+            },
+            &malformed,
+        ),
+        // One more within the state: another digest.
+        (
+            "a third, within the state",
+            &|d: &mut Vec<u8>| {
+                d[0] = 3;
+                d[12..17].copy_from_slice(&[7, 0, 1, 0, 9]);
+            },
+            &resigned,
+        ),
+    ] {
+        assert_eq!(run(change), *refused, "{name}");
+    }
+}
+
+/// Updates the key signs within its own state but past the account's: across
+/// its end, at it, past the identity, at the edge of a u16. `Advance` refuses
+/// each, and no byte of the account changes: past `state_len`, the identity
+/// (a recovery key, say) only `Migrate` changes. Within the state, only the
+/// state changes. An account whose `state_len` is past its identity, which
+/// its verifier would refuse, takes none.
+#[test]
+fn no_update_writes_past_the_accounts_state() {
+    let (mollusk, any_signature) = any_signature();
+    let identity: Vec<u8> = (0..12).collect();
+    let run = |state_len: u16, updates: Vec<(u16, Vec<u8>)>| {
+        let key = Updating {
+            identity: identity.clone(),
+            state_len: u16::MAX,
+        };
+        let account = vector_signer::Account::new(key);
+        let vector = account.address();
+        let stored = with_state_len(
+            build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity),
+            state_len,
+        );
+        let transaction = execute(
+            &mut [account.at(NONCE, updates).sign_with(|_| Ok(vec![1; 8]))],
+            &Address::new_unique(),
+            &[],
+            &Options::default(),
+        )
+        .unwrap()
+        .instructions;
+        let accounts = [(vector, stored), any_signature.clone()];
+        let result = process_transaction(&mollusk, &transaction, &accounts, &[]);
+        let after = result.resulting_accounts[0].1.data.clone();
+        let before = accounts[0].1.data.clone();
+        (result.program_result, before, after)
+    };
+    let header = VectorAccount::HEADER_LEN;
+
+    for updates in [
+        vec![(3, vec![9, 9])],
+        vec![(4, vec![9])],
+        vec![(0, vec![9; 4]), (4, vec![9])],
+        vec![(11, vec![9])],
+        vec![(12, vec![9])],
+        vec![(100, vec![9])],
+        vec![(u16::MAX, vec![])],
+        vec![(u16::MAX - 1, vec![9])],
+        vec![(0, vec![9; 5])],
+    ] {
+        let (result, before, after) = run(4, updates.clone());
+        assert_eq!(
+            result,
+            TransactionProgramResult::Failure(1, ProgramError::InvalidInstructionData),
+            "{updates:?}"
+        );
+        assert_eq!(after, before, "{updates:?}");
+    }
+
+    // Within the state: its 4 bytes change, the identity after them and the
+    // header but the nonce do not.
+    let (result, before, after) = run(4, vec![(0, vec![9, 9]), (2, vec![8, 8])]);
+    assert_eq!(result, TransactionProgramResult::Success);
+    assert_eq!(after[header..header + 4], [9, 9, 8, 8]);
+    assert_eq!(after[header + 4..], before[header + 4..]);
+    assert_eq!(after[32..header], before[32..header]);
+    // Nothing at its very end.
+    let (result, _, after) = run(4, vec![(4, vec![])]);
+    assert_eq!(result, TransactionProgramResult::Success);
+    assert_eq!(after[header..], identity[..]);
+
+    // A `state_len` past the identity: an update past the identity is no
+    // byte of the account's, and `Advance` takes none.
+    let (result, before, after) = run(20, vec![(14, vec![9])]);
+    assert_eq!(
+        result,
+        TransactionProgramResult::Failure(1, ProgramError::InvalidAccountData)
+    );
+    assert_eq!(after, before);
+}
