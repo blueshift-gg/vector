@@ -28,16 +28,16 @@ use crate::{
 /// Each signer signs as the vector account, or as its system PDA: the address
 /// `[vector address, system_bump]` under this program, which the System
 /// program owns. The system PDA is for what only a system account can do,
-/// such as `Transfer`, `Allocate` or `Assign`.
+/// such as `Transfer`, and it stays the System program's: see [`invoke`].
 ///
 /// It checks no signature. It requires the transaction's first `Advance` to
 /// come earlier and list every signer: `Advance` verified a signature from
 /// each account it lists, over the whole transaction, this instruction
 /// included. Only one `Advance` can succeed in a transaction, because each
-/// one's message would cover the other's signatures.
+/// one's digest would cover the other's signatures.
 ///
 /// > Find the first `Advance`, and check it lists each signer
-/// > Invoke each instruction, signing as whichever signers it names
+/// > Invoke each instruction, its accounts signing where its signers say
 ///
 /// Accounts:
 ///
@@ -50,7 +50,8 @@ use crate::{
 /// - num_signers: u8
 /// - for each signer, what it signs as: 0 the account, 1 its system PDA
 /// - num_instructions: u8
-/// - for each instruction: num_accounts: u8, data_len: u16, data
+/// - for each instruction: num_accounts: u8, num_signers: u8, the index of
+///   each account that signs (u8, in increasing order), data_len: u16, data
 ///
 /// Account Checks:
 /// - InstructionsSysvar: the instructions sysvar
@@ -146,6 +147,7 @@ impl<'a> Passthrough<'a> {
                     // 0 - The vector account.
                     0 => Authority {
                         address: *vector,
+                        system: false,
                         seeds: [
                             Seed::from(VECTOR_SEED),
                             Seed::from(&header.seed),
@@ -161,6 +163,7 @@ impl<'a> Passthrough<'a> {
                                 &[vector.as_ref(), bump],
                                 &crate::ID,
                             )?,
+                            system: true,
                             seeds: [
                                 Seed::from(&[]),
                                 Seed::from(vector.as_ref()),
@@ -180,10 +183,16 @@ impl<'a> Passthrough<'a> {
         };
         let mut accounts = self.remaining;
         for _ in 0..*num_instructions {
-            let Some((&[num_accounts, len_low, len_high], rest)) = data.split_first_chunk() else {
+            let Some((&[num_accounts, num_signers], rest)) = data.split_first_chunk() else {
                 return Err(ProgramError::InvalidInstructionData);
             };
-            let data_len = u16::from_le_bytes([len_low, len_high]);
+            let Some((signers, rest)) = rest.split_at_checked(num_signers.into()) else {
+                return Err(ProgramError::InvalidInstructionData);
+            };
+            let Some((len, rest)) = rest.split_first_chunk() else {
+                return Err(ProgramError::InvalidInstructionData);
+            };
+            let data_len = u16::from_le_bytes(*len);
             let Some((instruction_data, rest)) = rest.split_at_checked(data_len.into()) else {
                 return Err(ProgramError::InvalidInstructionData);
             };
@@ -196,7 +205,13 @@ impl<'a> Passthrough<'a> {
             };
             accounts = rest;
 
-            invoke(program, instruction_accounts, instruction_data, authorities)?;
+            invoke(
+                program,
+                instruction_accounts,
+                signers,
+                instruction_data,
+                authorities,
+            )?;
         }
 
         // Validates that no data and no account is left over.
@@ -213,40 +228,57 @@ impl<'a> Passthrough<'a> {
 /// copy of the account's header.
 struct Authority<'a> {
     address: Address,
+    /// Whether it is a system PDA, rather than a vector account.
+    system: bool,
     seeds: [Seed<'a>; 3],
 }
 
-/// Invokes one instruction, each authority signing wherever it appears: at
-/// most `MAX_STATIC_CPI_ACCOUNTS` (64) accounts, all on the stack.
+/// Invokes one instruction: at most `MAX_STATIC_CPI_ACCOUNTS` (64) accounts,
+/// all on the stack. Account `i` signs if `signers` holds `i`, and only
+/// then: an authority by this program's signature, any other account
+/// by its own on the transaction.
+///
+/// Afterwards each system PDA is still the System program's, which assigns
+/// one to any program if asked. A vector account needs no such check: only
+/// this program can change its owner.
 #[inline(never)]
 fn invoke(
     program: &AccountView,
     accounts: &[AccountView],
+    signers: &[u8],
     data: &[u8],
     authorities: &[Authority],
 ) -> ProgramResult {
     let named =
         |authority: &Authority, account: &AccountView| account.address() == &authority.address;
 
+    let mut signing = signers.iter().peekable();
     let mut metas = [const { MaybeUninit::uninit() }; MAX_STATIC_CPI_ACCOUNTS];
     let metas = fill(
         &mut metas,
-        accounts.iter().map(|account| {
+        accounts.iter().enumerate().map(|(index, account)| {
             let mut meta = InstructionAccount::from(account);
-            meta.is_signer |= authorities
-                .iter()
-                .any(|authority| named(authority, account));
+            meta.is_signer = signing.next_if(|&&i| usize::from(i) == index).is_some();
             Ok(meta)
         }),
     )?;
-    // Only the authorities the instruction names sign it: each costs the
-    // runtime a derivation.
-    let mut signers = [const { MaybeUninit::uninit() }; MAX_PASSTHROUGH_SIGNERS];
-    let signers = fill(
-        &mut signers,
+    // One pass takes every index only if they increase and each is an
+    // account's: so the data has one encoding.
+    if signing.next().is_some() {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    // Only the authorities that sign it sign: each costs the runtime a
+    // derivation.
+    let mut seeds = [const { MaybeUninit::uninit() }; MAX_PASSTHROUGH_SIGNERS];
+    let seeds = fill(
+        &mut seeds,
         authorities
             .iter()
-            .filter(|authority| accounts.iter().any(|account| named(authority, account)))
+            .filter(|authority| {
+                // Each index is an account's, as checked above.
+                let mut signing = signers.iter().map(|&i| &accounts[usize::from(i)]);
+                signing.any(|account| named(authority, account))
+            })
             .map(|authority| Ok(Signer::from(&authority.seeds))),
     )?;
 
@@ -257,8 +289,18 @@ fn invoke(
             data,
         },
         accounts,
-        signers,
-    )
+        seeds,
+    )?;
+    let given_away = accounts.iter().any(|account| {
+        authorities
+            .iter()
+            .any(|authority| authority.system && named(authority, account))
+            && !account.owned_by(&pinocchio_system::ID)
+    });
+    if given_away {
+        return Err(ProgramError::IllegalOwner);
+    }
+    Ok(())
 }
 
 /// The call itself. pinocchio lays its accounts out on the stack, so this

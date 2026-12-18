@@ -39,7 +39,7 @@ const FUNDS: u64 = 10_000_000_000;
 
 /// The `Initialize` of the account of `verifier` and `key`.
 fn initialize(payer: &Address, verifier: Address, key: &[u8]) -> Instruction {
-    VectorSigner::new(verifier, key, |_| unreachable!())
+    VectorSigner::new(verifier, key, 0, |_| unreachable!())
         .initialize(payer)
         .remove(0)
 }
@@ -124,6 +124,8 @@ fn a_key_its_verifier_adds_nothing_to_is_complete_in_one_call() {
             &seed,
             SCHEME.as_ref(),
             &3u64.to_le_bytes(),
+            // The key's length, then `mutable_len`: 0, Ed25519 keys never
+            // change.
             &[bump, system_bump, KEY.len() as u8, 0, 0, 0, 0, 0],
             &KEY,
         ]
@@ -147,7 +149,7 @@ fn initialize_refuses_a_vector_that_is_not_the_address_of_the_verifier_and_the_k
         ProgramError::InvalidSeeds,
     );
     world.refuses(
-        |initialize| initialize.data[1] ^= 1,
+        |initialize| initialize.data[3] ^= 1,
         ProgramError::InvalidSeeds,
     );
     world.refuses(
@@ -155,7 +157,7 @@ fn initialize_refuses_a_vector_that_is_not_the_address_of_the_verifier_and_the_k
         ProgramError::InvalidSeeds,
     );
     world.refuses(
-        |initialize| initialize.data.truncate(1),
+        |initialize| initialize.data.truncate(3),
         ProgramError::InvalidSeeds,
     );
     // No verifier is no address either.
@@ -209,7 +211,7 @@ fn initialize_leaves_a_complete_account_as_it_is() {
     let complete = world.accounts.clone();
     for change in [
         |_: &mut Instruction| (),
-        |i: &mut Instruction| i.data.truncate(1),
+        |i: &mut Instruction| i.data.truncate(3),
     ] {
         let mut again = world.initialize.clone();
         change(&mut again);
@@ -219,6 +221,22 @@ fn initialize_leaves_a_complete_account_as_it_is() {
     world.refuses(
         |initialize| *initialize.data.last_mut().unwrap() ^= 1,
         ProgramError::InvalidInstructionData,
+    );
+    world.refuses(
+        |initialize| initialize.data[1] ^= 1,
+        ProgramError::InvalidInstructionData,
+    );
+}
+
+/// The verifier's `Expand` refuses an account whose `mutable_len` is not its
+/// scheme's: whoever sends the first `Initialize` cannot make a key that never
+/// changes take updates, or one that must change keep still.
+#[test]
+fn initialize_refuses_a_mutable_len_the_verifier_does_not_take() {
+    let mut world = World::new(0);
+    world.refuses(
+        |initialize| initialize.data[1] ^= 1,
+        ProgramError::InvalidAccountData,
     );
 }
 
@@ -243,7 +261,7 @@ fn initialize_refuses_an_account_it_did_not_create() {
         let mut world = World::new(0);
         world.accounts[VECTOR].1 = account;
         world.refuses(|_| (), error.clone());
-        world.refuses(|initialize| initialize.data.truncate(1), error);
+        world.refuses(|initialize| initialize.data.truncate(3), error);
     }
 }
 
@@ -321,7 +339,7 @@ fn an_unfinished_account_acts_for_no_one() {
     let accounts = [(vector, account), (receiver, Account::default())];
 
     // The client signs at no zero nonce, so this is signed at another. The
-    // `Advance` reads the account before it makes the message.
+    // `Advance` reads the account before it makes the digest.
     let withdraw = create_withdraw_instruction(&vector, &receiver, 1);
     let passthrough = passthrough(&[signer.at(NONCE)], &[withdraw]);
     let transaction =

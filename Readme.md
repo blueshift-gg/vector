@@ -16,8 +16,8 @@ An account acts only if its key approved *this exact transaction*, *once*. That 
 
 | | Asks | Knows |
 |---|---|---|
-| **Verifier** | Did this key sign this message? | One signing scheme. Nothing about transactions. |
-| **Vector** | Is that message this transaction, at this account's nonce? | Transactions and nonces. No cryptography. |
+| **Verifier** | Did this key sign this digest? | One signing scheme. Nothing about transactions. |
+| **Vector** | Is that digest this transaction, at this account's nonce? | Transactions and nonces. No cryptography. |
 
 Both run in the transaction being approved, one right before the other:
 
@@ -27,18 +27,20 @@ sequenceDiagram
     participant R as Relayer
     participant V as Verifier
     participant P as Vector
-    S->>S: message = hash(transaction, nonce)
-    S->>R: signature of the message
+    S->>S: digest = hash(transaction, nonce)
+    S->>R: signature of the digest
     R->>V: Verify
-    V->>V: the account's key signed this message
+    V->>V: the account's key signed this digest
     R->>P: Advance
-    P->>P: the message is this transaction, at this nonce
-    P->>P: nonce = message
+    P->>P: the digest is this transaction, at this nonce
+    P->>P: nonce = digest
     R->>P: Passthrough
     P->>P: run the instructions the key approved
 ```
 
-A Solana transaction lands whole or not at all, so if `Advance` succeeded, the `Verify` before it did too. The message becomes the account's next nonce, so the signature can't be used again.
+A Solana transaction lands whole or not at all, so if `Advance` succeeded, the `Verify` before it did too. The digest becomes the account's next nonce, so the signature can't be used again.
+
+A key that changes as it signs carries an update in its `Verify`: the hash of the next key (Winternitz), or the next leaf (XMSS). Its verifier checks it, the digest covers it, and `Advance` writes it over the start of the identity. The account's `mutable_len`, set when it is created and checked by its verifier, caps the update: 0 for a key that never changes, and the rest of the identity (a recovery key, say) never changes.
 
 ## Use it
 
@@ -90,7 +92,7 @@ The code doesn't change with the key:
 - **Cancel a signature** by moving the nonce: an `execute` with no instructions, sent alone.
 - **It never sends, and never sees a private key.** You get instructions back, to send in any transaction in that order. `nextNonce` signs the transaction after it before this one lands.
 - **Nothing is signed until everything checks out:** the keys, the nonces, a signer listed twice, the limits. A one-time key is never spent on a transaction that can't be built.
-- **Keys on separate machines** use the two halves of `execute`. Everyone calls `prepare` with the same arguments and signs its `message`; whoever has all the signatures calls `finish`.
+- **Keys on separate machines** use the two halves of `execute`. Everyone calls `prepare` with the same arguments and signs its `digest`; whoever has all the signatures calls `finish`.
 
 Other languages can generate a client from [`idl.json`](idl.json).
 
@@ -119,16 +121,16 @@ Each one lives in a repository of its own, with its program, its SDK and its tes
 
 | In audit | Key | Signature | Compute units | Program ID |
 |---|---|---|---|---|
-| [**Ed25519**](https://github.com/blueshift-gg/vector-ed25519) | 32 B | 64 B | 4.8K | `ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG` |
+| [**Ed25519**](https://github.com/blueshift-gg/vector-ed25519) | 32 B | 64 B | 5.1K | `ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG` |
 | [**ML-DSA-44**](https://github.com/blueshift-gg/vector-mldsa44), post-quantum (FIPS 204) | 1,312 B | 2,420 B | 260K | `MLDSA44TaUaTDm3hyxNPM5JTq4ZnjVLeRKicWeXuWzA` |
 
 | Unaudited | Key | Signature | Compute units | Program ID |
 |---|---|---|---|---|
-| [**EIP-191**](https://github.com/blueshift-gg/vector-eip191), any Ethereum wallet | 20 B | 65 B | 26.5K | `2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3` (placeholder) |
-| [**secp256k1**](https://github.com/blueshift-gg/vector-secp256k1), plain ECDSA | 33 B | 64 B | 71.0K | `7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV` (placeholder) |
-| [**Falcon-512**](https://github.com/blueshift-gg/vector-falcon512), post-quantum | 897 B | 666 B | ~174K | `Fa1con512JSkR6QYzxz7Sm3GVs6ETLwoSyexMSrMcHMb` |
-| [**Winternitz**](https://github.com/blueshift-gg/vector-winternitz), post-quantum, one signature per key | 41 B | 849 B | 36.2K | `9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv` (placeholder) |
-| [**XMSS**](https://github.com/blueshift-gg/vector-xmss), post-quantum, 256 signatures per key | 41 B | 1,037 B | 37.8K | `xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt` |
+| [**EIP-191**](https://github.com/blueshift-gg/vector-eip191), any Ethereum wallet | 20 B | 65 B | 26.8K | `2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3` (placeholder) |
+| [**secp256k1**](https://github.com/blueshift-gg/vector-secp256k1), plain ECDSA | 33 B | 64 B | 71.5K | `7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV` (placeholder) |
+| [**Falcon-512**](https://github.com/blueshift-gg/vector-falcon512), post-quantum | 897 B | 666 B | ~175K | `Fa1con512JSkR6QYzxz7Sm3GVs6ETLwoSyexMSrMcHMb` |
+| [**Winternitz**](https://github.com/blueshift-gg/vector-winternitz), post-quantum, one signature per key | 41 B | 849 B | 36.6K | `9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv` (placeholder) |
+| [**XMSS**](https://github.com/blueshift-gg/vector-xmss), post-quantum, 256 signatures per key | 41 B | 1,037 B | 38.0K | `xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt` |
 | [**MAYO-2**](https://github.com/blueshift-gg/vector-mayo2), post-quantum, the smallest post-quantum signature here | 2,928 B | 239 B | 429K | `mayo2bhketWEHZRAEsRv6WuVfdqWMkkKxJNBbxLnvw1` |
 
 The compute units are one signer's `Verify` and `Advance`, measured in Mollusk on the verifiable builds. They vary a little with the key and the transaction.

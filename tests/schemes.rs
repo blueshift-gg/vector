@@ -20,8 +20,8 @@ use crate::common::{
     account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
 };
 use crate::keys::{
-    ED25519, EIP191, FALCON512, FALCON512_IDENTITY_LEN, FALCON512_PUBLIC_KEY_LEN,
-    FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
+    mutable_len, signature_len, ED25519, EIP191, FALCON512, FALCON512_IDENTITY_LEN,
+    FALCON512_PUBLIC_KEY_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
     XMSS_PUBLIC_KEY_LEN,
 };
 
@@ -40,7 +40,7 @@ const SCHEMES: [(&str, Address); 7] = [
 
 /// A signer with `KEY`. No signature of it is ever read.
 fn signer(verifier: &Address) -> VectorSigner<'static> {
-    VectorSigner::new(*verifier, &KEY, |_| Ok(vec![]))
+    VectorSigner::new(*verifier, &KEY, 0, |_| Ok(vec![])).with_mutable_len(mutable_len(verifier))
 }
 
 /// `Initialize` of `KEY` under `verifier`.
@@ -90,7 +90,14 @@ fn initialize_stores_the_verifier_and_the_identity() {
         assert_eq!(&account.data[64..96], verifier.as_ref());
         assert_eq!(
             account.data[104..112],
-            [bump, system_bump, KEY.len() as u8, 0, 0, 0, 0, 0]
+            [
+                [bump, system_bump, KEY.len() as u8, 0],
+                [mutable_len(verifier).to_le_bytes(), [0, 0]]
+                    .concat()
+                    .try_into()
+                    .unwrap()
+            ]
+            .concat()
         );
         assert_eq!(account.data[VectorAccount::HEADER_LEN..], KEY);
     }
@@ -176,10 +183,17 @@ fn the_program_fixture_is_the_programs() {
         ("mldsa44IdentityLen", MLDSA44_IDENTITY_LEN),
         ("falcon512PublicKeyLen", FALCON512_PUBLIC_KEY_LEN),
         ("falcon512IdentityLen", FALCON512_IDENTITY_LEN),
-        ("falcon512SignatureLen", FALCON512_SIGNATURE_LEN),
         ("xmssPublicKeyLen", XMSS_PUBLIC_KEY_LEN),
+        ("winternitzMutableLen", mutable_len(&WINTERNITZ).into()),
+        ("xmssMutableLen", mutable_len(&XMSS).into()),
     ]
+    .map(|(name, number)| (name.to_string(), number))
+    .into_iter()
+    .chain(
+        SCHEMES.map(|(name, verifier)| (format!("{name}SignatureLen"), signature_len(&verifier))),
+    )
     .map(|(name, number)| format!(r#"  "{name}": {number}"#))
+    .collect::<Vec<_>>()
     .join(",\n");
     let expected = format!("{{\n{numbers},\n  \"verifiers\": {{\n{verifiers}\n  }}\n}}\n");
     let fixture = std::fs::read_to_string(concat!(

@@ -144,7 +144,7 @@ describe("vector-mldsa44", () => {
     currentNonce = nextNonce;
   });
 
-  // Two verifier programs, one message, and one transaction that spends from
+  // Two verifier programs, one digest, and one transaction that spends from
   // both accounts.
   const withEd25519 = (nonce: Uint8Array) =>
     signed(
@@ -183,7 +183,7 @@ describe("vector-mldsa44", () => {
     const [mldsa, ed] = await Promise.all(vectors.map((v) => lamports(connection, v)));
     const { instructions, nextNonce } = await withEd25519(await nonceOf(ED));
     await sendTx(connection, instructions, [feePayer]);
-    // Both accounts move to the one message.
+    // Both accounts move to the one digest.
     currentNonce = nextNonce;
     expect(await nonceOf(KEY)).toEqual(nextNonce);
     expect(await nonceOf(ED)).toEqual(nextNonce);

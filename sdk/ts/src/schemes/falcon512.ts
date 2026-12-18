@@ -80,9 +80,10 @@ export function falcon512Identity(wirePubkey: Uint8Array): Uint8Array {
 export function falcon512Signer(publicKey: Uint8Array, sign: SignBytes): VectorSigner {
   return vectorSigner({
     verifier: FALCON512,
+    signatureLength: FALCON512_SIGNATURE_LEN,
     identity: falcon512Identity(publicKey),
-    sign: async (message) => {
-      const detached = await sign(signed(message));
+    sign: async (digest) => {
+      const detached = await sign(signed(digest));
       if (detached.length > FALCON512_SIGNATURE_LEN) {
         throw new Error("The signature is longer than the verifier reads");
       }

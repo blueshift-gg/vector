@@ -115,13 +115,15 @@ fn nothing_to_run_moves_the_nonce() {
     assert_eq!(world[0].1.data[..32], cancel.next_nonce);
 }
 
-/// A one-time key is spent by signing. It signs after every other signer, and
-/// not at all if one refuses or the transaction can't be built.
+/// A one-time key is spent by signing. A key that rotates signs after every
+/// other signer, and not at all if one refuses or the transaction can't be
+/// built.
 #[test]
 fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     let asked = RefCell::new(vec![]);
-    let fake = |name: &'static str, next_key: &[u8], refuses: bool| {
-        VectorSigner::new(ED25519, name.as_bytes(), {
+    let state = Address::new_unique();
+    let fake = |name: &'static str, rotates: bool, refuses: bool| {
+        let signer = VectorSigner::new(ED25519, name.as_bytes(), 64, {
             let asked = &asked;
             move |_| {
                 asked.borrow_mut().push(name);
@@ -130,8 +132,11 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
                     false => Ok(vec![0; 64]),
                 }
             }
-        })
-        .with_next_key(next_key)
+        });
+        match rotates {
+            true => signer.with_update(state.to_bytes().to_vec()),
+            false => signer,
+        }
     };
     let payer = Address::new_unique();
     let run = |signers: &mut [Approval], instructions: &[Instruction]| {
@@ -140,13 +145,13 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
             .map_err(|error| error.to_string())
     };
 
-    let mut once = fake("once", b"next", false);
-    let mut often = fake("often", b"", false);
+    let mut once = fake("once", true, false);
+    let mut often = fake("often", false, false);
     run(&mut [once.at(NONCE), often.at(NONCE)], &[]).unwrap();
     assert_eq!(*asked.borrow(), ["often", "once"]);
 
     asked.borrow_mut().clear();
-    let mut refuses = fake("refuses", b"", true);
+    let mut refuses = fake("refuses", false, true);
     run(&mut [once.at(NONCE), refuses.at(NONCE)], &[]).unwrap_err();
     assert_eq!(*asked.borrow(), ["refuses"]);
 
@@ -155,7 +160,7 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     run(&mut [once.at(NONCE)], &[foreign]).unwrap_err();
     run(&mut [], &[]).unwrap_err();
     // Listed twice, or at the nonce of an account that is not finished.
-    let mut same = fake("once", b"next", false);
+    let mut same = fake("once", true, false);
     run(&mut [once.at(NONCE), same.at(NONCE)], &[]).unwrap_err();
     run(&mut [once.at([0; 32])], &[]).unwrap_err();
     let unfinished = Approval {
@@ -170,7 +175,8 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
 /// the other's key that cannot sign, and one of them puts both signatures in.
 #[test]
 fn keys_on_separate_machines_sign_one_transaction() {
-    let absent = |seed| VectorSigner::new(ED25519, &ed25519_pubkey(&key(seed)), |_| unreachable!());
+    let absent =
+        |seed| VectorSigner::new(ED25519, &ed25519_pubkey(&key(seed)), 64, |_| unreachable!());
     let (payer, receiver) = (Address::new_unique(), Address::new_unique());
     let (mut one, mut two) = (ed25519(&key(1)), ed25519(&key(2)));
     let withdraw = [create_withdraw_instruction(&one.address(), &receiver, 1)];
@@ -179,10 +185,10 @@ fn keys_on_separate_machines_sign_one_transaction() {
 
     let first = prepared(&[one.at(NONCE), absent(2).at(NONCE)]);
     let second = prepared(&[absent(1).at(NONCE), two.at(NONCE)]);
-    assert_eq!(first.message, second.message);
+    assert_eq!(first.digest, second.digest);
     let signatures = [
-        one.sign(&first.message).unwrap(),
-        two.sign(&second.message).unwrap(),
+        one.sign(&first.digest).unwrap(),
+        two.sign(&second.digest).unwrap(),
     ];
     first.clone().finish(&signatures[..1]).unwrap_err();
     let mut world = [accounts(&key(1)), accounts(&key(2))].concat();

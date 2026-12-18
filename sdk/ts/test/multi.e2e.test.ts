@@ -117,7 +117,7 @@ describe("vector-multi", () => {
     const balances = await Promise.all([alice, bob].map((v) => lamports(connection, v)));
     await sendTx(connection, spend.instructions, [feePayer]);
 
-    // Every signer moved to the message: Alice's nonce account, not her vector.
+    // Every signer moved to the digest: Alice's nonce account, not her vector.
     expect((await fetchNonceAccount(connection, nonceAccount.publicKey)).nonce).toEqual(spend.nextNonce);
     expect(await nonceOf(alice)).toEqual(before[0]);
     expect(await nonceOf(bob)).toEqual(spend.nextNonce);
@@ -125,7 +125,7 @@ describe("vector-multi", () => {
     expect(await lamports(connection, alice)).toBe(balances[0] - 1_000);
     expect(await lamports(connection, bob)).toBe(balances[1] - 2_000);
 
-    // Sent again, the message is another: every nonce in it moved.
+    // Sent again, the digest is another: every nonce in it moved.
     await expect(sendTx(connection, spend.instructions, [feePayer])).rejects.toThrow();
   });
 

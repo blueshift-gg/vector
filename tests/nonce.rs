@@ -214,7 +214,7 @@ fn transactions_over_different_nonce_accounts_land_in_any_order() {
 
     let mut accounts = world.accounts.clone();
     for (executed, holder) in [(&over_one, one), (&over_zero, zero)] {
-        let (transaction, message) = (&executed.instructions, executed.next_nonce);
+        let (transaction, digest) = (&executed.instructions, executed.next_nonce);
         let before = accounts.clone();
         let outcome = process_transaction(&at(1), transaction, &accounts, &[]);
         println!(
@@ -226,13 +226,13 @@ fn transactions_over_different_nonce_accounts_land_in_any_order() {
         // Only the nonce it signed over moved; the vector's stayed.
         for address in [world.vector, zero, one] {
             let expected = if address == holder {
-                message
+                digest
             } else {
                 nonce_of(&before, &address)
             };
             assert_eq!(nonce_of(&after, &address), expected);
         }
-        // Its signature still verifies; the message is another now, of
+        // Its signature still verifies; the digest is another now, of
         // the nonce that moved, and the `Advance` refuses.
         world.refused(
             transaction,
@@ -307,10 +307,10 @@ fn a_nonce_account_serves_its_own_vector_only() {
     );
 }
 
-/// The message takes in the nonce each signer signs over, so `Advance`
+/// The digest takes in the nonce each signer signs over, so `Advance`
 /// takes a signature only over the nonce it moves. Each `Verify` here
-/// passes, over a message the key did sign: it is the `Advance`, the second
-/// instruction, that makes another message and refuses.
+/// passes, over a digest the key did sign: it is the `Advance`, the second
+/// instruction, that makes another digest and refuses.
 #[test]
 fn advance_refuses_a_signature_over_another_nonce_than_it_moves() {
     let world = World::new();
@@ -324,14 +324,14 @@ fn advance_refuses_a_signature_over_another_nonce_than_it_moves() {
         )
     };
 
-    // On the message of another transaction, as its `Verify` would be.
+    // On the digest of another transaction, as its `Verify` would be.
     let other = world.sign(None, &[world.withdraw(1)]).instructions;
     let mut another_message = world.sign(None, &[]).instructions;
     another_message[0] = other[0].clone();
     refused(&another_message);
 
     // Over nonce account 1, where the `Advance` lists nonce account 0: both
-    // hold the same nonce, and the message covers which one is listed.
+    // hold the same nonce, and the digest covers which one is listed.
     let mut another_nonce_account = world.sign(Some((one, FIRST)), &[]).instructions;
     another_nonce_account[1].accounts[1].pubkey = zero;
     refused(&another_nonce_account);
@@ -352,12 +352,12 @@ fn advance_refuses_a_signature_over_another_nonce_than_it_moves() {
     refused(&world.sign(Some((zero, NONCE)), &[]).instructions);
 }
 
-/// Vector checks a `Verify`'s first two accounts, and any after them are
-/// its verifier's own; these verifiers read none. So an account added to a
-/// `Verify` after signing changes nothing: the transaction lands as signed,
-/// over the vector's nonce or a nonce account.
+/// A `Verify` lists the vector and the digest, and nothing more: one more is
+/// refused, over the vector's nonce or a nonce account, and nothing changes.
+/// The digest covers it too (see
+/// `the_digest_covers_a_verify_but_its_address_and_the_data`).
 #[test]
-fn an_account_added_to_a_verify_after_signing_changes_nothing() {
+fn advance_refuses_an_account_added_to_a_verify() {
     let world = World::new();
     let [zero, _] = world.nonces;
     for nonce_account in [None, Some((zero, FIRST))] {
@@ -366,9 +366,16 @@ fn an_account_added_to_a_verify_after_signing_changes_nothing() {
         with_more[0]
             .accounts
             .push(AccountMeta::new_readonly(world.receiver, false));
-        let as_signed = world.run(&transaction, &world.accounts);
-        assert_eq!(as_signed.0, TransactionProgramResult::Success);
-        assert_eq!(world.run(&with_more, &world.accounts), as_signed);
+        assert_eq!(
+            world.run(&transaction, &world.accounts).0,
+            TransactionProgramResult::Success
+        );
+        let (result, accounts) = world.run(&with_more, &world.accounts);
+        assert_eq!(
+            result,
+            TransactionProgramResult::Failure(0, ProgramError::InvalidArgument)
+        );
+        assert_eq!(accounts, world.accounts);
     }
 }
 
@@ -569,7 +576,7 @@ fn one_account_in_two_positions_is_refused_or_harmless() {
         (
             instruction(
                 2,
-                &[],
+                &[0, 0],
                 vec![
                     signer(vector),
                     writable(vector),

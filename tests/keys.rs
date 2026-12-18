@@ -3,6 +3,7 @@
 
 use ed25519_dalek::{Signer, SigningKey};
 use k256::ecdsa::SigningKey as Secp256k1SigningKey;
+use sha2::Sha256;
 use sha3::{Digest, Keccak256};
 use solana_address::Address;
 use solana_falcon512::Falcon512Pubkey;
@@ -12,7 +13,7 @@ pub use solana_falcon512::{
     FALCON_512_SIGNATURE_LEN as FALCON512_SIGNATURE_LEN,
 };
 pub use solana_xmss::PUBLIC_KEY_LEN as XMSS_PUBLIC_KEY_LEN;
-use vector_signer::{signed, VectorSigner};
+use vector_signer::{signed, signed_hash, SignError, VectorSigner};
 
 // The address each verifier in `verifiers/` is built for.
 pub const ED25519: Address = Address::from_str_const("ed25519X8gRBz9c7nyELiDri7uNGYUdAVjQTAC1VijG");
@@ -28,6 +29,33 @@ pub const XMSS: Address = Address::from_str_const("xmssJw63Hfa9EfEjaWf4ukGsBp2XN
 
 /// What an ML-DSA-44 account is created with, and what it holds once its
 /// verifier has added the key prepared.
+/// The length of a signature of `verifier`'s scheme: what a signer of it
+/// says, for the digest to cover.
+pub fn signature_len(verifier: &Address) -> usize {
+    match *verifier {
+        ED25519 => ed25519_dalek::SIGNATURE_LENGTH,
+        // r || s; EIP-191 adds the recovery id.
+        SECP256K1 => 64,
+        EIP191 => 65,
+        FALCON512 => FALCON512_SIGNATURE_LEN,
+        MLDSA44 => fips204::ml_dsa_44::SIG_LEN,
+        // The key, which the identity commits to, then the signature.
+        WINTERNITZ => solana_winternitz::PUBLIC_KEY_LEN + solana_winternitz::SIGNATURE_LEN,
+        XMSS => solana_xmss::SIGNATURE_LEN,
+        _ => unreachable!("no verifier at {verifier}"),
+    }
+}
+
+/// How many bytes of the identity an update of `verifier`'s scheme writes:
+/// the hash of the next key, or the next leaf.
+pub fn mutable_len(verifier: &Address) -> u16 {
+    match *verifier {
+        WINTERNITZ => 32,
+        XMSS => 4,
+        _ => 0,
+    }
+}
+
 pub const MLDSA44_PUBLIC_KEY_LEN: usize = 1_312;
 pub const MLDSA44_IDENTITY_LEN: usize = MLDSA44_PUBLIC_KEY_LEN + 20_544;
 
@@ -39,18 +67,50 @@ pub fn falcon512_identity(wire: &[u8; FALCON512_PUBLIC_KEY_LEN]) -> [u8; FALCON5
         .as_bytes()
 }
 
-/// What an XMSS account holds: its key, and the lowest leaf that may sign
-/// next.
-pub fn xmss_next_key(public_key: &[u8; XMSS_PUBLIC_KEY_LEN], next_leaf: u32) -> [u8; 45] {
-    let mut next_key = [0; 45];
-    next_key[..XMSS_PUBLIC_KEY_LEN].copy_from_slice(public_key);
-    next_key[XMSS_PUBLIC_KEY_LEN..].copy_from_slice(&next_leaf.to_le_bytes());
-    next_key
+/// The identity of a Winternitz key: its SHA-256.
+pub fn winternitz_identity(key: &[u8]) -> [u8; 32] {
+    Sha256::digest(key).into()
 }
 
-/// The identity of an XMSS account: its first key, with every leaf unused.
-pub fn xmss_identity(public_key: &[u8; XMSS_PUBLIC_KEY_LEN]) -> [u8; 45] {
-    xmss_next_key(public_key, 0)
+/// The identity of an XMSS key whose lowest leaf that may sign is `leaf`:
+/// the leaf (u32 LE), which an update moves, then the key.
+pub fn xmss_identity(key: &[u8], leaf: u32) -> Vec<u8> {
+    [&leaf.to_le_bytes()[..], key].concat()
+}
+
+/// A Winternitz signer of `key`, of its own account, which names
+/// `next_key`. `sign` signs once, the SHA-256 of what Vector signs.
+pub fn winternitz<'a>(
+    key: &[u8],
+    next_key: &[u8],
+    mut sign: impl FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a,
+) -> VectorSigner<'a> {
+    let key = key.to_vec();
+    VectorSigner::new(
+        WINTERNITZ,
+        &winternitz_identity(&key),
+        signature_len(&WINTERNITZ),
+        move |digest| Ok([&key[..], &sign(&signed_hash(digest))?].concat()),
+    )
+    .with_mutable_len(mutable_len(&WINTERNITZ))
+    .with_update(winternitz_identity(next_key).to_vec())
+}
+
+/// An XMSS signer of `key`. `sign` signs at `leaf`, the SHA-256 of what
+/// Vector signs, and the update moves the lowest leaf that may sign past it.
+pub fn xmss<'a>(
+    key: &[u8],
+    leaf: u32,
+    mut sign: impl FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a,
+) -> VectorSigner<'a> {
+    VectorSigner::new(
+        XMSS,
+        &xmss_identity(key, 0),
+        signature_len(&XMSS),
+        move |digest| sign(&signed_hash(digest)),
+    )
+    .with_mutable_len(mutable_len(&XMSS))
+    .with_update((leaf + 1).to_le_bytes().to_vec())
 }
 
 /// The identity of an Ed25519 key.
@@ -60,9 +120,12 @@ pub fn ed25519_pubkey(signing_key: &SigningKey) -> [u8; 32] {
 
 pub fn ed25519(key: &SigningKey) -> VectorSigner<'static> {
     let key = key.clone();
-    VectorSigner::new(ED25519, &ed25519_pubkey(&key), move |message| {
-        Ok(key.sign(&signed(message)).to_vec())
-    })
+    VectorSigner::new(
+        ED25519,
+        &ed25519_pubkey(&key),
+        signature_len(&ED25519),
+        move |digest| Ok(key.sign(&signed(digest)).to_vec()),
+    )
 }
 
 /// The identity of a plain secp256k1 key: its compressed point.
@@ -80,11 +143,11 @@ pub fn eip191_eth_address(signing_key: &Secp256k1SigningKey) -> [u8; 20] {
     hash[12..].try_into().expect("20 bytes")
 }
 
-/// What a wallet's `personal_sign` of `"vector:" || message` signs.
-pub fn eip191_envelope_hash(message: &[u8; 32]) -> [u8; 32] {
+/// What a wallet's `personal_sign` of `"vector:" || digest` signs.
+pub fn eip191_envelope_hash(digest: &[u8; 32]) -> [u8; 32] {
     Keccak256::new()
         .chain_update(b"\x19Ethereum Signed Message:\n39")
-        .chain_update(signed(message))
+        .chain_update(signed(digest))
         .finalize()
         .into()
 }

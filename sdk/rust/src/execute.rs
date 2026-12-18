@@ -2,16 +2,16 @@
 //!
 //! In order: any instructions before, a `Verify` for each signer, the
 //! `Advance`, a `Passthrough` of what the accounts do, any instructions
-//! after. Every key signs all of it, as one 32-byte message:
+//! after. Every key signs all of it, as one 32-byte digest:
 //!
 //! ```text
-//! message = SHA256(instructions || advance index)
-//! message = SHA256(message || nonce || 0, or 1 || next_key)   for each signer
+//! transaction = SHA256(the instructions sysvar, but each Verify's digest and signature)
+//! digest      = SHA256(transaction || nonce)   folded over each signer's nonce
 //! ```
 //!
-//! The instructions are as the instructions sysvar holds them, without the
-//! `Verify`s, which carry the signatures. The message becomes the next nonce
-//! of every signer.
+//! A `Verify` names the digest and carries a signature over it, so neither
+//! can be in what is hashed ([`vector_interface::transaction_parts`]). The
+//! digest becomes the next nonce of every signer.
 
 use std::collections::HashMap;
 
@@ -19,6 +19,8 @@ use sha2::{Digest, Sha256};
 use solana_address::{address, Address};
 use solana_instruction::{AccountMeta, BorrowedAccountMeta, BorrowedInstruction, Instruction};
 use solana_instructions_sysvar::construct_instructions_data;
+
+use vector_interface::transaction_parts;
 
 use crate::{SignError, VectorInstruction, VectorSigner, ID, MAX_PASSTHROUGH_SIGNERS};
 
@@ -54,7 +56,7 @@ pub struct Options<'i> {
 pub struct Prepared {
     /// What every key signs ([`VectorSigner::sign`]), and the nonce of every
     /// signer once the transaction lands.
-    pub message: [u8; 32],
+    pub digest: [u8; 32],
     before: Vec<Instruction>,
     /// Each signer's, without its signature.
     verifies: Vec<Instruction>,
@@ -74,6 +76,8 @@ impl Prepared {
         if signatures.len() != verifies.len() {
             return Err("a transaction needs one signature of each signer".into());
         }
+        // The digest covers each signature's length: `Advance` refuses one of
+        // another length than its signer said.
         for (verify, signature) in verifies.iter_mut().zip(signatures) {
             verify.data.extend_from_slice(signature.as_ref());
         }
@@ -98,8 +102,9 @@ pub struct Executed {
 /// address, as a signer. With no instructions this only moves the nonces,
 /// which cancels what was signed at them.
 ///
-/// Nothing is signed unless all of it checks out. Keys that rotate sign last,
-/// so none is spent on a transaction that another signer then refuses.
+/// Nothing is signed unless all of it checks out. Keys that rotate sign
+/// last: a one-time key is not spent on a transaction that another signer
+/// then refuses.
 pub fn execute(
     signers: &mut [Approval],
     fee_payer: &Address,
@@ -107,11 +112,11 @@ pub fn execute(
     options: &Options,
 ) -> Result<Executed, SignError> {
     let prepared = prepare(signers, fee_payer, instructions, options)?;
-    let next_nonce = prepared.message;
+    let next_nonce = prepared.digest;
     let mut signatures = vec![vec![]; signers.len()];
-    for rotates in [false, true] {
+    for rotating in [false, true] {
         for (Approval { signer, .. }, signature) in signers.iter_mut().zip(&mut signatures) {
-            if signer.next_key.is_empty() != rotates {
+            if !signer.update.is_empty() == rotating {
                 *signature = signer.sign(&next_nonce)?;
             }
         }
@@ -123,7 +128,7 @@ pub fn execute(
 }
 
 /// [`execute`] without the signing, for keys that are not all here. Everyone
-/// prepares the same transaction, and signs its message; whoever has all the
+/// prepares the same transaction, and signs its digest; whoever has all the
 /// signatures finishes it. A key that is elsewhere is a [`VectorSigner`]
 /// whose function is never called.
 pub fn prepare(
@@ -134,6 +139,9 @@ pub fn prepare(
 ) -> Result<Prepared, SignError> {
     if signers.is_empty() {
         return Err("a transaction needs at least one signer".into());
+    }
+    if signers.len() > MAX_PASSTHROUGH_SIGNERS {
+        return Err(format!("over {MAX_PASSTHROUGH_SIGNERS} accounts sign").into());
     }
     for (i, approval) in signers.iter().enumerate() {
         let address = approval.signer.address();
@@ -176,82 +184,103 @@ pub fn prepare(
     }
     after.extend_from_slice(options.after);
 
-    // A `Verify` lists its accounts read-only, so leaving them out changes no
-    // flag. The runtime writes each account's flags as the whole transaction
-    // has them: signer or writable if any instruction says so, and the fee
-    // payer always both.
-    let hashed: Vec<&Instruction> = options.before.iter().chain(&after).collect();
+    // Each `Verify`, before the digest and the signature are known: neither is
+    // hashed (see `transaction_parts`), so zeros stand in for them. The update
+    // and the signature's length are hashed.
+    let mut verifies = vec![];
+    for Approval { signer, .. } in signers {
+        let Ok(len) = u16::try_from(signer.update.len()) else {
+            return Err("an update is over u16::MAX bytes".into());
+        };
+        verifies.push(Instruction {
+            program_id: signer.verifier,
+            accounts: vec![
+                AccountMeta::new_readonly(signer.address(), false),
+                AccountMeta::new_readonly(Address::default(), false),
+            ],
+            data: [
+                &len.to_le_bytes(),
+                &signer.update[..],
+                &vec![0; signer.signature_len],
+            ]
+            .concat(),
+        });
+    }
+
+    // The runtime writes each account's flags as the whole transaction has
+    // them: signer or writable if any instruction says so, and the fee payer
+    // always both. The digest has neither: only the `Verify`s name it.
+    let first = options.before.len();
+    let index = first + signers.len();
+    let instructions: Vec<&Instruction> = (options.before.iter())
+        .chain(&verifies)
+        .chain(&after)
+        .collect();
     let mut flags = HashMap::from([(*fee_payer, (true, true))]);
-    for meta in hashed.iter().flat_map(|ix| &ix.accounts) {
+    for meta in instructions.iter().flat_map(|ix| &ix.accounts) {
         let (is_signer, is_writable) = flags.entry(meta.pubkey).or_default();
         *is_signer |= meta.is_signer;
         *is_writable |= meta.is_writable;
     }
-    let borrowed: Vec<BorrowedInstruction> = hashed
-        .iter()
-        .map(|ix| BorrowedInstruction {
-            program_id: &ix.program_id,
-            accounts: ix
-                .accounts
-                .iter()
-                .map(|meta| BorrowedAccountMeta {
+    let borrowed: Vec<BorrowedInstruction> = (instructions.iter().enumerate())
+        .map(|(i, ix)| {
+            let verify = (first..index).contains(&i);
+            let accounts = ix.accounts.iter().enumerate().map(|(j, meta)| {
+                let (is_signer, is_writable) = match verify && j == 1 {
+                    true => (false, false),
+                    false => flags[&meta.pubkey],
+                };
+                BorrowedAccountMeta {
                     pubkey: &meta.pubkey,
-                    is_signer: flags[&meta.pubkey].0,
-                    is_writable: flags[&meta.pubkey].1,
-                })
-                .collect(),
-            data: &ix.data,
+                    is_signer,
+                    is_writable,
+                }
+            });
+            BorrowedInstruction {
+                program_id: &ix.program_id,
+                accounts: accounts.collect(),
+                data: &ix.data,
+            }
         })
         .collect();
     // The sysvar is the number of instructions and where each starts (u16
-    // each), the instructions, and the index of the executing one (u16).
-    let sysvar = construct_instructions_data(&borrowed);
-    let index = (options.before.len() + signers.len()) as u16;
-    let mut message: [u8; 32] = Sha256::new()
-        .chain_update(&sysvar[2 + 2 * hashed.len()..sysvar.len() - 2])
-        .chain_update(index.to_le_bytes())
+    // each), the instructions, and the index of the running one (u16): the
+    // `Advance`.
+    let mut sysvar = construct_instructions_data(&borrowed);
+    let len = sysvar.len();
+    sysvar[len - 2..].copy_from_slice(&(index as u16).to_le_bytes());
+    let mut parts = vec![&[][..]; 1 + 3 * verifies.len()];
+    if transaction_parts(&sysvar, first..index, &mut parts).is_none() {
+        return Err("a Verify is not as the instructions sysvar holds one".into());
+    }
+    let transaction: [u8; 32] = parts
+        .iter()
+        .fold(Sha256::new(), |hash, part| hash.chain_update(part))
         .finalize()
         .into();
 
-    // What a `Verify` holds before its signature: whether a next key follows,
-    // and that key.
-    let data: Vec<Vec<u8>> = signers
-        .iter()
-        .map(|Approval { signer, .. }| {
-            [&[!signer.next_key.is_empty() as u8][..], &signer.next_key].concat()
-        })
-        .collect();
-    for (approval, data) in signers.iter().zip(&data) {
+    let digest = signers.iter().fold(transaction, |digest, approval| {
         // Over a nonce account, a key signs its nonce and the vector's own, so
         // moving the vector's cancels what was signed over any of them.
         let nonce = match &approval.nonce_account {
             Some((_, nonce)) => Sha256::digest([*nonce, approval.nonce].concat()).into(),
             None => approval.nonce,
         };
-        message = Sha256::new()
-            .chain_update(message)
+        Sha256::new()
+            .chain_update(digest)
             .chain_update(nonce)
-            .chain_update(data)
             .finalize()
-            .into();
-    }
+            .into()
+    });
 
-    // The message is an address, with no account there: every `Verify` names
-    // it, and the transaction holds it once.
-    let verifies = signers
-        .iter()
-        .zip(data)
-        .map(|(Approval { signer, .. }, data)| Instruction {
-            program_id: signer.verifier,
-            accounts: vec![
-                AccountMeta::new_readonly(signer.address(), false),
-                AccountMeta::new_readonly(message.into(), false),
-            ],
-            data,
-        })
-        .collect();
+    // The digest is an address, with no account there: every `Verify` names
+    // it, and the transaction holds it once. The signature comes in `finish`.
+    for (verify, Approval { signer, .. }) in verifies.iter_mut().zip(signers) {
+        verify.accounts[1].pubkey = digest.into();
+        verify.data.truncate(2 + signer.update.len());
+    }
     Ok(Prepared {
-        message,
+        digest,
         before: options.before.to_vec(),
         verifies,
         after,
@@ -263,7 +292,8 @@ pub fn prepare(
 ///
 /// Accounts: `[instructions sysvar, vector..., {program, accounts...}...]`.
 /// Data: `[VectorInstruction::Passthrough, signers (u8), system (u8)...,
-/// instructions (u8), {accounts (u8), data length (u16 LE), data}...]`.
+/// instructions (u8), {accounts (u8), signers (u8), the index of each
+/// account that signs (u8, increasing)..., data length (u16 LE), data}...]`.
 fn passthrough(
     signers: &[Approval],
     instructions: &[Instruction],
@@ -305,7 +335,10 @@ fn passthrough(
             meta.is_signer &= !acting.iter().any(|(_, signs_as)| signs_as == &meta.pubkey);
             meta
         }));
-        data.push(ix.accounts.len() as u8);
+        let signing = (0..).zip(&ix.accounts).filter(|(_, meta)| meta.is_signer);
+        let signing: Vec<u8> = signing.map(|(i, _)| i).collect();
+        data.extend([ix.accounts.len() as u8, signing.len() as u8]);
+        data.extend(signing);
         data.extend_from_slice(&len.to_le_bytes());
         data.extend_from_slice(&ix.data);
     }

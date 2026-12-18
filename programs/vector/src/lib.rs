@@ -4,8 +4,8 @@
 //! that checks that key's signatures ([`vector_interface`]). Its owner signs a
 //! whole transaction off-chain. In that transaction:
 //!
-//! 1. the verifier's `Verify` checks the signature, over a 32-byte message;
-//! 2. [`Advance`] checks that the message is this transaction at the
+//! 1. the verifier's `Verify` checks the signature, over a 32-byte digest;
+//! 2. [`Advance`] checks that the digest is this transaction at the
 //!    account's nonce, and stores it as the next nonce;
 //! 3. [`Passthrough`] runs instructions with the account as their signer.
 #![no_std]
@@ -19,7 +19,7 @@ pub use instructions::*;
 
 pub mod state;
 
-pinocchio::program_entrypoint!(process_instruction);
+pinocchio::program_entrypoint_with_r2!(process_instruction);
 // Nothing allocates: every buffer is on the stack. An allocation panics.
 pinocchio::no_allocator!();
 pinocchio::nostd_panic_handler!();

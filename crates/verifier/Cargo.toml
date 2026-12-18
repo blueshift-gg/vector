@@ -8,6 +8,7 @@ description = "The contract between the Vector program and a verifier program"
 
 [dependencies]
 pinocchio = { workspace = true, features = ["cpi"] }
+solana-address = { workspace = true, features = ["decode"] }
 
 [lints]
 workspace = true

@@ -14,9 +14,9 @@ use crate::{find_system_pda, find_vector_pda, Approval, VectorAccount, VectorIns
 pub type SignError = Box<dyn Error + Send + Sync>;
 
 /// What a key that signs 32 bytes (Winternitz, XMSS, plain secp256k1) signs
-/// for `message`: the SHA-256 of [`signed`] of it.
-pub fn signed_hash(message: &[u8; 32]) -> [u8; 32] {
-    Sha256::digest(signed(message)).into()
+/// for `digest`: the SHA-256 of [`signed`] of it.
+pub fn signed_hash(digest: &[u8; 32]) -> [u8; 32] {
+    Sha256::digest(signed(digest)).into()
 }
 
 type Sign<'a> = dyn FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a;
@@ -27,9 +27,11 @@ type Sign<'a> = dyn FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a;
 /// signs bytes, so the code that uses it never depends on the scheme.
 pub struct VectorSigner<'a> {
     pub(crate) verifier: Address,
-    pub(crate) next_key: Vec<u8>,
+    mutable_len: u16,
+    pub(crate) update: Vec<u8>,
     identity: Vec<u8>,
     identity_len: usize,
+    pub(crate) signature_len: usize,
     address: Address,
     system_address: Address,
     sign: Box<Sign<'a>>,
@@ -37,19 +39,23 @@ pub struct VectorSigner<'a> {
 
 impl<'a> VectorSigner<'a> {
     /// The key `identity`, as its verifier reads it, of the account created
-    /// with it. `sign` signs a transaction's message, as the verifier checks
-    /// it: most are over [`signed`] of it.
+    /// with it. `sign` signs a transaction's digest, as the verifier checks
+    /// it: most are over [`signed`] of it. Its signatures are
+    /// `signature_len` bytes: the digest covers that length.
     pub fn new(
         verifier: Address,
         identity: &[u8],
+        signature_len: usize,
         sign: impl FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a,
     ) -> Self {
         let (address, _) = find_vector_pda(&verifier, identity);
         Self {
             verifier,
-            next_key: vec![],
+            mutable_len: 0,
+            update: vec![],
             identity: identity.to_vec(),
             identity_len: identity.len(),
+            signature_len,
             address,
             system_address: find_system_pda(&address).0,
             sign: Box::new(sign),
@@ -63,9 +69,19 @@ impl<'a> VectorSigner<'a> {
         self
     }
 
-    /// For a key that rotates: what the account stores next.
-    pub fn with_next_key(mut self, next_key: &[u8]) -> Self {
-        self.next_key = next_key.to_vec();
+    /// For a key that changes as it signs (see `vector_interface`): the
+    /// most bytes of the identity, from its start, that an update writes, as
+    /// its verifier requires.
+    pub fn with_mutable_len(mut self, mutable_len: u16) -> Self {
+        self.mutable_len = mutable_len;
+        self
+    }
+
+    /// What the next transaction writes over the start of the identity, as
+    /// its verifier checks it: the hash of the next key, say. A key with an
+    /// update signs last.
+    pub fn with_update(mut self, update: Vec<u8>) -> Self {
+        self.update = update;
         self
     }
 
@@ -93,8 +109,8 @@ impl<'a> VectorSigner<'a> {
     /// transaction or several: anyone can send the later ones.
     ///
     /// Accounts: `[payer, vector, system program, verifier]`. Data:
-    /// `[VectorInstruction::Initialize, ...identity]`, the later ones without
-    /// the identity.
+    /// `[VectorInstruction::Initialize, mutable_len (u16 LE), ...identity]`,
+    /// the later ones without the identity.
     pub fn initialize(&self, payer: &Address) -> Vec<Instruction> {
         let first = Instruction {
             program_id: ID,
@@ -104,10 +120,15 @@ impl<'a> VectorSigner<'a> {
                 AccountMeta::new_readonly(address!("11111111111111111111111111111111"), false),
                 AccountMeta::new_readonly(self.verifier, false),
             ],
-            data: [&[VectorInstruction::Initialize as u8], &self.identity[..]].concat(),
+            data: [
+                &[VectorInstruction::Initialize as u8][..],
+                &self.mutable_len.to_le_bytes(),
+                &self.identity,
+            ]
+            .concat(),
         };
         let mut later = first.clone();
-        later.data.truncate(1);
+        later.data.truncate(3);
 
         // `Initialize` appends what the verifier returns, a whole `EXPAND_LEN`
         // at a time, while the account can still grow by one, and an account
@@ -144,9 +165,9 @@ impl<'a> VectorSigner<'a> {
         instructions
     }
 
-    /// Sign a transaction's message: the signature as the verifier reads it.
-    pub fn sign(&mut self, message: &[u8; 32]) -> Result<Vec<u8>, SignError> {
-        (self.sign)(message)
+    /// Sign a transaction's digest: the signature as the verifier reads it.
+    pub fn sign(&mut self, digest: &[u8; 32]) -> Result<Vec<u8>, SignError> {
+        (self.sign)(digest)
     }
 
     /// Sign at `nonce`, the account's.

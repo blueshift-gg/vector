@@ -4,7 +4,8 @@ use pinocchio::{
     AccountView, ProgramResult,
 };
 use solana_nostd_sha256::hashv;
-use vector_interface::Entry;
+use vector_interface::{split_update, transaction_parts};
+use vector_signer::MAX_PASSTHROUGH_SIGNERS;
 
 use crate::{
     instructions::{
@@ -21,20 +22,26 @@ pub const VALID_UNTIL_LEN: usize = 8;
 ///
 /// Check that every listed account signed this transaction, and move each to
 /// its next nonce. It checks no signature itself: the instructions right
-/// before it are the verifiers' `Verify`s, one for each signer, in order (see
-/// [`vector_interface`]). It runs no CPI: pair it with `Passthrough`.
+/// before it are one `Verify` per signer, in the order of the signers, and
+/// each checks its signer's. It runs no CPI: pair it with `Passthrough`.
+///
+/// A signer's `Verify` carries an update, which this instruction writes over
+/// the start of its identity: a key that signs once names the key after it
+/// (see [`vector_interface`]).
 ///
 /// A signer's nonce is its vector account's. If one of its nonce accounts is
 /// listed right after it, it signs over that one instead, as [`NonceAccount`]
 /// describes, and only the nonce account moves.
 ///
 /// > Check the slot is not past `valid_until`
-/// > `m = SHA256(the transaction's instructions, without the Verifys)`
+/// > `digest = SHA256(the instructions sysvar, but each Verify's digest
+/// >   address and signature)` (see [`transaction_parts`])
 /// > For each signer, check that its `Verify` is of its verifier, on its
-/// >   account and on the one message. Then
-/// >   `m = SHA256(m || its nonce || its Verify's data without the signature)`,
-/// >   and store the message as its next nonce, and its next key if it sent one
-/// > Check that `m` is the message every signer signed, or fail the transaction
+/// >   account and on the one digest. Then `digest = SHA256(digest || its
+/// >   nonce)`, store the digest every `Verify` names as its next nonce, and
+/// >   its update over the start of its identity
+/// > Check that the digest is the one every signer signed, or fail the
+/// >   transaction
 ///
 /// Accounts:
 ///
@@ -45,10 +52,11 @@ pub const VALID_UNTIL_LEN: usize = 8;
 /// Parameters:
 ///
 /// - valid_until: u64 LE, the last slot the transaction may land in, for
-///   every signer; `u64::MAX` for none. The message covers it
+///   every signer; `u64::MAX` for none. The digest covers it
 ///
 /// Account Checks:
-/// - Vector: at least one, each a vector account, each listed once
+/// - Vector: at least one, each a vector account, each listed once, each
+///   updated with at most its `mutable_len` bytes
 /// - Nonce: one of the vector before it, past the slot it was created in
 /// - InstructionsSysvar: the instructions sysvar
 pub struct Advance<'a> {
@@ -113,11 +121,14 @@ impl<'a> Advance<'a> {
         if signers > index {
             return Err(ProgramError::MissingRequiredSignature);
         }
+        if signers > MAX_PASSTHROUGH_SIGNERS {
+            return Err(ProgramError::InvalidArgument);
+        }
         // Note: The subtraction cannot underflow, since `signers` is at most
         // `index`.
         let mut verify = index - signers;
 
-        // Reads the message every `Verify` names, from the first. It is only a
+        // Reads the digest every `Verify` names, from the first. It is only a
         // claim until the hash below is complete and equal to it. The accounts
         // are written before that comparison: if it fails, the transaction fails
         // and none of those writes is kept.
@@ -127,13 +138,19 @@ impl<'a> Advance<'a> {
             .key
             .to_bytes();
 
-        // Hashes the transaction, without the `Verify`s.
+        // Hashes the transaction: the instructions sysvar, but two parts of
+        // each `Verify` (see `transaction_parts`). It fails unless the
+        // instructions are as the sysvar holds them.
 
-        let sysvar = self.instructions_sysvar.try_borrow()?;
-        let Some(transaction) = without_verifies(&sysvar, verify, index) else {
-            return Err(ProgramError::InvalidInstructionData);
+        let mut digest = {
+            let sysvar = self.instructions_sysvar.try_borrow()?;
+            let mut parts: [&[u8]; 1 + 3 * MAX_PASSTHROUGH_SIGNERS] =
+                [&[]; 1 + 3 * MAX_PASSTHROUGH_SIGNERS];
+            let Some(len) = transaction_parts(&sysvar, verify..index, &mut parts) else {
+                return Err(ProgramError::InvalidInstructionData);
+            };
+            hashv(&parts[..len])
         };
-        let mut message = hashv(&transaction);
 
         // Validates and advances each signer.
 
@@ -173,10 +190,9 @@ impl<'a> Advance<'a> {
             let (header, identity) =
                 unsafe { VectorAccount::load_mut(vector.borrow_unchecked_mut())? };
 
-            // Validates this signer's `Verify`. The `Verify`s are not part of
-            // what is hashed, so each part of one is either checked here or
-            // hashed below. Accounts after the first two are the verifier's own
-            // business.
+            // Validates this signer's `Verify`: that the account's verifier
+            // checked a signature of it over the digest. The rest of it is
+            // hashed.
 
             let verified = instructions.load_instruction_at(verify)?;
             verify += 1;
@@ -189,18 +205,22 @@ impl<'a> Advance<'a> {
             if !is_account(&verified, 0, &address) {
                 return Err(ProgramError::MissingRequiredSignature);
             }
-            // Its second account is the message. The writable flag is not
-            // hashed, so it must be off.
+            // Its second account is the digest.
             let Ok(account) = verified.get_instruction_account_at(1) else {
                 return Err(ProgramError::MissingRequiredSignature);
             };
-            if account.key.as_array() != &named || account.is_writable() {
+            if account.key.as_array() != &named {
                 return Err(ProgramError::MissingRequiredSignature);
             }
-
-            let data = verified.get_instruction_data();
-            let Some(entry) = Entry::parse(&named, data, identity.len()) else {
+            // Its update, which the digest covers, fits the account.
+            let Some((update, _)) = split_update(verified.get_instruction_data()) else {
                 return Err(ProgramError::InvalidInstructionData);
+            };
+            if update.len() > usize::from(header.mutable_len()) {
+                return Err(ProgramError::InvalidInstructionData);
+            }
+            let Some(updated) = identity.get_mut(..update.len()) else {
+                return Err(ProgramError::InvalidAccountData);
             };
 
             // Finds the nonce this signature is over, and where the next one is
@@ -221,49 +241,22 @@ impl<'a> Advance<'a> {
                 None => (header.nonce, &mut header.nonce),
             };
 
-            // Hashes in that nonce and the `Verify`'s data without the
-            // signature. A next key is part of that data, so the message covers
-            // it.
-            //
-            // Note: The subtraction cannot underflow, since the signature is a
-            // part of `data`.
-            let signed = &data[..data.len() - entry.signature.len()];
-            message = hashv(&[&message, &nonce, signed]);
+            // Hashes in that nonce, and stores the next one.
 
-            // Stores the next key, if one was sent, and the next nonce.
-
-            if let Some(next_key) = entry.next_key {
-                // Note: The lengths are equal, since `parse` took as many bytes
-                // as the identity is long.
-                identity.copy_from_slice(next_key);
-            }
+            digest = hashv(&[&digest, &nonce]);
             *next = named;
+
+            // Stores its update.
+
+            updated.copy_from_slice(update);
         }
 
-        // Validates that the hash is the message every signer signed.
+        // Validates that the hash is the digest every signer signed.
 
-        if message != named {
+        if digest != named {
             return Err(ProgramError::MissingRequiredSignature);
         }
 
         Ok(())
     }
-}
-
-/// Returns the transaction as the instructions sysvar holds it, without the
-/// instructions from `first_verify` up to `advance`.
-///
-/// The sysvar starts with the number of instructions and the offset of each
-/// (u16 LE each). The instructions follow, and the index of the one that is
-/// running comes last. So the two parts are: from the first instruction up to
-/// the first `Verify`, and from `advance` to the end.
-fn without_verifies(sysvar: &[u8], first_verify: usize, advance: usize) -> Option<[&[u8]; 2]> {
-    let start = |index: usize| {
-        let offset = sysvar.get(2 + 2 * index..)?.first_chunk()?;
-        Some(usize::from(u16::from_le_bytes(*offset)))
-    };
-    Some([
-        sysvar.get(start(0)?..start(first_verify)?)?,
-        sysvar.get(start(advance)?..)?,
-    ])
 }
