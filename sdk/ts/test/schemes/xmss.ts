@@ -61,7 +61,7 @@ export function xmss(publicKey: Uint8Array): Key<{ leaf: number }> {
     verifier: XMSS,
     identity: xmssIdentity(publicKey, 0),
     signatureLength: XMSS_SIGNATURE_LEN,
-    mutableLength: 4,
+    stateLength: 4,
     update: ({ leaf }) => {
       if (!Number.isInteger(leaf) || leaf < 0 || leaf >= XMSS_LEAVES) {
         throw new Error(`Leaf ${leaf} is not one that can sign`);

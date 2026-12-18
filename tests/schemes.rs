@@ -21,7 +21,7 @@ use vector_testing::AnyKey;
 use crate::common::{
     account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
 };
-use crate::keys::{mutable_len, ED25519, EIP191, FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS};
+use crate::keys::{state_len, ED25519, EIP191, FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS};
 
 const KEY: [u8; 32] = [7; 32];
 
@@ -39,7 +39,7 @@ pub(crate) const SCHEMES: [(&str, Address); 7] = [
 /// A signer with `KEY`. No signature of it is ever read.
 fn signer(verifier: &Address) -> Owner<'static> {
     let key = AnyKey {
-        mutable_len: mutable_len(verifier),
+        state_len: state_len(verifier),
         ..AnyKey::new(*verifier, &KEY, 0)
     };
     Owner::new(key, |_| Ok(vec![]))
@@ -94,7 +94,7 @@ fn initialize_stores_the_verifier_and_the_identity() {
             account.data[104..112],
             [
                 [bump, system_bump, KEY.len() as u8, 0],
-                [mutable_len(verifier).to_le_bytes(), [0, 0]]
+                [state_len(verifier).to_le_bytes(), [0, 0]]
                     .concat()
                     .try_into()
                     .unwrap()

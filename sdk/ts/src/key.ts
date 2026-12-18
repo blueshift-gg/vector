@@ -29,6 +29,12 @@ export type SignBytes = (bytes: Uint8Array) => Uint8Array | Promise<Uint8Array>;
  * signs: the leaf that signs (XMSS), the next key (Winternitz). Nothing for a
  * key that never changes.
  */
+/** One update of a state: `bytes` over it from `offset`. */
+export interface StateUpdate {
+  readonly offset: number;
+  readonly bytes: Uint8Array;
+}
+
 export interface Key<U = void> {
   /** The program that checks its signatures. */
   readonly verifier: PublicKey;
@@ -37,10 +43,10 @@ export interface Key<U = void> {
   /** Length of the identity once its verifier has added to it. */
   readonly identityLength: number;
   /**
-   * The most bytes of the identity, from its start, that an update writes, as
-   * its verifier requires: 0 for a key that never changes.
+   * The length of the account's state, the start of the identity, as its
+   * verifier requires: 0 for a key that never changes.
    */
-  readonly mutableLength: number;
+  readonly stateLength: number;
   /** Length of a signature as its `Verify` carries it: the digest covers it. */
   readonly signatureLength: number;
   /**
@@ -49,6 +55,14 @@ export interface Key<U = void> {
    * verifier refuses: `at` calls it, before anything is signed.
    */
   update(update: U): Uint8Array;
+  /**
+   * The updates a signature named by `update` writes over the state: each an
+   * offset in it and the bytes there, in order, none over another, all within
+   * {@link Key.stateLength}. The digest covers them, and the verifier checks
+   * the state they make. Without it, the one {@link Key.update} makes, over
+   * the start of the state, or none if it is empty.
+   */
+  updates?(update: U): StateUpdate[];
   /** What the private key signs for a transaction's `digest`. */
   message(digest: Uint8Array): Uint8Array;
   /**
@@ -69,8 +83,9 @@ export function verifierKey<U = void>(key: {
   identity: Uint8Array;
   signatureLength: number;
   identityLength?: number;
-  mutableLength?: number;
+  stateLength?: number;
   update?: (update: U) => Uint8Array;
+  updates?: (update: U) => StateUpdate[];
   message?: (digest: Uint8Array) => Uint8Array;
   encode?: (update: Uint8Array, signature: Uint8Array) => Uint8Array;
 }): Key<U> {
@@ -79,8 +94,9 @@ export function verifierKey<U = void>(key: {
     identity: Uint8Array.from(key.identity),
     signatureLength: key.signatureLength,
     identityLength: key.identityLength ?? key.identity.length,
-    mutableLength: Number(fits(16, key.mutableLength ?? 0, "mutableLength")),
+    stateLength: Number(fits(16, key.stateLength ?? 0, "stateLength")),
     update: key.update ?? (() => new Uint8Array()),
+    ...(key.updates && { updates: key.updates }),
     message: key.message ?? signed,
     encode: key.encode ?? ((_, signature) => signature),
   };
@@ -95,8 +111,10 @@ export interface Approval {
   readonly systemAddress: PublicKey;
   /** The vector account's own nonce. */
   nonce: Uint8Array;
-  /** What its signature writes over the start of its identity. */
+  /** What its key's `update` makes, as its `encode` reads it. */
   readonly update: Uint8Array;
+  /** What its signature writes over its state. */
+  readonly updates: StateUpdate[];
   /** The nonce account it signs over instead, if any. */
   nonceAccount?: { address: PublicKey; nonce: Uint8Array };
 }
@@ -117,7 +135,7 @@ export interface Account<U = void> {
    * transaction or several: anyone can send the later ones.
    *
    * Accounts: `[payer, vector, system program, verifier]`. Data:
-   * `[VectorInstruction.Initialize, mutableLength (u16 LE), ...identity]`,
+   * `[VectorInstruction.Initialize, stateLength (u16 LE), ...identity]`,
    * the later ones without the identity.
    */
   initialize(payer: PublicKey): TransactionInstruction[];
@@ -160,19 +178,27 @@ export function vector<U = void>(key: Key<U>, address?: PublicKey): Account<U> {
         ],
         data: concatBytes(
           Uint8Array.of(VectorInstruction.Migrate),
-          u16(to.mutableLength),
+          u16(to.stateLength),
           sha256(to.verifier.toBytes(), to.identity)
         ),
       }),
       ...create(payer, vector, to),
     ],
-    at: (nonce, ...update) => ({
-      key,
-      address: vector,
-      systemAddress,
-      nonce,
-      update: key.update(update[0] as U),
-    }),
+    at: (nonce, ...update) => {
+      const bytes = key.update(update[0] as U);
+      return {
+        key,
+        address: vector,
+        systemAddress,
+        nonce,
+        update: bytes,
+        updates: key.updates
+          ? key.updates(update[0] as U)
+          : bytes.length > 0
+            ? [{ offset: 0, bytes }]
+            : [],
+      };
+    },
   };
 }
 
@@ -194,7 +220,7 @@ function create(payer: PublicKey, vector: PublicKey, key: Key<any>): Transaction
     ],
     data: concatBytes(
       Uint8Array.of(VectorInstruction.Initialize),
-      u16(key.mutableLength),
+      u16(key.stateLength),
       key.identity
     ),
   });

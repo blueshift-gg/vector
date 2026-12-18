@@ -91,7 +91,7 @@
             },
             {
               "kind": "structFieldTypeNode",
-              "name": "mutableLen",
+              "name": "stateLen",
               "type": {
                 "kind": "numberTypeNode",
                 "format": "u16",
@@ -100,7 +100,7 @@
             },
             {
               "kind": "structFieldTypeNode",
-              "name": "awaitsKey",
+              "name": "commitment",
               "type": {
                 "kind": "numberTypeNode",
                 "format": "u8",
@@ -443,9 +443,9 @@
           },
           {
             "kind": "instructionArgumentNode",
-            "name": "mutableLen",
+            "name": "stateLen",
             "docs": [
-              "The most bytes of the key, from its start, that an update writes; the verifier's own"
+              "The length of the account's state, the start of the key; the verifier's own"
             ],
             "type": {
               "kind": "numberTypeNode",
@@ -708,7 +708,7 @@
           },
           {
             "kind": "instructionArgumentNode",
-            "name": "mutableLen",
+            "name": "stateLen",
             "type": {
               "kind": "numberTypeNode",
               "format": "u16",

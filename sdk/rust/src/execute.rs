@@ -10,7 +10,7 @@
 //! ```
 //!
 //! A `Verify` names the digest and carries a signature over it, so neither
-//! can be in what is hashed ([`vector_interface::transaction_parts`]). The
+//! can be in what is hashed ([`vector_interface::digest_parts`]). The
 //! digest becomes the next nonce of every signer.
 
 use std::{collections::HashMap, sync::Arc};
@@ -22,7 +22,7 @@ use solana_instruction::{AccountMeta, BorrowedAccountMeta, BorrowedInstruction, 
 use solana_instructions_sysvar::construct_instructions_data;
 use solana_message::v1::{Message, TransactionConfig, MAX_TRANSACTION_SIZE, SIGNATURE_SIZE};
 
-use vector_interface::transaction_parts;
+use vector_interface::{digest_parts, split_verify};
 
 use crate::{
     key::Signs, Approval, SignError, Signing, VectorInstruction, ID, MAX_PASSTHROUGH_SIGNERS,
@@ -56,6 +56,8 @@ pub struct Prepared {
     /// in the signers' order.
     pub messages: Vec<Vec<u8>>,
     keys: Vec<Arc<dyn Signs + Send + Sync>>,
+    /// Each signer's update, as its key's `encode` reads it.
+    updates: Vec<Vec<u8>>,
     before: Vec<Instruction>,
     /// Each signer's, without its signature.
     verifies: Vec<Instruction>,
@@ -80,8 +82,7 @@ impl Prepared {
     /// its length: `Advance` refuses one of another length.
     fn encode(&self, i: usize, signature: Vec<u8>) -> Result<Vec<u8>, SignError> {
         let key = &self.keys[i];
-        // The `Verify` holds the update, behind its length, until `finish`.
-        let encoded = key.encode(&self.verifies[i].data[2..], signature)?;
+        let encoded = key.encode(&self.updates[i], signature)?;
         if encoded.len() != key.signature_len() {
             return Err(format!(
                 "signature {i} is {} bytes as its verifier reads it, not {}",
@@ -141,7 +142,7 @@ pub fn execute(
     let mut signatures = vec![vec![]; signers.len()];
     for rotating in [false, true] {
         for (i, signing) in signers.iter_mut().enumerate() {
-            if signing.approval.update().is_empty() != rotating {
+            if signing.approval.updates().is_empty() != rotating {
                 signatures[i] = prepared.encode(i, (signing.sign)(&prepared.messages[i])?)?;
             }
         }
@@ -186,6 +187,10 @@ fn prepare_all(
         if let Err(error) = &approval.update {
             return Err(format!("{address}: {error}").into());
         }
+        if let Err(error) = &approval.updates {
+            return Err(format!("{address}: {error}").into());
+        }
+        verify_head(approval).map_err(|error| format!("{address}: {error}"))?;
         if signers[..i].iter().any(|s| s.address == address) {
             return Err(format!("{address} is listed twice: it signs a transaction once").into());
         }
@@ -226,27 +231,25 @@ fn prepare_all(
     after.extend_from_slice(options.after);
 
     // Each `Verify`, before the digest and the signature are known: neither is
-    // hashed (see `transaction_parts`), so zeros stand in for them. The update
+    // hashed (see `digest_parts`), so zeros stand in for them. The update
     // and the signature's length are hashed.
-    let mut verifies = vec![];
-    for approval in signers {
-        let Ok(len) = u16::try_from(approval.update().len()) else {
-            return Err("an update is over u16::MAX bytes".into());
-        };
-        verifies.push(Instruction {
+    let heads = signers
+        .iter()
+        .map(|approval| verify_head(approval))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut verifies: Vec<Instruction> = signers
+        .iter()
+        .zip(&heads)
+        .map(|(approval, head)| Instruction {
             program_id: approval.key.verifier(),
             accounts: vec![
                 AccountMeta::new_readonly(approval.address, false),
                 AccountMeta::new_readonly(Address::default(), false),
             ],
-            data: [
-                &len.to_le_bytes(),
-                approval.update(),
-                &vec![0; approval.key.signature_len()],
-            ]
-            .concat(),
-        });
-    }
+            data: [&head[..], &vec![0; approval.key.signature_len()]].concat(),
+        })
+        .collect();
+    let state_lens: Vec<u16> = signers.iter().map(|a| a.key.state_len()).collect();
 
     // The runtime writes each account's flags as the whole transaction has
     // them: signer or writable if any instruction says so, and the fee payer
@@ -291,7 +294,7 @@ fn prepare_all(
     let len = sysvar.len();
     sysvar[len - 2..].copy_from_slice(&(index as u16).to_le_bytes());
     let mut parts = vec![&[][..]; 1 + 3 * verifies.len()];
-    if transaction_parts(&sysvar, first..index, &mut parts).is_none() {
+    if digest_parts(&sysvar, first..index, &state_lens, &mut parts).is_none() {
         return Err("a Verify is not as the instructions sysvar holds one".into());
     }
     let transaction: [u8; 32] = parts
@@ -327,17 +330,54 @@ fn prepare_all(
         .into());
     }
     // The signature comes in `finish`.
-    for (verify, approval) in verifies.iter_mut().zip(signers) {
-        verify.data.truncate(2 + approval.update().len());
+    for (verify, head) in verifies.iter_mut().zip(&heads) {
+        verify.data.truncate(head.len());
     }
     Ok(Prepared {
         digest,
         messages: signers.iter().map(|a| a.key.message(&digest)).collect(),
         keys: signers.iter().map(|a| a.key.clone()).collect(),
+        updates: signers.iter().map(|a| a.update().to_vec()).collect(),
         before: options.before.to_vec(),
         verifies,
         after,
     })
+}
+
+/// A `Verify`'s data before its signature: nothing for a key that never
+/// changes, and for another its updates, as [`split_verify`] reads them:
+/// their number (u8), then each one's offset (u16 LE), length (u16 LE) and
+/// bytes. An error for updates [`split_verify`] refuses: past the key's
+/// `state_len`, out of order or over each other, or any for a key with no
+/// state.
+fn verify_head(approval: &Approval) -> Result<Vec<u8>, SignError> {
+    let updates = approval.updates();
+    let state_len = approval.key.state_len();
+    if state_len == 0 {
+        if !updates.is_empty() {
+            return Err("a key that never changes takes no update".into());
+        }
+        return Ok(vec![]);
+    }
+    let Ok(count) = u8::try_from(updates.len()) else {
+        return Err("over 255 updates".into());
+    };
+    let mut head = vec![count];
+    for (offset, bytes) in updates {
+        let Ok(len) = u16::try_from(bytes.len()) else {
+            return Err("an update over u16::MAX bytes".into());
+        };
+        head.extend(offset.to_le_bytes());
+        head.extend(len.to_le_bytes());
+        head.extend(bytes);
+    }
+    if split_verify(&head, state_len).is_none() {
+        return Err(format!(
+            "updates past the key's state_len of {state_len}, out of order or over each other"
+        )
+        .into());
+    }
+    Ok(head)
 }
 
 /// The `Passthrough` that runs `instructions`, as each of the signers' vector

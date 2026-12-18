@@ -15,9 +15,9 @@ use vector_signer::{
 
 use crate::common::{
     account_len, advance, build_vector_account, mollusk, passthrough, process_transaction,
-    with_mutable_len, NONCE,
+    with_state_len, NONCE,
 };
-use crate::keys::{mutable_len, winternitz, winternitz_identity, xmss_identity, WINTERNITZ, XMSS};
+use crate::keys::{state_len, winternitz, winternitz_identity, xmss_identity, WINTERNITZ, XMSS};
 
 /// Where the identity starts in the account: after the header.
 const KEY: usize = VectorAccount::HEADER_LEN;
@@ -36,7 +36,7 @@ fn account(
     stored: &[u8],
 ) -> Account {
     let account = build_vector_account(nonce, verifier, identity, lamports, stored);
-    with_mutable_len(account, mutable_len(verifier))
+    with_state_len(account, state_len(verifier))
 }
 
 /// Three Winternitz keys, from the stream at `seed`.
@@ -243,7 +243,8 @@ fn advance_refuses_an_update_changed_after_signing() {
         account(NONCE, &WINTERNITZ, &identity, 10_000_000, &identity),
     )];
     let mut advance = advance(&mut [signer.at(NONCE)], &[]).instructions;
-    advance[0].data[2..34].copy_from_slice(&[9; 32]);
+    // The next key's hash, after the number of updates, its offset and length.
+    advance[0].data[5..37].copy_from_slice(&[9; 32]);
     let result = process_transaction(&mollusk(), &advance, &accounts, &[]);
     assert_eq!(
         result.program_result,

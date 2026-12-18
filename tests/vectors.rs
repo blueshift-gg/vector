@@ -9,10 +9,10 @@
 //! `regenerate_vectors` and then checked: every byte that follows from the
 //! keys is rebuilt and compared, and the transaction is run on the programs.
 
-use crate::common::{at, build_vector_account, mollusk, stored, with_mutable_len, RENT};
+use crate::common::{at, build_vector_account, mollusk, stored, with_state_len, RENT};
 use crate::keys::{
     any_key, ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity,
-    mutable_len, secp256k1_compressed_pubkey, winternitz_identity, xmss_identity, ED25519, EIP191,
+    secp256k1_compressed_pubkey, state_len, winternitz_identity, xmss_identity, ED25519, EIP191,
     FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
 };
 use crate::rotation::fill;
@@ -24,7 +24,7 @@ use fips204::{
 use k256::ecdsa::{Signature as Secp256k1Signature, SigningKey as Secp256k1SigningKey};
 use mollusk_svm::result::types::TransactionProgramResult;
 use pqcrypto_falcon::falcon512;
-use pqcrypto_traits::sign::{DetachedSignature, PublicKey as _};
+use pqcrypto_traits::sign::{DetachedSignature, PublicKey as _, SecretKey as _};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use solana_account::Account;
@@ -39,6 +39,14 @@ use vector_signer::{
 use vector_testing::AnyKey;
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
+/// The Falcon-512 key the fixture signs with. `pqcrypto-falcon` draws keys and
+/// signatures from the system, so the key is kept here, written once, and a
+/// signature in the fixture is kept while what it signs is the same: so the
+/// fixture changes only where its format does.
+const FALCON512_KEY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../fixtures/vectors-falcon512.json"
+);
 const VALID_UNTIL: u64 = 1_234_567;
 const SCHEMES: [Address; 7] = [
     ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS,
@@ -171,6 +179,7 @@ impl Setup {
                     "seed": hex(&Sha256::digest([signer.verifier.as_ref(), &signer.identity].concat())),
                     "systemPda": find_system_pda(&vector).0.to_string(),
                     "nonce": hex(&signer.nonce),
+                    "stateLength": state_len(&signer.verifier),
                     "update": hex(&signer.update),
                     "signedOver": hex(&match i {
                         0 => Sha256::digest([self.nonce_account_nonce, signer.nonce].concat()).into(),
@@ -190,8 +199,8 @@ fn regenerate_vectors() {
     let ed25519 = SigningKey::from_bytes(&[1; 32]);
     let secp256k1 = Secp256k1SigningKey::from_slice(&[2; 32]).unwrap();
     let eip191 = Secp256k1SigningKey::from_slice(&[3; 32]).unwrap();
-    let (falcon_pk, falcon_sk) = falcon512::keypair();
-    let (mldsa_pk, mldsa_sk) = ml_dsa_44::KG::try_keygen().unwrap();
+    let (falcon_pk, falcon_sk) = falcon512_key();
+    let (mldsa_pk, mldsa_sk) = ml_dsa_44::KG::keygen_from_seed(&[4; 32]);
     let mut state = 11;
     let winternitz = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
     let winternitz_next = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
@@ -248,14 +257,17 @@ fn regenerate_vectors() {
                 .unwrap();
             signature.to_bytes().to_vec()
         }
-        3 => {
+        3 => kept_signature(&FALCON512, digest).unwrap_or_else(|| {
             let mut wire = falcon512::detached_sign(&signed(digest), &falcon_sk)
                 .as_bytes()
                 .to_vec();
             wire.resize(FALCON512_SIGNATURE_LEN, 0);
             wire
-        }
-        4 => mldsa_sk.try_sign(&signed(digest), &[]).unwrap().to_vec(),
+        }),
+        4 => mldsa_sk
+            .try_sign_with_seed(&[5; 32], &signed(digest), &[])
+            .unwrap()
+            .to_vec(),
         // The key, then the signature.
         5 => [
             &winternitz.verifying_key().to_bytes()[..],
@@ -282,6 +294,42 @@ fn regenerate_vectors() {
         })
         .collect();
     std::fs::write(FILE, serde_json::to_string_pretty(&json).unwrap() + "\n").unwrap();
+}
+
+/// The Falcon-512 key in [`FALCON512_KEY`], made and written if there is none.
+fn falcon512_key() -> (falcon512::PublicKey, falcon512::SecretKey) {
+    if let Ok(file) = std::fs::read_to_string(FALCON512_KEY) {
+        let key: Value = serde_json::from_str(&file).unwrap();
+        return (
+            falcon512::PublicKey::from_bytes(&unhex(&key["publicKey"])).unwrap(),
+            falcon512::SecretKey::from_bytes(&unhex(&key["secretKey"])).unwrap(),
+        );
+    }
+    let (public, secret) = falcon512::keypair();
+    let key = json!({
+        "about": "The Falcon-512 key fixtures/vectors.json signs with: a test key, for the fixture only.",
+        "publicKey": hex(public.as_bytes()),
+        "secretKey": hex(secret.as_bytes()),
+    });
+    std::fs::write(
+        FALCON512_KEY,
+        serde_json::to_string_pretty(&key).unwrap() + "\n",
+    )
+    .unwrap();
+    (public, secret)
+}
+
+/// The signature of `verifier`'s signer over `digest` in the fixture as it is,
+/// if it has one.
+fn kept_signature(verifier: &Address, digest: &[u8; 32]) -> Option<Vec<u8>> {
+    let fixtures: Value = serde_json::from_str(&std::fs::read_to_string(FILE).ok()?).ok()?;
+    fixtures
+        .as_array()?
+        .iter()
+        .filter(|fixture| fixture["digest"] == hex(digest))
+        .flat_map(|fixture| fixture["signers"].as_array().unwrap())
+        .find(|signer| address(&signer["verifier"]) == *verifier)
+        .map(|signer| unhex(&signer["signature"]))
 }
 
 #[test]
@@ -346,10 +394,7 @@ fn check(fixture: &Value, schemes: &[Address]) {
                 1_000_000_000,
                 &stored(mollusk(), &signer.client()),
             );
-            (
-                vector,
-                with_mutable_len(account, mutable_len(&signer.verifier)),
-            )
+            (vector, with_state_len(account, state_len(&signer.verifier)))
         })
         .collect();
     let nonce_account = Account {

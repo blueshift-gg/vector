@@ -53,16 +53,15 @@ pub struct VectorAccount {
     #[cfg_attr(feature = "idl", codama(type = number(u16)))]
     key_len: [u8; 2],
 
-    /// The most bytes of the identity, from its start, that `Advance` writes
-    /// as an update: 0 for a key that never changes. Its verifier's `Expand`
-    /// checks it.
+    /// The length of the account's state: the start of the identity, which
+    /// the key changes as it signs and `Advance` writes. 0 for a key that
+    /// never changes. Its verifier checks it.
     #[cfg_attr(feature = "idl", codama(type = number(u16)))]
-    mutable_len: [u8; 2],
+    state_len: [u8; 2],
 
-    /// Not zero while the account waits for the key `Migrate` named: the
-    /// identity is then `SHA256(verifier || key)` of it, and `Initialize`
-    /// takes that key alone.
-    awaits_key: u8,
+    /// Not zero while the identity is a commitment to the key `Migrate`
+    /// named, `SHA256(verifier || key)`: `Initialize` takes that key alone.
+    commitment: u8,
 
     /// Unused, and left as zero.
     _padding: u8,
@@ -79,7 +78,7 @@ const _: () = assert!(VectorAccount::HEADER_LEN == vector_interface::IDENTITY);
 const _: () = assert!(core::mem::offset_of!(VectorAccount, key_len) == vector_interface::KEY_LEN);
 const _: () = assert!(core::mem::offset_of!(VectorAccount, verifier) == vector_interface::VERIFIER);
 const _: () =
-    assert!(core::mem::offset_of!(VectorAccount, mutable_len) == vector_interface::MUTABLE_LEN);
+    assert!(core::mem::offset_of!(VectorAccount, state_len) == vector_interface::STATE_LEN);
 const _: () = assert!(VectorAccount::HEADER_LEN > NonceAccount::LEN);
 
 impl VectorAccount {
@@ -126,28 +125,29 @@ impl VectorAccount {
         self.key_len = len.to_le_bytes();
     }
 
-    /// Returns `true` if the account waits for the key `Migrate` named.
+    /// Returns `true` if the identity is a commitment to the key `Migrate`
+    /// named.
     #[inline(always)]
-    pub fn awaits_key(&self) -> bool {
-        self.awaits_key != 0
+    pub fn has_commitment(&self) -> bool {
+        self.commitment != 0
     }
 
-    /// Sets whether the account waits for the key `Migrate` named.
+    /// Sets whether the identity is a commitment to the key `Migrate` named.
     #[inline(always)]
-    pub fn set_awaits_key(&mut self, awaits: bool) {
-        self.awaits_key = awaits.into();
+    pub fn set_commitment(&mut self, commitment: bool) {
+        self.commitment = commitment.into();
     }
 
-    /// Returns the most bytes an update writes.
+    /// Returns the length of the account's state.
     #[inline(always)]
-    pub fn mutable_len(&self) -> u16 {
-        u16::from_le_bytes(self.mutable_len)
+    pub fn state_len(&self) -> u16 {
+        u16::from_le_bytes(self.state_len)
     }
 
-    /// Sets the most bytes an update writes.
+    /// Sets the length of the account's state.
     #[inline(always)]
-    pub fn set_mutable_len(&mut self, len: u16) {
-        self.mutable_len = len.to_le_bytes();
+    pub fn set_state_len(&mut self, len: u16) {
+        self.state_len = len.to_le_bytes();
     }
 
     /// Returns the header of an initialized vector account from its data.

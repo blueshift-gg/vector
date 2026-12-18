@@ -82,7 +82,7 @@ pub fn signature_len(verifier: &Address) -> usize {
 
 /// How many bytes of the identity an update of `verifier`'s scheme writes:
 /// the hash of the next key, or the next leaf.
-pub fn mutable_len(verifier: &Address) -> u16 {
+pub fn state_len(verifier: &Address) -> u16 {
     match *verifier {
         WINTERNITZ => 32,
         XMSS => 4,
@@ -113,10 +113,10 @@ pub fn xmss_identity(key: &[u8], leaf: u32) -> Vec<u8> {
 }
 
 /// The key of `verifier` and `identity`, as its scheme has it: its
-/// signature's length and its `mutable_len`.
+/// signature's length and its `state_len`.
 pub fn any_key(verifier: Address, identity: &[u8]) -> AnyKey {
     AnyKey {
-        mutable_len: mutable_len(&verifier),
+        state_len: state_len(&verifier),
         ..AnyKey::new(verifier, identity, signature_len(&verifier))
     }
 }

@@ -22,13 +22,12 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use vector_signer::{
-    create_withdraw_instruction, execute, signed, signed_hash, Options, VectorAccount, VectorError,
+    create_close_instruction, create_withdraw_instruction, execute, signed, signed_hash, Options,
+    VectorAccount, VectorError,
 };
 use vector_testing::AnyKey;
 
-use crate::common::{
-    at, build_vector_account, process_transaction, stored, with_mutable_len, NONCE,
-};
+use crate::common::{at, build_vector_account, process_transaction, stored, with_state_len, NONCE};
 use crate::keys::{
     any_key, ed25519, ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity,
     secp256k1_compressed_pubkey, signature_len, winternitz, xmss, ED25519, EIP191, FALCON512,
@@ -144,7 +143,7 @@ impl World {
         let [payer, receiver] = [(); 2].map(|()| Address::new_unique());
         let key = owner.account.key();
         let vector = owner.account.address();
-        let account = with_mutable_len(
+        let account = with_state_len(
             build_vector_account(
                 NONCE,
                 &key.verifier,
@@ -152,7 +151,7 @@ impl World {
                 lamports,
                 &stored(at(5), &owner.account),
             ),
-            key.mutable_len,
+            key.state_len,
         );
         let mut accounts = vec![
             (vector, account),
@@ -379,6 +378,119 @@ fn an_account_back_at_its_first_key_takes_nothing_signed_before() {
     }
     let withdraw = world.withdraw(&mut old);
     assert_eq!(world.send(&withdraw), Success);
+}
+
+/// Anyone can send the `Initialize` that finishes a migration, so it takes
+/// only the key the account is committed to: another key, another verifier
+/// or another `state_len` is refused, and the account keeps its commitment.
+/// The committed key then lands.
+#[test]
+fn a_committed_account_takes_only_the_key_it_is_committed_to() {
+    let key = SigningKey::from_bytes(&[1; 32]);
+    let mut world = World::new(&key);
+    let mut new = at_vector(owner(ED25519, 2), world.vector);
+    let calls = new.account.migrate(&world.payer, new.account.key());
+    let [_, initialize] = &calls[..] else {
+        panic!("an Ed25519 key takes one Initialize");
+    };
+    let migrate = world.run(&mut ed25519(&key), &calls[..1], &[]);
+    assert_eq!(world.send(&migrate), Success);
+    let committed = world.accounts.clone();
+
+    let mut other_key = initialize.clone();
+    *other_key.data.last_mut().unwrap() ^= 1;
+    let mut other_state_len = initialize.clone();
+    other_state_len.data[1] ^= 1;
+    let mut other_verifier = initialize.clone();
+    other_verifier.accounts[3].pubkey = EIP191;
+    for (initialize, error) in [
+        (other_key, ProgramError::InvalidInstructionData),
+        (other_state_len, ProgramError::InvalidInstructionData),
+        (other_verifier, ProgramError::IncorrectProgramId),
+    ] {
+        assert_eq!(world.send(&[initialize]), Failure(0, error));
+        assert_eq!(world.accounts, committed);
+    }
+
+    assert_eq!(world.send(std::slice::from_ref(initialize)), Success);
+    let withdraw = world.withdraw(&mut new);
+    world.accounts[0].1.lamports += 1;
+    assert_eq!(world.send(&withdraw), Success);
+}
+
+/// While an account holds a commitment, nothing acts for it: what its old
+/// key signed before the `Migrate` landed, a `Withdraw`, a `Close` or another
+/// `Migrate`, is refused, and the account keeps its commitment. Its verifier
+/// refuses first, as the identity is no longer the old key; behind it,
+/// `Advance` refuses an account with no nonce (see
+/// `advance_refuses_an_account_holding_a_commitment`).
+#[test]
+fn a_committed_account_acts_for_no_one() {
+    let key = SigningKey::from_bytes(&[1; 32]);
+    let mut world = World::new(&key);
+    let mut old = ed25519(&key);
+    let new = at_vector(owner(ED25519, 2), world.vector);
+    let elsewhere = at_vector(owner(EIP191, 3), world.vector);
+    let calls = new.account.migrate(&world.payer, new.account.key());
+    let migrate = world.run(&mut old, &calls[..1], &[]);
+
+    // Signed at the account's nonce, before the `Migrate` lands.
+    let withdraw = world.withdraw(&mut old);
+    let close = create_close_instruction(&world.vector, &world.receiver);
+    let close = world.run(&mut old, &[close], &[]);
+    let again = elsewhere
+        .account
+        .migrate(&world.payer, elsewhere.account.key());
+    let again = world.run(&mut old, &again[..1], &[]);
+
+    assert_eq!(world.send(&migrate), Success);
+    let committed = world.accounts.clone();
+    for (name, transaction) in [("withdraw", withdraw), ("close", close), ("migrate", again)] {
+        assert_eq!(
+            world.send(&transaction),
+            Failure(0, ProgramError::MissingRequiredSignature),
+            "{name}"
+        );
+        assert_eq!(world.accounts, committed, "{name}");
+    }
+}
+
+/// `Migrate` leaves the account holding only its commitment to the next key,
+/// whatever it held before: an ML-DSA-44 identity, about 10 KiB expanded,
+/// shrinks to the 32-byte hash. The `Initialize` that gives the key then
+/// sizes it to that key.
+#[test]
+fn a_migration_truncates_the_account_to_its_commitment() {
+    use sha2::{Digest, Sha256};
+
+    let mut old = mldsa44(1);
+    let mut world = World::of(&old, 1_000_000_000);
+    assert!(world.account().data.len() > HEADER + 1_312);
+    let new = at_vector(owner(ED25519, 2), world.vector);
+    let key = new.account.key().identity.clone();
+    let calls = new.account.migrate(&world.payer, new.account.key());
+
+    let migrate = world.run(&mut old, &calls[..1], &[]);
+    assert_eq!(world.send(&migrate), Success);
+    let data = &world.account().data;
+    let commitment = Sha256::digest([ED25519.as_ref(), &key].concat());
+    assert_eq!(data.len(), HEADER + 32);
+    assert_eq!(data[HEADER..], commitment[..]);
+    let header = VectorAccount::load_unchecked(data).unwrap();
+    assert!(header.has_commitment());
+    assert_eq!(header.nonce, [0; 32]);
+    assert_eq!(header.state_len(), 0);
+    assert_eq!(header.verifier, ED25519);
+
+    for initialize in &calls[1..] {
+        assert_eq!(world.send(std::slice::from_ref(initialize)), Success);
+    }
+    let data = &world.account().data;
+    assert_eq!(data.len(), HEADER + key.len());
+    assert_eq!(data[HEADER..], key[..]);
+    assert!(!VectorAccount::load_unchecked(data)
+        .unwrap()
+        .has_commitment());
 }
 
 /// Every key migrates to every key, ML-DSA-44 to ML-DSA-44 too: the

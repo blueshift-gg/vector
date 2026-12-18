@@ -44,7 +44,7 @@ pub trait Key {
 
     /// The most bytes of the identity, from its start, that an update writes,
     /// as its verifier requires: 0 for a key that never changes.
-    fn mutable_len(&self) -> u16 {
+    fn state_len(&self) -> u16 {
         0
     }
 
@@ -53,6 +53,20 @@ pub trait Key {
     /// for an update its verifier refuses: [`prepare`](crate::prepare)
     /// returns it, before anything is signed.
     fn update(&self, update: &Self::Update) -> Result<Vec<u8>, SignError>;
+
+    /// The updates a signature named by `update` writes over the state: each
+    /// an offset in it and the bytes there, in order, none over another, all
+    /// within [`state_len`](Self::state_len). The digest covers them, and the
+    /// verifier checks the state they make. By default the one
+    /// [`update`](Self::update) makes, over the start of the state, or none
+    /// if it is empty.
+    fn updates(&self, update: &Self::Update) -> Result<Vec<(u16, Vec<u8>)>, SignError> {
+        let bytes = self.update(update)?;
+        Ok(match bytes.is_empty() {
+            true => vec![],
+            false => vec![(0, bytes)],
+        })
+    }
 
     /// Length of a signature as its `Verify` carries it: the digest covers it.
     fn signature_len(&self) -> usize;
@@ -75,6 +89,7 @@ pub trait Key {
 /// What a transaction needs of a key, whatever its [`Key::Update`].
 pub(crate) trait Signs {
     fn verifier(&self) -> Address;
+    fn state_len(&self) -> u16;
     fn signature_len(&self) -> usize;
     fn message(&self, digest: &[u8; 32]) -> Vec<u8>;
     fn encode(&self, update: &[u8], signature: Vec<u8>) -> Result<Vec<u8>, SignError>;
@@ -83,6 +98,9 @@ pub(crate) trait Signs {
 impl<K: Key> Signs for K {
     fn verifier(&self) -> Address {
         Key::verifier(self)
+    }
+    fn state_len(&self) -> u16 {
+        Key::state_len(self)
     }
     fn signature_len(&self) -> usize {
         Key::signature_len(self)
@@ -141,7 +159,7 @@ impl<K: Key> Account<K> {
     /// transaction or several: anyone can send the later ones.
     ///
     /// Accounts: `[payer, vector, system program, verifier]`. Data:
-    /// `[VectorInstruction::Initialize, mutable_len (u16 LE), ...identity]`,
+    /// `[VectorInstruction::Initialize, state_len (u16 LE), ...identity]`,
     /// the later ones without the identity.
     pub fn initialize(&self, payer: &Address) -> Vec<Instruction> {
         create(payer, &self.address, &*self.key)
@@ -170,7 +188,7 @@ impl<K: Key> Account<K> {
             ],
             data: [
                 &[VectorInstruction::Migrate as u8][..],
-                &key.mutable_len().to_le_bytes(),
+                &key.state_len().to_le_bytes(),
                 &key_hash,
             ]
             .concat(),
@@ -191,6 +209,7 @@ impl<K: Key> Account<K> {
             nonce,
             nonce_account: None,
             update: self.key.update(&update),
+            updates: self.key.updates(&update),
         }
     }
 }
@@ -208,7 +227,7 @@ fn create(payer: &Address, vector: &Address, key: &impl Key) -> Vec<Instruction>
         ],
         data: [
             &[VectorInstruction::Initialize as u8][..],
-            &key.mutable_len().to_le_bytes(),
+            &key.state_len().to_le_bytes(),
             &identity,
         ]
         .concat(),
@@ -249,6 +268,7 @@ pub struct Approval {
     /// The nonce account it signs over instead, if any, and that one's nonce.
     pub nonce_account: Option<(Address, [u8; 32])>,
     pub(crate) update: Result<Vec<u8>, SignError>,
+    pub(crate) updates: Result<Vec<(u16, Vec<u8>)>, SignError>,
 }
 
 /// An [`Approval`] and what signs it: what [`execute`](crate::execute) takes.
@@ -279,5 +299,11 @@ impl Approval {
     /// `prepare` refuses before anything reads this.
     pub(crate) fn update(&self) -> &[u8] {
         self.update.as_deref().unwrap_or_default()
+    }
+
+    /// The updates its signature writes: none for ones its key refused,
+    /// which `prepare` refuses before anything reads this.
+    pub(crate) fn updates(&self) -> &[(u16, Vec<u8>)] {
+        self.updates.as_deref().unwrap_or_default()
     }
 }

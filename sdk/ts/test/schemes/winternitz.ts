@@ -40,7 +40,7 @@ export function winternitz(publicKey: Uint8Array): Key<{ nextKey: Uint8Array }> 
     identity: winternitzIdentity(key),
     // The key, then the signature.
     signatureLength: WINTERNITZ_PUBLIC_KEY_LEN + WINTERNITZ_SIGNATURE_LEN,
-    mutableLength: 32,
+    stateLength: 32,
     // Its verifier refuses the key itself as the next (`KeyReused`).
     update: ({ nextKey }) => {
       if (exactly(WINTERNITZ_PUBLIC_KEY_LEN, nextKey, "A Winternitz public key").every((b, i) => b === key[i])) {

@@ -1,9 +1,6 @@
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 
-use crate::{
-    instructions::{store_key, validate_vector_account},
-    state::VectorAccount,
-};
+use crate::instructions::{store_identity, validate_vector_account};
 
 /// # Migrate
 ///
@@ -16,11 +13,13 @@ use crate::{
 /// account the key its address is made of, and anyone can send it. Until
 /// that completes, nothing acts for the account.
 ///
-/// The new key does not sign. One that nobody can sign with, or whose bytes
-/// are lost, loses the account.
+/// The new key does not sign. One that nobody can sign with, whose bytes are
+/// lost, or that its verifier refuses, loses the account and all it holds:
+/// from here the account holds only the hash, its nonce is zero, and nothing
+/// acts for it, the old key included, until that key's `Initialize` lands.
 ///
 /// > Store the verifier and `SHA256(verifier || key)` in place of the old
-/// >   ones, and wait for the key
+/// >   ones: the identity is then a commitment to the key
 /// > Clear the nonce. The account's first nonce under the new key is one it
 /// >   never had, so nothing signed before works after
 ///
@@ -31,7 +30,7 @@ use crate::{
 ///
 /// Parameters:
 ///
-/// - mutable_len: u16 LE, as `Initialize` takes it
+/// - state_len: u16 LE, as `Initialize` takes it
 /// - key_hash: `SHA256(verifier || key)`, 32 bytes
 ///
 /// Account Checks:
@@ -41,7 +40,7 @@ use crate::{
 pub struct Migrate<'a> {
     vector: &'a mut AccountView,
     verifier: Address,
-    mutable_len: u16,
+    state_len: u16,
     key_hash: &'a [u8; 32],
 }
 
@@ -53,9 +52,9 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Migrate<'a> {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
         validate_vector_account(vector)?;
-        let Some((mutable_len, key_hash)) = data
+        let Some((state_len, key_hash)) = data
             .split_first_chunk()
-            .and_then(|(mutable_len, rest)| Some((mutable_len, rest.try_into().ok()?)))
+            .and_then(|(state_len, rest)| Some((state_len, rest.try_into().ok()?)))
         else {
             return Err(ProgramError::InvalidInstructionData);
         };
@@ -63,7 +62,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Migrate<'a> {
         Ok(Self {
             vector,
             verifier: *verifier.address(),
-            mutable_len: u16::from_le_bytes(*mutable_len),
+            state_len: u16::from_le_bytes(*state_len),
             key_hash,
         })
     }
@@ -73,14 +72,12 @@ impl<'a> Migrate<'a> {
     pub const DISCRIMINATOR: &'a u8 = &(crate::VectorInstruction::Migrate as u8);
 
     pub fn process(&mut self) -> ProgramResult {
-        store_key(self.vector, &self.verifier, self.mutable_len, self.key_hash)?;
-
-        // SAFETY: Single mutable borrow of the vector account data, after
-        // `store_key`. No other borrow of account data is alive.
-        let (account, _) =
-            unsafe { VectorAccount::load_mut_unchecked(self.vector.borrow_unchecked_mut())? };
-        account.set_awaits_key(true);
-
-        Ok(())
+        store_identity(
+            self.vector,
+            &self.verifier,
+            self.state_len,
+            self.key_hash,
+            true,
+        )
     }
 }

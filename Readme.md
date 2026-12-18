@@ -40,7 +40,7 @@ sequenceDiagram
 
 A Solana transaction lands whole or not at all, so if `Advance` succeeded, the `Verify` before it did too. The digest becomes the account's next nonce, so the signature can't be used again.
 
-A key that changes as it signs carries an update in its `Verify`: the hash of the next key (Winternitz), or the next leaf (XMSS). Its verifier checks it, the digest covers it, and `Advance` writes it over the start of the identity. The account's `mutable_len`, set when it is created and checked by its verifier, caps the update: 0 for a key that never changes, and the rest of the identity (a recovery key, say) never changes.
+A key that changes as it signs has a state: the start of its identity, `state_len` bytes, set when the account is created and checked by its verifier. Its `Verify` carries updates of the state, any number: each an offset in the state, a length and the bytes there, within `state_len`, in order and none over another. For Winternitz, one update, the hash of the next key; for XMSS, the next leaf. Its verifier checks the state they make, the digest covers them, and `Advance` writes them over the account's. A key that never changes has a `state_len` of 0, and its `Verify` is the signature alone. The rest of the identity (a recovery key, say) never changes.
 
 ## Use it
 
@@ -119,7 +119,7 @@ const migrated = vector(mldsa44(publicKey), account.address);
 
 `Migrate`, signed by the current key, names the new one by `SHA256(verifier || key)`, so it costs the same for any key. Then `Initialize`, as for a new account, gives the account that key and no other. Send `after` with it when it fits, or in later transactions: ML-DSA-44 to ML-DSA-44 takes two. Until the last, nothing acts for the account, and anyone can send them.
 
-- **The new key doesn't sign.** Make sure that you can sign with it first, and keep its bytes until the last `Initialize` lands: an account whose key is lost is lost.
+- **The new key doesn't sign.** Make sure that you can sign with it first, and keep its bytes until the last `Initialize` lands. Once `Migrate` lands, the account holds only the hash: the old key can't withdraw, close or migrate it, and only the key whose hash it holds can finish it. An account whose key is lost, or whose verifier refuses that key, is lost with everything it holds.
 - **Send the first `Initialize` with `Migrate` when it fits.** A key its verifier refuses then fails the whole transaction, and the account keeps its key. Named alone, it waits for a key that never lands.
 - **Migrate before the old key is broken.** Whoever can sign with it can migrate the account too.
 - **Don't close a migrated account that still owns anything.** Its address can be created again, with its first key.
@@ -137,13 +137,13 @@ Each one lives in a repository of its own, with its program, its SDK and its tes
 | Unaudited | Key | Signature | Compute units | Program ID |
 |---|---|---|---|---|
 | [**EIP-191**](https://github.com/blueshift-gg/vector-eip191), any Ethereum wallet | 20 B | 65 B | 26.8K | `2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3` (placeholder) |
-| [**secp256k1**](https://github.com/blueshift-gg/vector-secp256k1), plain ECDSA | 33 B | 64 B | 71.5K | `7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV` (placeholder) |
-| [**Falcon-512**](https://github.com/blueshift-gg/vector-falcon512), post-quantum | 897 B | 666 B | ~175K | `Fa1con512JSkR6QYzxz7Sm3GVs6ETLwoSyexMSrMcHMb` |
-| [**Winternitz**](https://github.com/blueshift-gg/vector-winternitz), post-quantum, one signature per key | 41 B | 849 B | 36.6K | `9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv` (placeholder) |
-| [**XMSS**](https://github.com/blueshift-gg/vector-xmss), post-quantum, 256 signatures per key | 41 B | 1,037 B | 38.0K | `xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt` |
+| [**secp256k1**](https://github.com/blueshift-gg/vector-secp256k1), plain ECDSA | 33 B | 64 B | 71.3K | `7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV` (placeholder) |
+| [**Falcon-512**](https://github.com/blueshift-gg/vector-falcon512), post-quantum | 897 B | 666 B | 165–175K | `Fa1con512JSkR6QYzxz7Sm3GVs6ETLwoSyexMSrMcHMb` |
+| [**Winternitz**](https://github.com/blueshift-gg/vector-winternitz), post-quantum, one signature per key | 41 B | 849 B | 36.9K | `9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv` (placeholder) |
+| [**XMSS**](https://github.com/blueshift-gg/vector-xmss), post-quantum, 256 signatures per key | 41 B | 1,037 B | 38.3K | `xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt` |
 | [**MAYO-2**](https://github.com/blueshift-gg/vector-mayo2), post-quantum, the smallest post-quantum signature here | 2,928 B | 239 B | 429K | `mayo2bhketWEHZRAEsRv6WuVfdqWMkkKxJNBbxLnvw1` |
 
-The compute units are one signer's `Verify` and `Advance`, measured in Mollusk on the verifiable builds. They vary a little with the key and the transaction.
+The compute units are one signer's `Verify` and `Advance`, measured in Mollusk on the verifiable builds. They vary a little with the key and the transaction, and Falcon-512's with each signature.
 
 **Write your own:** one function, on the [`vector-interface`](crates/verifier/) crate, and a test harness that runs it against Vector. Copy [vector-ed25519](https://github.com/blueshift-gg/vector-ed25519).
 

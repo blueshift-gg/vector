@@ -15,7 +15,7 @@ import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@
 
 import { PROGRAM_ID, VectorInstruction } from "./account.js";
 import { concatBytes, exactly, fits, isZero, sha256, u16, view } from "./bytes.js";
-import type { Approval, SignBytes } from "./key.js";
+import type { Approval, SignBytes, StateUpdate } from "./key.js";
 import { createV1Transaction } from "./transaction.js";
 
 /** Most accounts that sign the instructions: the runtime's limit on signers of one call. */
@@ -131,12 +131,19 @@ export function prepare(params: PrepareParams): Prepared {
 function prepareWith(params: PrepareParams) {
   // Copies of everything `finish` reads, so that what the caller passed may
   // change while the keys sign.
-  const signers = params.signers.map(({ key, address, systemAddress, nonce, update, nonceAccount }) => ({
-    key: { verifier: key.verifier, signatureLength: key.signatureLength, message: key.message.bind(key), encode: key.encode.bind(key) },
+  const signers = params.signers.map(({ key, address, systemAddress, nonce, update, updates, nonceAccount }) => ({
+    key: {
+      verifier: key.verifier,
+      stateLength: key.stateLength,
+      signatureLength: key.signatureLength,
+      message: key.message.bind(key),
+      encode: key.encode.bind(key),
+    },
     address,
     systemAddress,
     nonce: Uint8Array.from(nonce),
     update: Uint8Array.from(update),
+    updates: updates.map(({ offset, bytes }) => ({ offset, bytes: Uint8Array.from(bytes) })),
     nonceAccount: nonceAccount && { address: nonceAccount.address, nonce: Uint8Array.from(nonceAccount.nonce) },
   }));
   const { feePayer } = params;
@@ -180,13 +187,17 @@ function prepareWith(params: PrepareParams) {
     ...after,
   ];
 
-  // Each `Verify` before the digest and the signature are known: its update,
-  // behind its length, then the signature. The digest's address and the
-  // signature cannot be in what is hashed, so what stands in for them is not;
-  // the data's length is.
-  const updates = signers.map(({ update }) => {
-    fits(16, update.length, "An update's length");
-    return concatBytes(u16(update.length), update);
+  // Each `Verify` before the digest and the signature are known: for a key
+  // that changes as it signs, its updates (see `verifyHead`), then the
+  // signature; for one that never changes, the signature alone. The digest's
+  // address and the signature cannot be in what is hashed, so what stands in
+  // for them is not; the data's length is.
+  const updates = signers.map(({ address, key, updates }) => {
+    try {
+      return verifyHead(key.stateLength, updates);
+    } catch (error) {
+      throw new Error(`${address.toBase58()}: ${(error as Error).message}`);
+    }
   });
   const verifies = signers.map(
     ({ key, address }, i) =>
@@ -290,10 +301,40 @@ function prepareWith(params: PrepareParams) {
   return {
     digest,
     messages: signers.map(({ key }) => key.message(digest)),
-    rotates: signers.map(({ update }) => update.length > 0),
+    rotates: signers.map(({ updates }) => updates.length > 0),
     encode,
     assemble,
   };
+}
+
+/**
+ * A `Verify`'s data before its signature: nothing for a key that never
+ * changes, and for another its updates: their number (u8), then each one's
+ * offset (u16 LE), length (u16 LE) and bytes. Throws for updates the program
+ * refuses: past `stateLength`, out of order or over each other, or any for a
+ * key with no state.
+ */
+function verifyHead(stateLength: number, updates: StateUpdate[]): Uint8Array {
+  if (stateLength === 0) {
+    if (updates.length > 0) throw new Error("a key that never changes takes no update");
+    return new Uint8Array();
+  }
+  if (updates.length > 255) throw new Error("over 255 updates");
+  let end = 0;
+  for (const { offset, bytes } of updates) {
+    fits(16, offset, "An update's offset");
+    fits(16, bytes.length, "An update's length");
+    if (offset < end || offset + bytes.length > stateLength) {
+      throw new Error(
+        `updates past the key's stateLength of ${stateLength}, out of order or over each other`
+      );
+    }
+    end = offset + bytes.length;
+  }
+  return concatBytes(
+    Uint8Array.of(updates.length),
+    ...updates.map(({ offset, bytes }) => concatBytes(u16(offset), u16(bytes.length), bytes))
+  );
 }
 
 /**

@@ -123,7 +123,11 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     let asked = RefCell::new(vec![]);
     let state = Address::new_unique();
     let fake = |name: &'static str, rotates: bool, refuses: bool| {
-        let mut signer = Owner::new(AnyKey::new(ED25519, name.as_bytes(), 64), {
+        let key = AnyKey {
+            state_len: if rotates { 32 } else { 0 },
+            ..AnyKey::new(ED25519, name.as_bytes(), 64)
+        };
+        let mut signer = Owner::new(key, {
             let asked = &asked;
             move |_| {
                 asked.borrow_mut().push(name);
@@ -253,7 +257,7 @@ fn preflight_is_the_fixtures() {
                     identity: vec![byte; 32],
                     identity_len: 32,
                     signature_len,
-                    mutable_len: 0,
+                    state_len: 0,
                 };
                 let signed = &signed;
                 vector_signer::Account::new(key)
