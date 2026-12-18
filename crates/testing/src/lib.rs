@@ -132,6 +132,70 @@ pub fn unsigned(
     .unwrap()
 }
 
+/// A key whose `Verify` carries the updates it is given: see
+/// [`unsigned_updates`].
+#[derive(Clone)]
+struct UpdatesKey {
+    key: AnyKey,
+}
+
+impl Key for UpdatesKey {
+    type Update = Vec<(u16, Vec<u8>)>;
+
+    fn verifier(&self) -> Address {
+        self.key.verifier
+    }
+    fn identity(&self) -> Vec<u8> {
+        self.key.identity.clone()
+    }
+    fn identity_len(&self) -> usize {
+        self.key.identity_len
+    }
+    fn state_len(&self) -> u16 {
+        self.key.state_len
+    }
+    fn update(&self, _: &Self::Update) -> Result<Vec<u8>, SignError> {
+        Ok(vec![])
+    }
+    fn updates(&self, updates: &Self::Update) -> Result<Vec<(u16, Vec<u8>)>, SignError> {
+        Ok(updates.clone())
+    }
+    fn signature_len(&self) -> usize {
+        self.key.signature_len
+    }
+    fn message(&self, digest: &[u8; 32]) -> Vec<u8> {
+        digest.to_vec()
+    }
+}
+
+/// [`unsigned`], with `updates` of the state, each an offset in it and the
+/// bytes there, in place of one over its start: for a test of how a verifier
+/// reads the state they make. `state_len` is the key's.
+pub fn unsigned_updates(
+    verifier: &Address,
+    identity: &[u8],
+    signature_len: usize,
+    state_len: u16,
+    updates: &[(u16, Vec<u8>)],
+    nonce: [u8; 32],
+    instructions: &[Instruction],
+) -> Prepared {
+    let key = UpdatesKey {
+        key: AnyKey {
+            state_len,
+            ..AnyKey::new(*verifier, identity, signature_len)
+        },
+    };
+    let payer = Address::new_unique();
+    prepare(
+        &[Vector::new(key).at(nonce, updates.to_vec())],
+        &payer,
+        instructions,
+        &Options::default(),
+    )
+    .unwrap()
+}
+
 /// Initial nonce used for advance/close digests across the suite.
 pub const NONCE: [u8; 32] = [0xff; 32];
 
@@ -283,8 +347,9 @@ fn advanced(account: &Account, executed: &Executed) -> Vec<u8> {
     let mut data = account.data.clone();
     data[..32].copy_from_slice(&executed.digest);
     let state_len = u16::from_le_bytes([account.data[STATE_LEN], account.data[STATE_LEN + 1]]);
-    let (update, _) = split_verify(&executed.instructions[0].data, state_len).unwrap();
-    data[VectorAccount::HEADER_LEN..][..update.len()].copy_from_slice(update);
+    let (updates, _) = split_verify(&executed.instructions[0].data, state_len).unwrap();
+    let state = &mut data[VectorAccount::HEADER_LEN..][..usize::from(state_len)];
+    updates.apply(state).unwrap();
     data
 }
 
@@ -376,8 +441,8 @@ where
     }
 
     /// `idl`, the verifier's `idl.json`, describes the `Verify` the SDK
-    /// builds: for a key that changes as it signs, its next state's length
-    /// (`stateLen`), as a u16 first; then fields that are as long as the
+    /// builds: for a key that changes as it signs, the number of its updates
+    /// (`updateCount`), as a u8 first; then fields that are as long as the
     /// data, so a client generated from it builds the same bytes.
     pub fn verify_is_the_idls(mut self, idl: &str) {
         let idl: serde_json::Value = serde_json::from_str(idl).expect("an IDL");
@@ -404,21 +469,21 @@ where
                 other => panic!("no size for {other:?}"),
             }
         };
-        // A key that changes as it signs leads with its next state's length
-        // (u16 LE), then fields as long as the state. The `Verify` of one that
-        // never changes is the signature alone.
+        // A key that changes as it signs leads with the number of its updates
+        // (u8), then each one's offset, length and bytes. The `Verify` of one
+        // that never changes is the signature alone.
         let executed = self.execute(&[], &[]);
         let data = &executed.instructions[0].data;
         let arguments = verify["arguments"].as_array().expect("arguments");
-        let leads_with_state_len = arguments[0]["name"] == "stateLen";
+        let leads_with_updates = arguments[0]["name"] == "updateCount";
         assert_eq!(
-            leads_with_state_len,
+            leads_with_updates,
             self.key.state_len() > 0,
             "{}",
             self.name
         );
-        if leads_with_state_len {
-            assert_eq!(arguments[0]["type"]["format"], "u16");
+        if leads_with_updates {
+            assert_eq!(arguments[0]["type"]["format"], "u8");
         }
         let len: usize = arguments
             .iter()

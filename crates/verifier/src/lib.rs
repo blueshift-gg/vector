@@ -8,8 +8,9 @@
 //! account:  header (112 bytes: the verifier's address, state_len) || identity
 //!           state: the first state_len bytes of the identity
 //! Verify:   data: the signature, for an account whose state_len is 0
-//!                 next state: length (u16 LE) || bytes, then the signature,
-//!                 for another
+//!                 for another: updates (u8), then each one's
+//!                 offset (u16 LE) || length (u16 LE) || bytes,
+//!                 then the signature
 //!           accounts: vector, digest, then any the verifier reads
 //! Expand:   data: none
 //!           accounts: vector
@@ -43,10 +44,12 @@
 //! next key; XMSS: the lowest leaf): the start of the identity, `state_len`
 //! bytes, which `Initialize` sets and the verifier checks (see [`state`]). 0
 //! for a key that never changes, whose `Verify` carries the signature alone.
-//! Another's `Verify` carries its next state, at most `state_len` bytes, which
-//! the verifier checks and Vector's `Advance` writes over the account's (see
-//! [`split_verify`]). The digest covers it. The rest of the identity (a
-//! recovery key, say) only `Migrate` changes.
+//! Another's `Verify` carries updates of it, any number: each an offset in the
+//! state and the bytes there, within `state_len`, in order and none over
+//! another (see [`split_verify`]). The verifier checks the state they make
+//! ([`Updates::apply`]), and Vector's `Advance` writes them over the
+//! account's. The digest covers them. The rest of the identity (a recovery
+//! key, say) only `Migrate` changes.
 //!
 //! Check the length of everything. `Initialize` stores any key as given, so
 //! the verifier is what refuses a malformed one.
@@ -105,13 +108,6 @@ pub const VERIFIER: usize = 64;
 /// signs. Its length is fixed, 0 for a key that never changes. See [`state`].
 pub const STATE_LEN: usize = 108;
 
-/// `bytes`, which start with a state behind its length (u16 LE), in two: the
-/// state and what follows it.
-pub fn split_state(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (len, rest) = bytes.split_first_chunk()?;
-    rest.split_at_checked(u16::from_le_bytes(*len).into())
-}
-
 /// The state of the vector account holding `account`: the start of its
 /// identity, as long as the account's `state_len`.
 pub fn state(account: &[u8]) -> Option<&[u8]> {
@@ -139,16 +135,107 @@ fn u16_at(bytes: &[u8], at: usize) -> Option<usize> {
     Some(u16::from_le_bytes(*bytes.get(at..)?.first_chunk()?).into())
 }
 
-/// A `Verify`'s data, in two: the next state and the signature. For a vector
-/// account with no state, a key that never changes, the data is the
-/// signature alone and the next state is empty. For another, the data starts
-/// with the next state, as the account holds its own: its length (u16 LE),
-/// then its bytes (see [`split_state`]).
-pub fn split_verify(data: &[u8], state_len: u16) -> Option<(&[u8], &[u8])> {
-    if state_len == 0 {
-        return Some((&[], data));
+/// One update of a state: `bytes` over the state from `offset`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Update<'a> {
+    pub offset: u16,
+    pub bytes: &'a [u8],
+}
+
+/// The updates a `Verify` carries, as [`split_verify`] read them: each within
+/// the state, in order of their offsets, and none over another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Updates<'a> {
+    count: u8,
+    /// Each update: its offset (u16 LE), its length (u16 LE), its bytes.
+    bytes: &'a [u8],
+}
+
+impl<'a> Updates<'a> {
+    /// How many there are.
+    pub fn len(&self) -> usize {
+        self.count.into()
     }
-    split_state(data)
+
+    /// Whether there are none: the state stays as it is.
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Each update, in order.
+    pub fn iter(&self) -> impl Iterator<Item = Update<'a>> {
+        let mut rest = self.bytes;
+        (0..self.count).map_while(move |_| {
+            let (update, after) = split_update(rest)?;
+            rest = after;
+            Some(update)
+        })
+    }
+
+    /// Writes every update over `state`, or nothing if `state` is too short
+    /// for one of them.
+    pub fn apply(&self, state: &mut [u8]) -> Option<()> {
+        let end = self
+            .iter()
+            .map(|update| usize::from(update.offset) + update.bytes.len())
+            .max()
+            .unwrap_or(0);
+        if end > state.len() {
+            return None;
+        }
+        for update in self.iter() {
+            let offset = usize::from(update.offset);
+            state[offset..offset + update.bytes.len()].copy_from_slice(update.bytes);
+        }
+        Some(())
+    }
+}
+
+/// The first update in `bytes`, and what follows it.
+fn split_update(bytes: &[u8]) -> Option<(Update<'_>, &[u8])> {
+    let (offset, rest) = bytes.split_first_chunk::<2>()?;
+    let (len, rest) = rest.split_first_chunk::<2>()?;
+    let (update, rest) = rest.split_at_checked(u16::from_le_bytes(*len).into())?;
+    let offset = u16::from_le_bytes(*offset);
+    Some((
+        Update {
+            offset,
+            bytes: update,
+        },
+        rest,
+    ))
+}
+
+/// A `Verify`'s data, in two: its updates and the signature. For a vector
+/// account with no state, a key that never changes, the data is the
+/// signature alone and there are no updates. For another, the data starts
+/// with the updates: their number (u8), then each one's offset in the state
+/// (u16 LE), its length (u16 LE) and its bytes. `None` unless each is within
+/// `state_len` bytes, and each starts at or after the end of the one before.
+pub fn split_verify(data: &[u8], state_len: u16) -> Option<(Updates<'_>, &[u8])> {
+    if state_len == 0 {
+        return Some((
+            Updates {
+                count: 0,
+                bytes: &[],
+            },
+            data,
+        ));
+    }
+    let (&count, mut rest) = data.split_first()?;
+    let start = rest;
+    let mut end = 0;
+    for _ in 0..count {
+        let (update, after) = split_update(rest)?;
+        let offset = usize::from(update.offset);
+        if offset < end || offset + update.bytes.len() > usize::from(state_len) {
+            return None;
+        }
+        end = offset + update.bytes.len();
+        rest = after;
+    }
+    let (bytes, signature) = start.split_at(start.len() - rest.len());
+    Some((Updates { count, bytes }, signature))
 }
 
 /// The parts of the instructions sysvar `sysvar` that the digest covers, for
@@ -179,13 +266,11 @@ pub fn digest_parts<'a>(
         let start = u16_at(sysvar, 2 + 2 * verify)?;
         let instruction = sysvar.get(start..)?;
         // Its data starts after its accounts, its program and the data's
-        // length, and its signature after the next state, if it has one.
+        // length, and its signature after the updates, if it has any.
         let data = 2 + 33 * u16_at(instruction, 0)? + 32 + 2;
         let instruction = instruction.get(..data + u16_at(instruction, data - 2)?)?;
-        let signature = match state_len {
-            0 => data,
-            _ => data + 2 + u16_at(instruction, data)?,
-        };
+        let (_, signature) = split_verify(instruction.get(data..)?, state_len)?;
+        let signature = instruction.len() - signature.len();
         let [gap, head, tail] = parts.get_mut(3 * index..3 * index + 3)? else {
             return None;
         };
@@ -203,10 +288,11 @@ pub fn digest_parts<'a>(
 pub struct Entry<'a> {
     /// What the signature is over, behind [`SIGNED_PREFIX`].
     pub digest: &'a [u8; 32],
-    /// The next state, which the `Advance` writes over the account's, if the
-    /// verifier accepts it. The digest covers it. Empty for a key that never
-    /// changes.
-    pub state: &'a [u8],
+    /// The updates of the state, which the `Advance` writes over the
+    /// account's, if the verifier accepts them: it checks the state they make
+    /// (see [`Updates::apply`]). The digest covers them. None for a key that
+    /// never changes.
+    pub updates: Updates<'a>,
     /// The rest of the `Verify`'s data.
     pub signature: &'a [u8],
 }
@@ -249,7 +335,7 @@ pub fn verify(
         return Err(ProgramError::InvalidAccountData);
     }
     // Every account of this verifier holds the scheme's `state_len`: so
-    // it reads the next state as Vector's `Advance` does.
+    // it reads the updates as Vector's `Advance` does.
     if account.get(STATE_LEN..STATE_LEN + 2) != Some(&state_len.to_le_bytes()) {
         return Err(ProgramError::InvalidAccountData);
     }
@@ -259,11 +345,11 @@ pub fn verify(
     let identity = account
         .get(IDENTITY..)
         .ok_or(ProgramError::InvalidAccountData)?;
-    let (state, signature) =
+    let (updates, signature) =
         split_verify(data, state_len).ok_or(ProgramError::InvalidInstructionData)?;
     let entry = Entry {
         digest: digest.address().as_array(),
-        state,
+        updates,
         signature,
     };
     check(identity, entry)
@@ -329,14 +415,18 @@ mod tests {
         account
     }
 
+    /// `updates` as offsets and bytes.
+    fn listed<'a>(updates: &Updates<'a>) -> Vec<(u16, &'a [u8])> {
+        updates
+            .iter()
+            .map(|update| (update.offset, update.bytes))
+            .collect()
+    }
+
     #[test]
     fn the_state_is_the_first_state_len_bytes_of_the_identity() {
         let identity = [1, 2, 3, 4, 5, 6];
         assert_eq!(state(&account(4, &identity)), Some(&[1, 2, 3, 4][..]));
-        assert_eq!(
-            split_state(&[4, 0, 1, 2, 3, 4, 5, 6]),
-            Some((&[1, 2, 3, 4][..], &[5, 6][..]))
-        );
         // A key that never changes has an empty state.
         assert_eq!(state(&account(0, &identity)), Some(&[][..]));
         // A state longer than the identity is none.
@@ -345,24 +435,67 @@ mod tests {
 
     #[test]
     fn a_stateless_verify_is_the_signature_alone() {
-        // Bytes that would read as a length of 2 are the signature's.
-        assert_eq!(
-            split_verify(&[2, 0, 7, 7, 9], 0),
-            Some((&[][..], &[2, 0, 7, 7, 9][..]))
-        );
-        assert_eq!(split_verify(&[], 0), Some((&[][..], &[][..])));
+        // Bytes that would read as updates are the signature's.
+        let (updates, signature) = split_verify(&[1, 0, 0, 1, 0, 7, 9], 0).unwrap();
+        assert!(updates.is_empty());
+        assert_eq!(signature, &[1, 0, 0, 1, 0, 7, 9]);
+        let (updates, signature) = split_verify(&[], 0).unwrap();
+        assert!(updates.is_empty() && signature.is_empty());
     }
 
     #[test]
-    fn a_stateful_verify_is_its_next_state_behind_its_length_then_the_signature() {
-        assert_eq!(
-            split_verify(&[2, 0, 7, 7, 9], 4),
-            Some((&[7, 7][..], &[9][..]))
-        );
-        assert_eq!(split_verify(&[0, 0, 9], 4), Some((&[][..], &[9][..])));
-        // A length past the data, or no length at all.
-        assert_eq!(split_verify(&[9, 0, 1], 4), None);
-        assert_eq!(split_verify(&[1], 4), None);
+    fn a_stateful_verify_is_its_updates_then_the_signature() {
+        // Two updates: 2 bytes at 0, 1 byte at 5. Then the signature.
+        let data = [2, 0, 0, 2, 0, 7, 7, 5, 0, 1, 0, 9, 0xaa, 0xaa];
+        let (updates, signature) = split_verify(&data, 8).unwrap();
+        assert_eq!(listed(&updates), [(0, &[7, 7][..]), (5, &[9][..])]);
+        assert_eq!(updates.len(), 2);
+        assert_eq!(signature, &[0xaa, 0xaa]);
+        // None at all: the state stays as it is.
+        let (updates, signature) = split_verify(&[0, 9], 8).unwrap();
+        assert!(updates.is_empty());
+        assert_eq!(signature, &[9]);
+    }
+
+    #[test]
+    fn an_update_stays_within_the_state() {
+        // To the end of the state, and no further.
+        assert!(split_verify(&[1, 6, 0, 2, 0, 7, 7], 8).is_some());
+        assert_eq!(split_verify(&[1, 7, 0, 2, 0, 7, 7], 8), None);
+        assert_eq!(split_verify(&[1, 9, 0, 0, 0], 8), None);
+        // An offset or a length so large it would wrap.
+        assert_eq!(split_verify(&[1, 0xff, 0xff, 2, 0, 7, 7], 8), None);
+    }
+
+    #[test]
+    fn updates_come_in_order_and_do_not_overlap() {
+        // Next to each other.
+        assert!(split_verify(&[2, 0, 0, 2, 0, 7, 7, 2, 0, 1, 0, 9], 8).is_some());
+        // Over each other, or out of order.
+        assert_eq!(split_verify(&[2, 0, 0, 2, 0, 7, 7, 1, 0, 1, 0, 9], 8), None);
+        assert_eq!(split_verify(&[2, 5, 0, 1, 0, 9, 0, 0, 1, 0, 7], 8), None);
+    }
+
+    #[test]
+    fn a_verify_holds_every_update_it_counts() {
+        // Fewer updates than counted, bytes past the data, or no count.
+        assert_eq!(split_verify(&[2, 0, 0, 1, 0, 7], 8), None);
+        assert_eq!(split_verify(&[1, 0, 0, 3, 0, 7], 8), None);
+        assert_eq!(split_verify(&[1, 0, 0], 8), None);
+        assert_eq!(split_verify(&[], 8), None);
+    }
+
+    #[test]
+    fn updates_apply_at_their_offsets() {
+        let data = [2, 0, 0, 2, 0, 7, 7, 5, 0, 1, 0, 9];
+        let (updates, _) = split_verify(&data, 8).unwrap();
+        let mut state = [5; 8];
+        assert_eq!(updates.apply(&mut state), Some(()));
+        assert_eq!(state, [7, 7, 5, 5, 5, 9, 5, 5]);
+        // A state too short for them is left as it is.
+        let mut short = [5; 5];
+        assert_eq!(updates.apply(&mut short), None);
+        assert_eq!(short, [5; 5]);
     }
 
     #[test]
@@ -387,19 +520,22 @@ mod tests {
 
     #[test]
     fn the_digest_covers_a_stateful_verify_but_its_address_and_the_signature() {
-        let data = [2, 0, 7, 7, 9, 9, 9];
+        // Two updates, 12 bytes, then a signature of 3.
+        let data = [2, 0, 0, 2, 0, 7, 7, 5, 0, 1, 0, 9, 9, 9, 9];
         let accounts = [(0, VECTOR), (0, DIGEST)];
         let sysvar = sysvar(&[(&accounts, VERIFIER, &data)], 0);
-        let signature = 4 + 2 + 66 + 32 + 2 + 4;
+        let signature = 4 + 2 + 66 + 32 + 2 + 12;
         let expected = [
             &sysvar[..4 + 2 + 33 + 1],
             &sysvar[4 + 2 + 33 + 1 + 32..signature],
             &sysvar[signature + 3..],
         ]
         .concat();
-        assert_eq!(covered(&sysvar, 0..1, &[4]), Some(expected));
+        assert_eq!(covered(&sysvar, 0..1, &[8]), Some(expected));
+        // Updates past the state are no `Verify`'s.
+        assert_eq!(covered(&sysvar, 0..1, &[4]), None);
         // The same bytes, read as a stateless key's, leave out all the data.
-        assert_ne!(covered(&sysvar, 0..1, &[0]), covered(&sysvar, 0..1, &[4]));
+        assert_ne!(covered(&sysvar, 0..1, &[0]), covered(&sysvar, 0..1, &[8]));
     }
 
     #[test]

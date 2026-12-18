@@ -243,7 +243,8 @@ fn advance_refuses_an_update_changed_after_signing() {
         account(NONCE, &WINTERNITZ, &identity, 10_000_000, &identity),
     )];
     let mut advance = advance(&mut [signer.at(NONCE)], &[]).instructions;
-    advance[0].data[2..34].copy_from_slice(&[9; 32]);
+    // The next key's hash, after the number of updates, its offset and length.
+    advance[0].data[5..37].copy_from_slice(&[9; 32]);
     let result = process_transaction(&mollusk(), &advance, &accounts, &[]);
     assert_eq!(
         result.program_result,

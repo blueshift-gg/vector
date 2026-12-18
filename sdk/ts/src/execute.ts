@@ -15,7 +15,7 @@ import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@
 
 import { PROGRAM_ID, VectorInstruction } from "./account.js";
 import { concatBytes, exactly, fits, isZero, sha256, u16, view } from "./bytes.js";
-import type { Approval, SignBytes } from "./key.js";
+import type { Approval, SignBytes, StateUpdate } from "./key.js";
 import { createV1Transaction } from "./transaction.js";
 
 /** Most accounts that sign the instructions: the runtime's limit on signers of one call. */
@@ -131,7 +131,7 @@ export function prepare(params: PrepareParams): Prepared {
 function prepareWith(params: PrepareParams) {
   // Copies of everything `finish` reads, so that what the caller passed may
   // change while the keys sign.
-  const signers = params.signers.map(({ key, address, systemAddress, nonce, update, nonceAccount }) => ({
+  const signers = params.signers.map(({ key, address, systemAddress, nonce, update, updates, nonceAccount }) => ({
     key: {
       verifier: key.verifier,
       stateLength: key.stateLength,
@@ -143,6 +143,7 @@ function prepareWith(params: PrepareParams) {
     systemAddress,
     nonce: Uint8Array.from(nonce),
     update: Uint8Array.from(update),
+    updates: updates.map(({ offset, bytes }) => ({ offset, bytes: Uint8Array.from(bytes) })),
     nonceAccount: nonceAccount && { address: nonceAccount.address, nonce: Uint8Array.from(nonceAccount.nonce) },
   }));
   const { feePayer } = params;
@@ -154,13 +155,8 @@ function prepareWith(params: PrepareParams) {
     throw new Error(`Over ${MAX_PASSTHROUGH_SIGNERS} accounts sign`);
   }
   const listed = new Set<string>();
-  for (const { address: vector, key, update, nonce, nonceAccount } of signers) {
+  for (const { address: vector, nonce, nonceAccount } of signers) {
     const address = vector.toBase58();
-    if (update.length > key.stateLength) {
-      throw new Error(
-        `${address}: an update of ${update.length} bytes, over the key's stateLength of ${key.stateLength}`
-      );
-    }
     if (listed.has(address)) throw new Error(`${address} is listed twice: it signs a transaction once`);
     listed.add(address);
     for (const value of [nonce, nonceAccount?.nonce ?? nonce]) {
@@ -192,14 +188,17 @@ function prepareWith(params: PrepareParams) {
   ];
 
   // Each `Verify` before the digest and the signature are known: for a key
-  // that changes as it signs, its update behind its length, then the
+  // that changes as it signs, its updates (see `verifyHead`), then the
   // signature; for one that never changes, the signature alone. The digest's
   // address and the signature cannot be in what is hashed, so what stands in
-  // for them is not; the data's length is. An update fits its key's
-  // `stateLength`, a u16, as checked above.
-  const updates = signers.map(({ key, update }) =>
-    key.stateLength === 0 ? new Uint8Array() : concatBytes(u16(update.length), update)
-  );
+  // for them is not; the data's length is.
+  const updates = signers.map(({ address, key, updates }) => {
+    try {
+      return verifyHead(key.stateLength, updates);
+    } catch (error) {
+      throw new Error(`${address.toBase58()}: ${(error as Error).message}`);
+    }
+  });
   const verifies = signers.map(
     ({ key, address }, i) =>
       new TransactionInstruction({
@@ -302,10 +301,40 @@ function prepareWith(params: PrepareParams) {
   return {
     digest,
     messages: signers.map(({ key }) => key.message(digest)),
-    rotates: signers.map(({ update }) => update.length > 0),
+    rotates: signers.map(({ updates }) => updates.length > 0),
     encode,
     assemble,
   };
+}
+
+/**
+ * A `Verify`'s data before its signature: nothing for a key that never
+ * changes, and for another its updates: their number (u8), then each one's
+ * offset (u16 LE), length (u16 LE) and bytes. Throws for updates the program
+ * refuses: past `stateLength`, out of order or over each other, or any for a
+ * key with no state.
+ */
+function verifyHead(stateLength: number, updates: StateUpdate[]): Uint8Array {
+  if (stateLength === 0) {
+    if (updates.length > 0) throw new Error("a key that never changes takes no update");
+    return new Uint8Array();
+  }
+  if (updates.length > 255) throw new Error("over 255 updates");
+  let end = 0;
+  for (const { offset, bytes } of updates) {
+    fits(16, offset, "An update's offset");
+    fits(16, bytes.length, "An update's length");
+    if (offset < end || offset + bytes.length > stateLength) {
+      throw new Error(
+        `updates past the key's stateLength of ${stateLength}, out of order or over each other`
+      );
+    }
+    end = offset + bytes.length;
+  }
+  return concatBytes(
+    Uint8Array.of(updates.length),
+    ...updates.map(({ offset, bytes }) => concatBytes(u16(offset), u16(bytes.length), bytes))
+  );
 }
 
 /**

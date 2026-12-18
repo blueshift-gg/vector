@@ -199,7 +199,7 @@ test("what prepare returns does not change with what was passed to it", () => {
 // account's `state_len` of 0 says there is no update. One that changes
 // carries its update behind its length. Pinned by the Rust test
 // `a_stateless_verify_is_the_signature_alone`.
-test("a stateless Verify is the signature alone, a stateful one leads with its update", () => {
+test("a stateless Verify is the signature alone, a stateful one leads with its updates", () => {
   const signature = new Uint8Array(64).fill(1);
   const sign = () => signature;
   const feePayer = address(8);
@@ -215,11 +215,64 @@ test("a stateless Verify is the signature alone, a stateful one leads with its u
     update: (update) => update,
   });
   const [stateful] = prepareVerifies(vector(rotating).at(NONCE, Uint8Array.of(7, 7)), feePayer, sign);
-  expect(stateful.data).toEqual(Uint8Array.from([2, 0, 7, 7, ...signature]));
+  // One update, at 0, of 2 bytes.
+  expect(stateful.data).toEqual(Uint8Array.from([1, 0, 0, 2, 0, 7, 7, ...signature]));
 
   expect(() =>
     prepareVerifies(vector(rotating).at(NONCE, Uint8Array.of(7, 7, 7, 7, 7)), feePayer, sign)
-  ).toThrow("over the key's stateLength of 4");
+  ).toThrow("past the key's stateLength of 4");
+});
+
+// Pinned by the Rust test `advance_writes_each_update_within_the_state`.
+test("a stateful Verify carries any number of updates, each within the state, in order", () => {
+  const signature = new Uint8Array(64).fill(1);
+  const sign = () => signature;
+  const feePayer = address(8);
+  const patching = verifierKey<[number, number[]][]>({
+    verifier: address(9),
+    identity: new Uint8Array(32).fill(6),
+    signatureLength: 64,
+    stateLength: 8,
+    updates: (updates) => updates.map(([offset, bytes]) => ({ offset, bytes: Uint8Array.from(bytes) })),
+  });
+  const verifies = (updates: [number, number[]][]) =>
+    prepareVerifies(vector(patching).at(NONCE, updates), feePayer, sign);
+
+  // Two updates: 2 bytes at 0, 1 at 5.
+  const [two] = verifies([
+    [0, [7, 7]],
+    [5, [9]],
+  ]);
+  expect(two.data).toEqual(Uint8Array.from([2, 0, 0, 2, 0, 7, 7, 5, 0, 1, 0, 9, ...signature]));
+  // None, and one to the very end of the state.
+  expect(verifies([])[0].data).toEqual(Uint8Array.from([0, ...signature]));
+  expect(verifies([[6, [7, 7]]])[0].data.subarray(0, 7)).toEqual(Uint8Array.of(1, 6, 0, 2, 0, 7, 7));
+
+  // Past the state, over each other, or out of order.
+  for (const updates of [
+    [[7, [7, 7]]],
+    [
+      [0, [7, 7]],
+      [1, [9]],
+    ],
+    [
+      [5, [9]],
+      [0, [7]],
+    ],
+  ] as [number, number[]][][]) {
+    expect(() => verifies(updates)).toThrow("out of order or over each other");
+  }
+
+  // A key that never changes takes none.
+  const fixed = verifierKey<[number, number[]][]>({
+    verifier: address(9),
+    identity: new Uint8Array(32).fill(5),
+    signatureLength: 64,
+    updates: (updates) => updates.map(([offset, bytes]) => ({ offset, bytes: Uint8Array.from(bytes) })),
+  });
+  expect(() =>
+    prepareVerifies(vector(fixed).at(NONCE, [[0, [7]]]), feePayer, sign)
+  ).toThrow("never changes takes no update");
 });
 
 /** The `Verify`s of a transaction `approval` signs alone, with `sign`. */

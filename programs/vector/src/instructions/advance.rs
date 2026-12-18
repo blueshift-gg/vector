@@ -25,9 +25,10 @@ pub const VALID_UNTIL_LEN: usize = 8;
 /// before it are one `Verify` per signer, in the order of the signers, and
 /// each checks its signer's. It runs no CPI: pair it with `Passthrough`.
 ///
-/// The `Verify` of a signer whose account has a state carries its next
-/// state, which this instruction writes over the account's: a key that signs
-/// once names the key after it. One with none is the signature alone (see
+/// The `Verify` of a signer whose account has a state carries updates of it,
+/// which this instruction writes over the account's: a key that signs once
+/// names the key after it. Each is within the state, in order, and none over
+/// another. One with no state is the signature alone (see
 /// [`vector_interface`]).
 ///
 /// A signer's nonce is its vector account's. If one of its nonce accounts is
@@ -41,7 +42,7 @@ pub const VALID_UNTIL_LEN: usize = 8;
 /// > For each signer, check that its `Verify` is of its verifier, on its
 /// >   account and on the one digest. Then `digest = SHA256(digest || its
 /// >   nonce)`, store the digest every `Verify` names as its next nonce, and
-/// >   its next state over its state
+/// >   its updates over its state
 /// > Check that the digest is the one every signer signed, or fail the
 /// >   transaction
 ///
@@ -58,7 +59,7 @@ pub const VALID_UNTIL_LEN: usize = 8;
 ///
 /// Account Checks:
 /// - Vector: at least one, each a vector account, each listed once, each
-///   given a next state of at most its `state_len` bytes
+///   updated only within its `state_len` bytes
 /// - Nonce: one of the vector before it, past the slot it was created in
 /// - InstructionsSysvar: the instructions sysvar
 pub struct Advance<'a> {
@@ -231,16 +232,14 @@ impl<'a> Advance<'a> {
             if account.key.as_array() != &named {
                 return Err(ProgramError::MissingRequiredSignature);
             }
-            // Its next state, which the digest covers, fits the account's.
-            let Some((next_state, _)) =
+            // Its updates, which the digest covers, each within the account's
+            // state, in order and none over another (see `split_verify`).
+            let Some((updates, _)) =
                 split_verify(verified.get_instruction_data(), header.state_len())
             else {
                 return Err(ProgramError::InvalidInstructionData);
             };
-            if next_state.len() > usize::from(header.state_len()) {
-                return Err(ProgramError::InvalidInstructionData);
-            }
-            let Some(state) = identity.get_mut(..next_state.len()) else {
+            let Some(state) = identity.get_mut(..usize::from(header.state_len())) else {
                 return Err(ProgramError::InvalidAccountData);
             };
 
@@ -267,9 +266,11 @@ impl<'a> Advance<'a> {
             digest = hashv(&[&digest, &nonce]);
             *next = named;
 
-            // Stores its next state.
+            // Writes its updates over its state.
 
-            state.copy_from_slice(next_state);
+            if updates.apply(state).is_none() {
+                return Err(ProgramError::InvalidAccountData);
+            }
         }
 
         // Validates that the hash is the digest every signer signed.

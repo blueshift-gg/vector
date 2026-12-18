@@ -559,11 +559,12 @@ fn the_digest_covers_a_verify_but_its_address_and_the_signature() {
     );
     assert_eq!(run(|_| {}).0, TransactionProgramResult::Success);
     assert_eq!(
-        run(|verify| verify.data[3..].fill(2)).0,
+        run(|verify| verify.data[6..].fill(2)).0,
         TransactionProgramResult::Success
     );
     assert_eq!(run(|verify| verify.data.push(1)), refused);
-    assert_eq!(run(|verify| verify.data[2] = 8), refused);
+    // The update's byte: its count, offset and length come before it.
+    assert_eq!(run(|verify| verify.data[5] = 8), refused);
     assert_eq!(
         run(|verify| verify
             .accounts
@@ -661,4 +662,107 @@ fn advance_refuses_an_account_holding_a_commitment() {
         TransactionProgramResult::Failure(1, ProgramError::InvalidAccountData)
     );
     assert_eq!(result.resulting_accounts, accounts);
+}
+
+/// A key whose `Verify` carries the updates it is given, through
+/// `ANY_SIGNATURE`, which takes any signature.
+#[derive(Clone)]
+struct Updating {
+    identity: Vec<u8>,
+    state_len: u16,
+}
+
+impl vector_signer::Key for Updating {
+    type Update = Vec<(u16, Vec<u8>)>;
+
+    fn verifier(&self) -> Address {
+        ANY_SIGNATURE
+    }
+    fn identity(&self) -> Vec<u8> {
+        self.identity.clone()
+    }
+    fn state_len(&self) -> u16 {
+        self.state_len
+    }
+    fn update(&self, _: &Self::Update) -> Result<Vec<u8>, vector_signer::SignError> {
+        Ok(vec![])
+    }
+    fn updates(
+        &self,
+        updates: &Self::Update,
+    ) -> Result<Vec<(u16, Vec<u8>)>, vector_signer::SignError> {
+        Ok(updates.clone())
+    }
+    fn signature_len(&self) -> usize {
+        8
+    }
+    fn message(&self, digest: &[u8; 32]) -> Vec<u8> {
+        digest.to_vec()
+    }
+}
+
+/// A `Verify` of a key with a state carries any number of updates, each an
+/// offset in the state and bytes, and `Advance` writes each over the state.
+/// Each is within the state, in order, and none over another: its SDK
+/// refuses another before anything signs, and `Advance` one past the
+/// account's state.
+#[test]
+fn advance_writes_each_update_within_the_state() {
+    let (mollusk, any_signature) = any_signature();
+    let identity = [5; 12];
+    // `signed` is the `state_len` the key signs with, `state_len` the
+    // account's.
+    let run = |signed: u16, state_len: u16, updates: Vec<(u16, Vec<u8>)>| {
+        let key = Updating {
+            identity: identity.to_vec(),
+            state_len: signed,
+        };
+        let account = vector_signer::Account::new(key);
+        let vector = account.address();
+        let stored = with_state_len(
+            build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity),
+            state_len,
+        );
+        let transaction = execute(
+            &mut [account.at(NONCE, updates).sign_with(|_| Ok(vec![1; 8]))],
+            &Address::new_unique(),
+            &[],
+            &Options::default(),
+        )?
+        .instructions;
+        let accounts = [(vector, stored), any_signature.clone()];
+        let result = process_transaction(&mollusk, &transaction, &accounts, &[]);
+        let stored = result.resulting_accounts[0].1.data[VectorAccount::HEADER_LEN..].to_vec();
+        Ok::<_, vector_signer::SignError>((result.program_result, stored))
+    };
+    let landed = TransactionProgramResult::Success;
+
+    // Two updates: two bytes at 0, one at 5. The rest of the identity stays.
+    let (result, stored) = run(8, 8, vec![(0, vec![7, 7]), (5, vec![9])]).unwrap();
+    assert_eq!(result, landed);
+    assert_eq!(stored, [7, 7, 5, 5, 5, 9, 5, 5, 5, 5, 5, 5]);
+    // None, and one to the very end of the state.
+    assert_eq!(
+        run(8, 8, vec![]).unwrap(),
+        (landed.clone(), identity.to_vec())
+    );
+    let (result, stored) = run(8, 8, vec![(6, vec![7, 7])]).unwrap();
+    assert_eq!(result, landed);
+    assert_eq!(stored, [5, 5, 5, 5, 5, 5, 7, 7, 5, 5, 5, 5]);
+
+    // Past the state, over each other, or out of order: refused before
+    // anything signs.
+    assert!(run(8, 8, vec![(7, vec![7, 7])]).is_err());
+    assert!(run(8, 8, vec![(0, vec![7, 7]), (1, vec![9])]).is_err());
+    assert!(run(8, 8, vec![(5, vec![9]), (0, vec![7])]).is_err());
+
+    // Within the key's state but past the account's: `Advance` refuses it,
+    // and the identity stays.
+    assert_eq!(
+        run(8, 4, vec![(5, vec![9])]).unwrap(),
+        (
+            TransactionProgramResult::Failure(1, ProgramError::InvalidInstructionData),
+            identity.to_vec()
+        )
+    );
 }

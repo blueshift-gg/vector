@@ -54,6 +54,20 @@ pub trait Key {
     /// returns it, before anything is signed.
     fn update(&self, update: &Self::Update) -> Result<Vec<u8>, SignError>;
 
+    /// The updates a signature named by `update` writes over the state: each
+    /// an offset in it and the bytes there, in order, none over another, all
+    /// within [`state_len`](Self::state_len). The digest covers them, and the
+    /// verifier checks the state they make. By default the one
+    /// [`update`](Self::update) makes, over the start of the state, or none
+    /// if it is empty.
+    fn updates(&self, update: &Self::Update) -> Result<Vec<(u16, Vec<u8>)>, SignError> {
+        let bytes = self.update(update)?;
+        Ok(match bytes.is_empty() {
+            true => vec![],
+            false => vec![(0, bytes)],
+        })
+    }
+
     /// Length of a signature as its `Verify` carries it: the digest covers it.
     fn signature_len(&self) -> usize;
 
@@ -195,6 +209,7 @@ impl<K: Key> Account<K> {
             nonce,
             nonce_account: None,
             update: self.key.update(&update),
+            updates: self.key.updates(&update),
         }
     }
 }
@@ -253,6 +268,7 @@ pub struct Approval {
     /// The nonce account it signs over instead, if any, and that one's nonce.
     pub nonce_account: Option<(Address, [u8; 32])>,
     pub(crate) update: Result<Vec<u8>, SignError>,
+    pub(crate) updates: Result<Vec<(u16, Vec<u8>)>, SignError>,
 }
 
 /// An [`Approval`] and what signs it: what [`execute`](crate::execute) takes.
@@ -283,5 +299,11 @@ impl Approval {
     /// `prepare` refuses before anything reads this.
     pub(crate) fn update(&self) -> &[u8] {
         self.update.as_deref().unwrap_or_default()
+    }
+
+    /// The updates its signature writes: none for ones its key refused,
+    /// which `prepare` refuses before anything reads this.
+    pub(crate) fn updates(&self) -> &[(u16, Vec<u8>)] {
+        self.updates.as_deref().unwrap_or_default()
     }
 }
