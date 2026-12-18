@@ -379,6 +379,44 @@ fn an_account_back_at_its_first_key_takes_nothing_signed_before() {
     assert_eq!(world.send(&withdraw), Success);
 }
 
+/// Anyone can send the `Initialize` that finishes a migration, so it takes
+/// only the key the account is committed to: another key, another verifier
+/// or another `state_len` is refused, and the account keeps its commitment.
+/// The committed key then lands.
+#[test]
+fn a_committed_account_takes_only_the_key_it_is_committed_to() {
+    let key = SigningKey::from_bytes(&[1; 32]);
+    let mut world = World::new(&key);
+    let mut new = at_vector(owner(ED25519, 2), world.vector);
+    let calls = new.account.migrate(&world.payer, new.account.key());
+    let [_, initialize] = &calls[..] else {
+        panic!("an Ed25519 key takes one Initialize");
+    };
+    let migrate = world.run(&mut ed25519(&key), &calls[..1], &[]);
+    assert_eq!(world.send(&migrate), Success);
+    let committed = world.accounts.clone();
+
+    let mut other_key = initialize.clone();
+    *other_key.data.last_mut().unwrap() ^= 1;
+    let mut other_state_len = initialize.clone();
+    other_state_len.data[1] ^= 1;
+    let mut other_verifier = initialize.clone();
+    other_verifier.accounts[3].pubkey = EIP191;
+    for (initialize, error) in [
+        (other_key, ProgramError::InvalidInstructionData),
+        (other_state_len, ProgramError::InvalidInstructionData),
+        (other_verifier, ProgramError::IncorrectProgramId),
+    ] {
+        assert_eq!(world.send(&[initialize]), Failure(0, error));
+        assert_eq!(world.accounts, committed);
+    }
+
+    assert_eq!(world.send(std::slice::from_ref(initialize)), Success);
+    let withdraw = world.withdraw(&mut new);
+    world.accounts[0].1.lamports += 1;
+    assert_eq!(world.send(&withdraw), Success);
+}
+
 /// Every key migrates to every key, ML-DSA-44 to ML-DSA-44 too: the
 /// `Migrate` that the current key signs fits in a transaction, and the new
 /// key's `Initialize` follow, each in its own. Then the account holds what a
