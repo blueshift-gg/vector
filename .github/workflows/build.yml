@@ -9,6 +9,19 @@ on:
         description: The crate that Codama reads the IDL from
         type: string
         default: sdk
+    outputs:
+      program:
+        description: The program's library name
+        value: ${{ jobs.build.outputs.program }}
+      sha256:
+        description: SHA-256 hex digest of the built .so file
+        value: ${{ jobs.build.outputs.sha256 }}
+  workflow_dispatch:
+    inputs:
+      sdk:
+        description: The crate that Codama reads the IDL from
+        type: string
+        default: sdk/rust
 
 permissions:
   contents: read
@@ -17,10 +30,21 @@ jobs:
   build:
     name: verifiable build, IDL
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      program: ${{ steps.program.outputs.name }}
+      sha256: ${{ steps.build.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+          build-warnings: ""
+      - if: github.ref_type != 'tag'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/codama-rs
           key: codama-cli-1.0.0-${{ runner.os }}
@@ -28,28 +52,45 @@ jobs:
         env:
           SDK: ${{ inputs.sdk }}
         run: |
+          set -euo pipefail
           command -v codama-rs || cargo install codama-cli@1.0.0 --locked
-          codama-rs generate-idl "$SDK" --pretty -o idl.json
+          codama-rs generate-idl --pretty -o idl.json -- "$SDK"
+          git ls-files --error-unmatch idl.json >/dev/null
           git diff --exit-code idl.json
       - id: program
         run: |
+          set -euo pipefail
           name=$(cargo metadata --no-deps --format-version 1 |
             jq -er '[.packages[].targets[] | select(.crate_types | index("cdylib")).name] | if length == 1 then .[0] else error("not one program") end')
           echo "name=$name" >> "$GITHUB_OUTPUT"
-      - uses: solana-foundation/github-actions/setup-all@8d8f1324ee835d4188cf8642415b7015e60b3fc8 # v0.2.18
+      - uses: taiki-e/install-action@e1c4cd42111751368541a7cb5db3522bd1f846a4 # v2.78.0
         with:
-          verify_version: 0.6.1
+          tool: solana-verify@0.6.1
       # A stack frame over 4 KiB is only a warning to the compiler, and fails
       # on a validator but not in the tests.
-      - name: solana-verify build, no frame overflow
+      - id: build
+        name: solana-verify build, no frame overflow
         env:
           PROGRAM: ${{ steps.program.outputs.name }}
         run: |
-          set -o pipefail
-          solana-verify build --arch v3 --library-name "$PROGRAM" 2>&1 | tee build.log
-          ! grep -q 'overflows the maximum allowed frame space' build.log
-      - uses: actions/upload-artifact@v4
+          set -euo pipefail
+          build_log="${RUNNER_TEMP}/build.log"
+          solana-verify build --arch v3 --library-name "$PROGRAM" 2>&1 | tee "$build_log"
+          if grep -q 'overflows the maximum allowed frame space' "$build_log"; then
+            echo "::error::stack frame overflow detected in build.log"
+            exit 1
+          fi
+          so="target/deploy/${PROGRAM}.so"
+          sha256=$(sha256sum -- "$so" | awk '{print $1}')
+          exec_hash=$(solana-verify get-executable-hash "$so")
+          echo "sha256=${sha256}" >> "$GITHUB_OUTPUT"
+          {
+            printf -- "- \`%s.so\` file SHA-256: \`%s\`\n" "$PROGRAM" "$sha256"
+            printf -- "- \`%s.so\` executable hash (\`solana-verify\`): \`%s\`\n" "$PROGRAM" "$exec_hash"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: program
           path: target/deploy/${{ steps.program.outputs.name }}.so
+          archive: true
           if-no-files-found: error
