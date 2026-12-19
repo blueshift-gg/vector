@@ -30,6 +30,10 @@ use crate::{
 /// program owns. The system PDA is for what only a system account can do,
 /// such as `Transfer`, and it stays the System program's: see [`invoke`].
 ///
+/// Each account keeps the flags the transaction gives it: one writable in
+/// any instruction of the transaction is writable in each one here, as it
+/// is in the transaction's own instructions.
+///
 /// It checks no signature. It requires the transaction's first `Advance` to
 /// come earlier and list every signer: `Advance` verified a signature from
 /// each account it lists, over the whole transaction, this instruction
