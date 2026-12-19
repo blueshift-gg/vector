@@ -22,6 +22,7 @@ use vector_signer::{
     create_close_instruction, create_close_nonce_instruction, create_withdraw_instruction, execute,
     Options, ID as PROGRAM_ID,
 };
+use vector_testing::outer_signer;
 
 use crate::common::{account_len, at, build_vector_account, process_transaction, NONCE};
 use crate::keys::{ed25519, ed25519_pubkey, ED25519};
@@ -76,7 +77,8 @@ fn a_program_the_account_signs_for_cannot_call_back_in_as_it() {
         ed25519(&key).account.address(),
         ed25519(&key).account.system_address(),
     );
-    let receiver = Address::new_unique();
+    // It pays for the `Migrate`, which it signs.
+    let receiver = outer_signer();
     let nonce = Address::new_unique();
     let mut mollusk = at(1);
     mollusk.program_cache.add_builtin(Builtin {
@@ -119,7 +121,7 @@ fn a_program_the_account_signs_for_cannot_call_back_in_as_it() {
     let run = |instruction: Instruction| {
         let executed = execute(
             &mut [ed25519(&key).at(NONCE)],
-            &Address::new_unique(),
+            &outer_signer(),
             &[instruction],
             &Options::default(),
         )

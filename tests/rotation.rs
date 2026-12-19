@@ -11,6 +11,7 @@ use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, Options, VectorAccount,
     VectorError, ID as PROGRAM_ID,
 };
+use vector_testing::outer_signer;
 
 use crate::common::{
     account_len, advance, build_vector_account, mollusk, passthrough, process_transaction,
@@ -67,7 +68,7 @@ fn round_trip(
     [stored_second, stored_third]: [&[u8]; 2],
 ) {
     let vector = one.account.address();
-    let payer = Address::new_unique();
+    let payer = outer_signer();
     let mollusk = mollusk();
     let rent = mollusk.sysvars.rent.minimum_balance(account_len(identity));
     let receiver = Address::new_unique();
@@ -306,7 +307,7 @@ fn closes(verifier: &Address, identity: &[u8], mut signer: Owner) {
 
     // Created again: the first key, leaf 0 and a nonce it never held.
     let (system, system_account) = mollusk_svm::program::keyed_account_for_system_program();
-    let payer = Address::new_unique();
+    let payer = outer_signer();
     let created = mollusk.process_and_validate_instruction(
         &signer.account.initialize(&payer)[0],
         &[

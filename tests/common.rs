@@ -41,5 +41,5 @@ pub fn advance(signers: &mut [Signing], after: &[Instruction]) -> Executed {
         after,
         ..Options::default()
     };
-    execute(signers, &Address::new_unique(), &[], &options).unwrap()
+    execute(signers, &outer_signer(), &[], &options).unwrap()
 }

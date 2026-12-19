@@ -8,10 +8,10 @@ use ed25519_dalek::SigningKey;
 use mollusk_svm::{program::keyed_account_for_system_program, result::Check, Mollusk};
 use solana_account::Account;
 use solana_address::Address;
-use solana_instruction::Instruction;
+use solana_instruction::{AccountMeta, Instruction};
 use solana_system_interface::instruction::transfer;
 use vector_signer::{create_withdraw_instruction, execute, prepare, Approval, Options, Signing};
-use vector_testing::AnyKey;
+use vector_testing::{outer_signer, AnyKey};
 
 use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
 use crate::keys::{ed25519, ed25519_pubkey, ED25519};
@@ -51,7 +51,7 @@ fn send(
 fn accounts_act_by_either_address_and_in_a_chain() {
     let mollusk = mollusk();
     let (mut one, mut two) = (ed25519(&key(1)), ed25519(&key(2)));
-    let (payer, receiver) = (Address::new_unique(), Address::new_unique());
+    let (payer, receiver) = (outer_signer(), Address::new_unique());
     let instructions = [
         create_withdraw_instruction(&one.account.address(), &receiver, 1_000_000),
         transfer(&one.account.system_address(), &receiver, 2_000_000),
@@ -100,7 +100,7 @@ fn nothing_to_run_moves_the_nonce() {
     let world = accounts(&key(1));
     let cancel = execute(
         &mut [one.at(NONCE)],
-        &Address::new_unique(),
+        &outer_signer(),
         &[],
         &Options::default(),
     )
@@ -142,7 +142,7 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
         }
         signer
     };
-    let payer = Address::new_unique();
+    let payer = outer_signer();
     let run = |signers: &mut [Signing], instructions: &[Instruction]| {
         execute(signers, &payer, instructions, &Options::default())
             .map(|_| ())
@@ -170,6 +170,51 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     let mut unfinished = once.at(NONCE);
     unfinished.approval.nonce_account = Some((payer, [0; 32]));
     run(&mut [unfinished], &[]).unwrap_err();
+    // An address off the curve, which no key signs a transaction for, as the
+    // fee payer or a signer of an instruction before or after: a vector or
+    // system address, which signs only in the Passthrough, or another PDA.
+    let (vector, system) = (once.account.address(), once.account.system_address());
+    let pda = Address::find_program_address(&[], &payer).0;
+    for (address, error) in [
+        (vector, "Passthrough"),
+        (system, "Passthrough"),
+        (pda, "off the curve"),
+    ] {
+        let refused = execute(&mut [once.at(NONCE)], &address, &[], &Options::default());
+        assert!(
+            refused.unwrap_err().to_string().contains(error),
+            "{address}"
+        );
+        let signs = [transfer(&address, &payer, 1)];
+        for options in [
+            Options {
+                before: &signs,
+                ..Options::default()
+            },
+            Options {
+                after: &signs,
+                ..Options::default()
+            },
+        ] {
+            let refused = execute(&mut [once.at(NONCE)], &payer, &[], &options);
+            assert!(
+                refused.unwrap_err().to_string().contains(error),
+                "{address}"
+            );
+        }
+    }
+    // What the accounts run: a signer that is not an acting vector, or its
+    // system address, signs the transaction itself.
+    let program = Address::new_unique();
+    for address in [often.account.address(), pda] {
+        let signers = vec![
+            AccountMeta::new_readonly(vector, true),
+            AccountMeta::new_readonly(address, true),
+        ];
+        let inner = Instruction::new_with_bytes(program, &[], signers);
+        let refused = run(&mut [once.at(NONCE)], &[inner]);
+        assert!(refused.unwrap_err().contains("off the curve"), "{address}");
+    }
     assert!(asked.borrow().is_empty());
 
     // Too big for a V1 transaction once every signature is in.
@@ -201,7 +246,7 @@ fn keys_on_separate_machines_sign_one_transaction() {
             |_| unreachable!(),
         )
     };
-    let (payer, receiver) = (Address::new_unique(), Address::new_unique());
+    let (payer, receiver) = (outer_signer(), Address::new_unique());
     let (mut one, mut two) = (ed25519(&key(1)), ed25519(&key(2)));
     let withdraw = [create_withdraw_instruction(
         &one.account.address(),

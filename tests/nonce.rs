@@ -185,7 +185,8 @@ fn initialize_nonce_makes_a_created_account_a_nonce_account() {
 #[test]
 fn initialize_nonce_is_refused_inside_a_passthrough() {
     let world = World::new();
-    let nonce = Address::new_from_array([7; 32]);
+    // On the curve: a transaction's signer.
+    let nonce = Address::new_from_array(ed25519_pubkey(&SigningKey::from_bytes(&[7; 32])));
     let mut accounts = world.accounts.clone();
     accounts.push((nonce, Account::new(RENT, NonceAccount::LEN, &PROGRAM_ID)));
     // The SDK runs a `Passthrough` only for a vector that signs in it.

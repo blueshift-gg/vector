@@ -169,6 +169,26 @@ function prepareWith(params: PrepareParams) {
       }
     }
   }
+  // No key signs a transaction for an address off the curve: the fee payer,
+  // a signer of `before` or `after`, or one of `instructions` that is not an
+  // acting vector's. A vector or system address signs only in the `Passthrough`.
+  const accounts = new Set(signers.flatMap(({ address, systemAddress }) => [address, systemAddress].map(String)));
+  const signing = (ixs: TransactionInstruction[]) =>
+    ixs.flatMap((ix) => ix.keys.filter((key) => key.isSigner).map(({ pubkey }) => pubkey));
+  const outer = [feePayer, ...signing([...before, ...after])];
+  for (const pubkey of outer) {
+    if (accounts.has(pubkey.toBase58())) {
+      throw new Error(
+        `${pubkey.toBase58()} is a vector account's: it signs only what the accounts run, in the Passthrough`
+      );
+    }
+  }
+  const inner = signing(instructions).filter((pubkey) => !accounts.has(pubkey.toBase58()));
+  for (const pubkey of [...outer, ...inner]) {
+    if (!PublicKey.isOnCurve(pubkey.toBytes())) {
+      throw new Error(`${pubkey.toBase58()} is off the curve: no key signs a transaction for it`);
+    }
+  }
   const validUntil = fits(64, params.validUntil ?? 2n ** 64n - 1n, "validUntil");
 
   // The advance: each vector account and its nonce account, if it signs over

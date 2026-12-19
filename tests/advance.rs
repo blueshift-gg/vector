@@ -17,7 +17,7 @@ use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, find_vector_pda, Options,
     VectorAccount, VectorError,
 };
-use vector_testing::AnyKey;
+use vector_testing::{outer_signer, AnyKey};
 
 use crate::common::{
     at, build_vector_account, passthrough, process_transaction, with_state_len, NONCE,
@@ -37,7 +37,7 @@ impl World {
         let key = SigningKey::from_bytes(&[9; 32]);
         let identity = ed25519_pubkey(&key);
         let vector = ed25519(&key).account.address();
-        let receiver = Address::new_unique();
+        let receiver = outer_signer();
         let accounts = vec![
             (
                 vector,
@@ -67,7 +67,7 @@ impl World {
     /// The instructions before, `[Verify, Advance]` and those after, signed
     /// by `signer` over `NONCE`.
     fn signed_by(&self, mut signer: Owner, options: &Options) -> Vec<Instruction> {
-        let payer = Address::new_unique();
+        let payer = outer_signer();
         let executed = execute(&mut [signer.at(NONCE)], &payer, &[], options);
         executed.unwrap().instructions
     }
@@ -449,7 +449,7 @@ fn advance_writes_an_update_of_at_most_state_len() {
         );
         let transaction = execute(
             &mut [signer.at(NONCE)],
-            &Address::new_unique(),
+            &outer_signer(),
             &[],
             &Options::default(),
         )
@@ -496,7 +496,7 @@ fn a_stateless_verify_is_the_signature_alone() {
     let account = build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity);
     let transaction = execute(
         &mut [signer.at(NONCE)],
-        &Address::new_unique(),
+        &outer_signer(),
         &[],
         &Options::default(),
     )
@@ -510,7 +510,7 @@ fn a_stateless_verify_is_the_signature_alone() {
     signer.update = vec![7];
     assert!(execute(
         &mut [signer.at(NONCE)],
-        &Address::new_unique(),
+        &outer_signer(),
         &[],
         &Options::default(),
     )
@@ -540,7 +540,7 @@ fn the_digest_covers_a_verify_but_its_address_and_the_signature() {
     let accounts = [(vector, with_state_len(account, 1)), any_signature];
     let signed = execute(
         &mut [signer.at(NONCE)],
-        &Address::new_unique(),
+        &outer_signer(),
         &[],
         &Options::default(),
     )
@@ -636,7 +636,7 @@ fn advance_refuses_an_account_holding_a_commitment() {
     let account = build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity);
     let transaction = execute(
         &mut [signer.at(NONCE)],
-        &Address::new_unique(),
+        &outer_signer(),
         &[],
         &Options::default(),
     )
@@ -725,7 +725,7 @@ fn advance_writes_each_update_within_the_state() {
         );
         let transaction = execute(
             &mut [account.at(NONCE, updates).sign_with(|_| Ok(vec![1; 8]))],
-            &Address::new_unique(),
+            &outer_signer(),
             &[],
             &Options::default(),
         )?
@@ -791,7 +791,7 @@ fn advance_refuses_every_change_to_signed_updates() {
         &mut [account
             .at(NONCE, vec![(0, vec![7, 7]), (5, vec![9])])
             .sign_with(|_| Ok(vec![1; 8]))],
-        &Address::new_unique(),
+        &outer_signer(),
         &[],
         &Options::default(),
     )
@@ -904,7 +904,7 @@ fn no_update_writes_past_the_accounts_state() {
         );
         let transaction = execute(
             &mut [account.at(NONCE, updates).sign_with(|_| Ok(vec![1; 8]))],
-            &Address::new_unique(),
+            &outer_signer(),
             &[],
             &Options::default(),
         )

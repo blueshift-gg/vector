@@ -95,10 +95,19 @@ impl Key for AnyKey {
     }
 }
 
+/// A new address on the curve, which a key signs a transaction for: the fee
+/// payer's, or a signer's outside the Passthrough. `execute` refuses one off
+/// it.
+pub fn outer_signer() -> Address {
+    std::iter::repeat_with(Address::new_unique)
+        .find(Address::is_on_curve)
+        .unwrap()
+}
+
 /// The `Passthrough` that runs `instructions` as the accounts of `signers`, to
 /// change before they sign it: pass it as one of [`Options::after`].
 pub fn passthrough(signers: &mut [Signing], instructions: &[Instruction]) -> Instruction {
-    let payer = Address::new_unique();
+    let payer = outer_signer();
     let executed = execute(signers, &payer, instructions, &Options::default()).unwrap();
     executed.instructions.into_iter().last().unwrap()
 }
@@ -122,7 +131,7 @@ pub fn unsigned(
         state_len: update.len().try_into().unwrap(),
         ..AnyKey::new(*verifier, identity, signature_len)
     };
-    let payer = Address::new_unique();
+    let payer = outer_signer();
     prepare(
         &[Vector::new(key).at(nonce, update.to_vec())],
         &payer,
@@ -186,7 +195,7 @@ pub fn unsigned_updates(
             ..AnyKey::new(*verifier, identity, signature_len)
         },
     };
-    let payer = Address::new_unique();
+    let payer = outer_signer();
     prepare(
         &[Vector::new(key).at(nonce, updates.to_vec())],
         &payer,
@@ -231,7 +240,7 @@ fn created<K: Key>(mut mollusk: Mollusk, signer: &Vector<K>) -> (Account, u64) {
     mollusk.compute_budget.compute_unit_limit = 1_400_000;
     let (verifier, ..) = created_with(signer);
     let (system_program, system_program_account) = keyed_account_for_system_program();
-    let payer = Address::new_unique();
+    let payer = outer_signer();
     let mut accounts = vec![
         (payer, Account::new(10_000_000_000, 0, &system_program)),
         (signer.address(), Account::default()),
@@ -269,7 +278,7 @@ pub fn process_transaction<'a>(
     checks: &[Check],
 ) -> TransactionResult {
     let instructions: Vec<Instruction> = instructions.into_iter().cloned().collect();
-    let payer = Address::new_unique();
+    let payer = outer_signer();
     let mut accounts = accounts.to_vec();
     let given = accounts.len();
     for instruction in instructions.iter().filter(|ix| ix.program_id != PROGRAM_ID) {
@@ -400,7 +409,7 @@ where
             after,
             ..Options::default()
         };
-        let payer = Address::new_unique();
+        let payer = outer_signer();
         let approval = (self.signer().at(NONCE, self.update.clone())).sign_with(&mut self.sign);
         execute(&mut [approval], &payer, instructions, &options).unwrap()
     }
@@ -424,7 +433,7 @@ where
         let mut mollusk = (self.mollusk)();
         mollusk.compute_budget.compute_unit_limit = 1_400_000;
         let (system_program, system_program_account) = keyed_account_for_system_program();
-        let payer = Address::new_unique();
+        let payer = outer_signer();
         let mut initialize = self.signer().initialize(&payer).swap_remove(0);
         initialize.data[1] ^= 1;
         let accounts = [

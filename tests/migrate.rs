@@ -25,7 +25,7 @@ use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, signed, signed_hash, Options,
     VectorAccount, VectorError,
 };
-use vector_testing::AnyKey;
+use vector_testing::{outer_signer, AnyKey};
 
 use crate::common::{at, build_vector_account, process_transaction, stored, with_state_len, NONCE};
 use crate::keys::{
@@ -129,7 +129,7 @@ impl World {
     fn of(owner: &Owner, lamports: u64) -> Self {
         let mut mollusk = at(5);
         mollusk.compute_budget.compute_unit_limit = 1_400_000;
-        let [payer, receiver] = [(); 2].map(|()| Address::new_unique());
+        let [payer, receiver] = [outer_signer(), Address::new_unique()];
         let key = owner.account.key();
         let vector = owner.account.address();
         let account = with_state_len(

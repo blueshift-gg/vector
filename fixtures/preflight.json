@@ -1,6 +1,6 @@
 {
   "about": "What both SDKs refuse before any key signs. Each case is `signers` approvals of keys of `verifier` with signatures of `signatureLength` bytes, signer i holding the 32-byte identity of i + 1 (all 1 when `sameAccount`), at a nonce of 0xff bytes unless `nonce`, paid by `feePayer`, with nothing to run. A case with an `error` is refused with a message that contains it, ignoring case, and no key signs.",
-  "feePayer": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+  "feePayer": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
   "verifier": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
   "cases": [
     { "name": "16 signers, the most", "signers": 16, "signatureLength": 64 },

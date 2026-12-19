@@ -13,6 +13,7 @@ use solana_system_interface::instruction::{allocate, assign, create_account, tra
 use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, Options, VectorError,
 };
+use vector_testing::outer_signer;
 
 use crate::common::{
     account_len, at, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
@@ -33,7 +34,7 @@ impl World {
         let identity = ed25519_pubkey(&key);
         let signer = ed25519(&key);
         let (vector, system) = (signer.account.address(), signer.account.system_address());
-        let receiver = Address::new_unique();
+        let receiver = outer_signer();
         let rent = mollusk()
             .sysvars
             .rent
@@ -78,7 +79,7 @@ impl World {
         };
         let mut signer = ed25519(&self.key);
         let signers = &mut [signer.at(NONCE)];
-        let executed = execute(signers, &Address::new_unique(), &[], &options).unwrap();
+        let executed = execute(signers, &outer_signer(), &[], &options).unwrap();
         // In slot 1: past the slot the account was created in, so it can close.
         let result = process_transaction(&at(1), &executed.instructions, &self.accounts, &[]);
         if result.program_result == TransactionProgramResult::Success {

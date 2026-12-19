@@ -206,6 +206,33 @@ fn prepare_all(
         }
     }
 
+    // No key signs a transaction for an address off the curve: the fee
+    // payer, a signer of `before` or `after`, or one of `instructions` that is
+    // not an acting vector's. A vector or system address signs only in the
+    // `Passthrough`.
+    let acting = |address: &Address| {
+        signers
+            .iter()
+            .any(|a| &a.address == address || &a.system_address == address)
+    };
+    let outer = signing(options.before).chain(signing(options.after));
+    for address in std::iter::once(fee_payer).chain(outer.clone()) {
+        if acting(address) {
+            return Err(format!(
+                "{address} is a vector account's: it signs only what the accounts run, in the Passthrough"
+            )
+            .into());
+        }
+    }
+    let inner = signing(instructions).filter(|address| !acting(address));
+    for address in std::iter::once(fee_payer).chain(outer).chain(inner) {
+        if !address.is_on_curve() {
+            return Err(
+                format!("{address} is off the curve: no key signs a transaction for it").into(),
+            );
+        }
+    }
+
     // The advance: each vector account and its nonce account, if it signs
     // over one, and then the sysvar. Its data is the expiry, `u64::MAX` for
     // none.
@@ -444,6 +471,14 @@ fn passthrough(
         accounts,
         data,
     })
+}
+
+/// The addresses `ixs` ask to sign.
+fn signing(ixs: &[Instruction]) -> impl Iterator<Item = &Address> + Clone {
+    ixs.iter()
+        .flat_map(|ix| &ix.accounts)
+        .filter(|meta| meta.is_signer)
+        .map(|meta| &meta.pubkey)
 }
 
 /// Size of `instructions` paid by `fee_payer` as a V1 transaction, with every

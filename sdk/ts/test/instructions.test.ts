@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { Connection, PublicKey, TransactionInstruction } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { readFileSync } from "fs";
 import {
   NONCE_ACCOUNT_LEN,
@@ -53,13 +53,14 @@ const NONCE = new Uint8Array(32).fill(0xff);
 const key = (byte: number) =>
   verifierKey({ verifier: address(9), identity: new Uint8Array(32).fill(byte), signatureLength: 64 });
 
-test("an instruction keeps the signers that are not vector accounts", () => {
+test("an instruction keeps the signers that are not vector accounts", async () => {
   const signer = vector(key(7));
+  const outer = (await Keypair.generate()).publicKey;
   const nested = new TransactionInstruction({
     programId: address(9),
     keys: [
       { pubkey: signer.address, isSigner: true, isWritable: false },
-      { pubkey: address(8), isSigner: true, isWritable: true },
+      { pubkey: outer, isSigner: true, isWritable: true },
     ],
     data: new Uint8Array(),
   });
@@ -72,7 +73,7 @@ test("an instruction keeps the signers that are not vector accounts", () => {
     .at(-1)!;
   expect(passthrough.keys.slice(3)).toEqual([
     { pubkey: signer.address, isSigner: false, isWritable: false },
-    { pubkey: address(8), isSigner: true, isWritable: true },
+    { pubkey: outer, isSigner: true, isWritable: true },
   ]);
   // Two accounts, both signing (indices 0 and 1), and no data.
   expect(Array.from(passthrough.data.slice(4))).toEqual([2, 2, 0, 1, 0, 0]);
@@ -123,6 +124,30 @@ test("a one-time key signs last, and nothing that does not check out", async () 
     run([{ ...once(), nonceAccount: { address: address(5), nonce: new Uint8Array(32) } }])
   ).rejects.toThrow("not finished");
   await expect(run([once()], { validUntil: -1 })).rejects.toThrow("u64");
+  // An address off the curve, which no key signs a transaction for, as the fee payer or a signer of an
+  // instruction before or after: a vector or system address, which signs only in the Passthrough, or
+  // another PDA.
+  const signs = (pubkey: PublicKey) =>
+    new TransactionInstruction({ programId: address(9), keys: [{ pubkey, isSigner: true, isWritable: false }], data: new Uint8Array() });
+  const [pda] = await PublicKey.findProgramAddress([], address(9));
+  for (const [pubkey, error] of [
+    [once().address, "Passthrough"],
+    [once().systemAddress, "Passthrough"],
+    [pda, "off the curve"],
+  ] as const) {
+    await expect(run([once()], { feePayer: pubkey })).rejects.toThrow(error);
+    await expect(run([once()], { before: [signs(pubkey)] })).rejects.toThrow(error);
+    await expect(run([once()], { after: [signs(pubkey)] })).rejects.toThrow(error);
+  }
+  // What the accounts run: a signer that is not an acting vector, or its system address, signs the
+  // transaction itself.
+  for (const pubkey of [often(NONCE).address, pda]) {
+    const inner = new TransactionInstruction({
+      ...signs(once().address),
+      keys: [...signs(once().address).keys, { pubkey, isSigner: true, isWritable: false }],
+    });
+    await expect(run([once()], { instructions: [inner] })).rejects.toThrow("off the curve");
+  }
   await expect(run([once()], { instructions: [foreign] })).rejects.toThrow("as a signer");
   // Too big for a V1 transaction once every signature is in.
   const big = signer("big", 5, new Uint8Array(4096), 4096)(NONCE);
@@ -235,7 +260,7 @@ test("a key that writes over the digest it is given changes no other key's messa
 test("a stateless Verify is the signature alone, a stateful one leads with its updates", () => {
   const signature = new Uint8Array(64).fill(1);
   const sign = () => signature;
-  const feePayer = address(8);
+  const feePayer = address(1);
 
   const [stateless] = prepareVerifies(vector(key(7)).at(NONCE), feePayer, sign);
   expect(stateless.data).toEqual(signature);
@@ -260,7 +285,7 @@ test("a stateless Verify is the signature alone, a stateful one leads with its u
 test("a stateful Verify carries any number of updates, each within the state, in order", () => {
   const signature = new Uint8Array(64).fill(1);
   const sign = () => signature;
-  const feePayer = address(8);
+  const feePayer = address(1);
   const patching = verifierKey<[number, number[]][]>({
     verifier: address(9),
     identity: new Uint8Array(32).fill(6),

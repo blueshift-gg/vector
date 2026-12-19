@@ -17,7 +17,7 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
 use vector_signer::{create_withdraw_instruction, execute, signed, Options};
-use vector_testing::AnyKey;
+use vector_testing::{outer_signer, AnyKey};
 
 use crate::common::{advance, build_vector_account, mollusk, process_transaction, stored, NONCE};
 use crate::keys::{
@@ -109,7 +109,7 @@ fn with_ed25519(world: &World) -> (Accounts, Vec<Instruction>, [u8; 32]) {
     ];
     let executed = execute(
         &mut [one.at(NONCE), two.at(NONCE)],
-        &Address::new_unique(),
+        &outer_signer(),
         &withdraws,
         &Options::default(),
     )

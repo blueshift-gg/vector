@@ -120,7 +120,7 @@ struct Setup {
 impl Setup {
     fn new() -> Self {
         Self {
-            fee_payer: Address::new_from_array([0x0f; 32]),
+            fee_payer: Address::new_from_array([0x10; 32]),
             nonce_account: Address::new_from_array([0x0e; 32]),
             nonce_account_nonce: [0xee; 32],
         }
