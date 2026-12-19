@@ -204,7 +204,9 @@ fn initialize_refuses_a_payer_that_does_not_sign() {
 
 /// A complete account takes no more. Its own key again, or a later call's
 /// nothing, leaves it as it is, so a registration someone else finished
-/// still lands; another key is refused.
+/// still lands. Its key is not compared, as an update may have changed its
+/// start: another key changes nothing either. Another `state_len` is
+/// refused.
 #[test]
 fn initialize_leaves_a_complete_account_as_it_is() {
     let mut world = World::new(0);
@@ -214,16 +216,13 @@ fn initialize_leaves_a_complete_account_as_it_is() {
     for change in [
         |_: &mut Instruction| (),
         |i: &mut Instruction| i.data.truncate(3),
+        |i: &mut Instruction| *i.data.last_mut().unwrap() ^= 1,
     ] {
         let mut again = world.initialize.clone();
         change(&mut again);
         assert_eq!(world.send(&again), ProgramResult::Success);
         assert_eq!(world.accounts, complete);
     }
-    world.refuses(
-        |initialize| *initialize.data.last_mut().unwrap() ^= 1,
-        ProgramError::InvalidInstructionData,
-    );
     world.refuses(
         |initialize| initialize.data[1] ^= 1,
         ProgramError::InvalidInstructionData,

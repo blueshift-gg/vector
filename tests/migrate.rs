@@ -396,7 +396,7 @@ fn an_account_back_at_its_first_key_takes_nothing_signed_before() {
 /// Anyone can send the `Initialize` that finishes a migration, so it takes
 /// only the key the account is committed to: another key, another verifier
 /// or another `state_len` is refused, and the account keeps its commitment.
-/// The committed key then lands.
+/// The committed key then lands, and sent again changes nothing.
 #[test]
 fn a_committed_account_takes_only_the_key_it_is_committed_to() {
     let key = SigningKey::from_bytes(&[1; 32]);
@@ -426,6 +426,9 @@ fn a_committed_account_takes_only_the_key_it_is_committed_to() {
     }
 
     assert_eq!(world.send(std::slice::from_ref(initialize)), Success);
+    let complete = world.accounts.clone();
+    assert_eq!(world.send(std::slice::from_ref(initialize)), Success);
+    assert_eq!(world.accounts, complete);
     let withdraw = world.withdraw(&mut new);
     world.accounts[0].1.lamports += 1;
     assert_eq!(world.send(&withdraw), Success);

@@ -33,8 +33,8 @@ use crate::{
 /// whose `SHA256(verifier || key)` it holds, and completes it in the same way.
 ///
 /// Idempotent: the calls that register a key land whoever sent some first, and
-/// one on a complete account changes nothing. Another verifier or another key
-/// than the account was created with is refused.
+/// one on a complete account changes nothing. Until it is complete, another
+/// verifier, `state_len` or key than the account holds is refused.
 ///
 /// > Create the account at the address derived from the verifier and the
 /// >   key, holding the key. Or take one whose identity is not complete
@@ -61,8 +61,8 @@ use crate::{
 ///
 /// Account Checks:
 /// - Vector: at the address derived from the verifier and the key, or
-///   holding this verifier and `state_len` and, if a key is given, created
-///   with it, or committed to it. A complete one is left as it is
+///   holding this verifier and `state_len` and, if a key is given, that key
+///   or a commitment to it. A complete one is left as it is
 /// - Verifier: not the zero address
 /// - Payer, SystemProgram: not checked, since the CPIs fail on wrong ones
 pub struct Initialize<'a> {
@@ -116,7 +116,7 @@ impl<'a> Initialize<'a> {
         if self.vector.owned_by(&crate::ID) {
             // Validates the vector account. It exists, so it is continued only
             // with the verifier and `state_len` it holds, and with no key or
-            // the one it was created with.
+            // the one it holds.
 
             // SAFETY: Scoped immutable borrow of the vector account data. No
             // other borrow of account data is alive.
@@ -127,7 +127,6 @@ impl<'a> Initialize<'a> {
             if waiting.state_len() != self.state_len {
                 return Err(ProgramError::InvalidInstructionData);
             }
-            let key = hashv(&[self.verifier.as_ref(), self.key]);
             if waiting.has_commitment() {
                 // Migrated: the identity is a commitment to the one key it
                 // takes, its hash.
@@ -136,7 +135,7 @@ impl<'a> Initialize<'a> {
                 // SAFETY: Scoped immutable borrow of the vector account data.
                 // No other borrow of account data is alive.
                 let named = unsafe { &self.vector.borrow_unchecked()[VectorAccount::HEADER_LEN..] };
-                if named != key {
+                if named != hashv(&[self.verifier.as_ref(), self.key]) {
                     return Err(ProgramError::InvalidInstructionData);
                 }
                 store_identity(self.vector, &self.verifier, self.state_len, self.key, false)?;
@@ -147,14 +146,21 @@ impl<'a> Initialize<'a> {
                     MAX_PERMITTED_DATA_INCREASE,
                 );
             }
-            if !self.key.is_empty() && key != waiting.seed {
-                return Err(ProgramError::InvalidInstructionData);
-            }
 
             // A complete account is left as it is: the instruction is
-            // idempotent.
+            // idempotent. Its key is not compared, since an update may have
+            // changed its start since.
             if waiting.is_initialized() {
                 return Ok(());
+            }
+            // The key it holds: the one it was created with, or since its
+            // migration, the one it was committed to.
+            //
+            // SAFETY: Scoped immutable borrow of the vector account data. No
+            // other borrow of account data is alive.
+            let held = unsafe { vector_interface::key_and_added(self.vector.borrow_unchecked()) };
+            if !self.key.is_empty() && held.map(|(key, _)| key) != Some(self.key) {
+                return Err(ProgramError::InvalidInstructionData);
             }
         } else {
             // Creates the vector account.
