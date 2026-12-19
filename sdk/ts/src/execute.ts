@@ -139,14 +139,14 @@ function prepareWith(params: PrepareParams) {
       message: key.message.bind(key),
       encode: key.encode.bind(key),
     },
-    address,
-    systemAddress,
+    address: own(address),
+    systemAddress: own(systemAddress),
     nonce: Uint8Array.from(nonce),
     update: Uint8Array.from(update),
     updates: updates.map(({ offset, bytes }) => ({ offset, bytes: Uint8Array.from(bytes) })),
-    nonceAccount: nonceAccount && { address: nonceAccount.address, nonce: Uint8Array.from(nonceAccount.nonce) },
+    nonceAccount: nonceAccount && { address: own(nonceAccount.address), nonce: Uint8Array.from(nonceAccount.nonce) },
   }));
-  const { feePayer } = params;
+  const feePayer = own(params.feePayer);
   const [instructions, before, after] = [params.instructions, params.before ?? [], params.after ?? []].map(
     (list) => list.map(copy)
   );
@@ -405,11 +405,14 @@ function passthrough(
 
 const readonly = (pubkey: PublicKey) => ({ pubkey, isSigner: false, isWritable: false });
 
+/** A copy of `key`: a `PublicKey`'s bytes can change under it. */
+const own = (key: PublicKey) => new PublicKey(key.toBytes());
+
 /** `ix`, with its own accounts and data. */
 const copy = (ix: TransactionInstruction) =>
   new TransactionInstruction({
-    programId: ix.programId,
-    keys: ix.keys.map((meta) => ({ ...meta })),
+    programId: own(ix.programId),
+    keys: ix.keys.map((meta) => ({ ...meta, pubkey: own(meta.pubkey) })),
     data: Uint8Array.from(ix.data) as Buffer,
   });
 

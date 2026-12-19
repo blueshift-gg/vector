@@ -181,15 +181,28 @@ test("what is refused before any key signs is the fixture's", async () => {
 
 test("what prepare returns does not change with what was passed to it", () => {
   const signer = vector(key(7));
-  const before = [new TransactionInstruction({ programId: address(9), keys: [], data: new Uint8Array(4) })];
-  const signers = [signer.at(NONCE)];
-  const prepared = prepare({ signers, feePayer: address(1), instructions: [], before });
+  const [feePayer, programId] = [address(1), address(9)];
+  const before = [new TransactionInstruction({ programId, keys: [], data: new Uint8Array(4) })];
+  const signers = [{ ...signer.at(NONCE), address: new PublicKey(signer.address), systemAddress: new PublicKey(signer.systemAddress) }];
+  const prepared = prepare({ signers, feePayer, instructions: [], before });
   const expected = prepared.finish([new Uint8Array(64)]);
   // Changed while the key signs.
   before[0].data = Buffer.alloc(4000);
   before.push(before[0]);
   signers[0].nonce.fill(1);
   expect(prepared.finish([new Uint8Array(64)])).toEqual(expected);
+  // A PublicKey holds its bytes in a field anyone can write.
+  const bytes = (instructions: TransactionInstruction[]) =>
+    instructions.map(({ programId, keys, data }) => [
+      programId.toBase58(),
+      keys.map(({ pubkey, isSigner, isWritable }) => [pubkey.toBase58(), isSigner, isWritable]),
+      Array.from(data),
+    ]);
+  const assembled = bytes(prepared.finish([new Uint8Array(64)]));
+  for (const key of [feePayer, programId, signers[0].address, signers[0].systemAddress]) {
+    (key as unknown as { _publicKeyBytes: Uint8Array })._publicKeyBytes.fill(7);
+  }
+  expect(bytes(prepared.finish([new Uint8Array(64)]))).toEqual(assembled);
   // Nor does what it returns share anything with it.
   expected[0].data[0] = 1;
   expect(prepared.finish([new Uint8Array(64)])[0].data[0]).toBe(0);
