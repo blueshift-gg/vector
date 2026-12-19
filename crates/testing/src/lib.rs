@@ -166,7 +166,7 @@ impl Key for UpdatesKey {
     fn update(&self, _: &Self::Update) -> Result<Vec<u8>, SignError> {
         Ok(vec![])
     }
-    fn updates(&self, updates: &Self::Update) -> Result<Vec<(u16, Vec<u8>)>, SignError> {
+    fn updates(&self, updates: &Self::Update, _: &[u8]) -> Result<Vec<(u16, Vec<u8>)>, SignError> {
         Ok(updates.clone())
     }
     fn signature_len(&self) -> usize {

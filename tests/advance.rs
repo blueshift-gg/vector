@@ -690,6 +690,7 @@ impl vector_signer::Key for Updating {
     fn updates(
         &self,
         updates: &Self::Update,
+        _: &[u8],
     ) -> Result<Vec<(u16, Vec<u8>)>, vector_signer::SignError> {
         Ok(updates.clone())
     }

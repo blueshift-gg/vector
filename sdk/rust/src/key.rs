@@ -52,20 +52,27 @@ pub trait Key {
     /// What a signature named by `update` writes over the start of the
     /// identity, as its verifier checks it. The digest covers it. An error
     /// for an update its verifier refuses: [`prepare`](crate::prepare)
-    /// returns it, before anything is signed.
+    /// returns it, before anything is signed. [`at`](crate::Account::at)
+    /// calls it once, and gives what it returns to [`updates`](Self::updates)
+    /// and [`encode`](Self::encode). It and `updates` are pure in their input:
+    /// the same `update` makes the same bytes.
     fn update(&self, update: &Self::Update) -> Result<Vec<u8>, SignError>;
 
     /// The updates a signature named by `update` writes over the state: each
     /// an offset in it and the bytes there, in order, none over another, all
     /// within [`state_len`](Self::state_len). The digest covers them, and the
-    /// verifier checks the state they make. By default the one
-    /// [`update`](Self::update) makes, over the start of the state, or none
-    /// if it is empty.
-    fn updates(&self, update: &Self::Update) -> Result<Vec<(u16, Vec<u8>)>, SignError> {
-        let bytes = self.update(update)?;
+    /// verifier checks the state they make. `bytes` is what
+    /// [`update`](Self::update) returned for it. By default `bytes` over the
+    /// start of the state, or none if it is empty.
+    fn updates(
+        &self,
+        update: &Self::Update,
+        bytes: &[u8],
+    ) -> Result<Vec<(u16, Vec<u8>)>, SignError> {
+        let _ = update;
         Ok(match bytes.is_empty() {
             true => vec![],
-            false => vec![(0, bytes)],
+            false => vec![(0, bytes.to_vec())],
         })
     }
 
@@ -212,14 +219,19 @@ impl<K: Key> Account<K> {
     where
         K: Send + Sync + 'static,
     {
+        let bytes = self.key.update(&update);
+        let updates = match &bytes {
+            Ok(bytes) => self.key.updates(&update, bytes),
+            Err(_) => Ok(vec![]),
+        };
         Approval {
             key: self.key.clone(),
             address: self.address,
             system_address: self.system_address,
             nonce,
             nonce_account: None,
-            update: self.key.update(&update),
-            updates: self.key.updates(&update),
+            update: bytes,
+            updates,
         }
     }
 }

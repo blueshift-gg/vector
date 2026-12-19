@@ -403,3 +403,42 @@ fn an_identity_len_that_cannot_be_planned_is_an_error() {
         from.migrate(&payer, &key).unwrap_err();
     }
 }
+
+/// A key whose `update` is another each time it is asked: the `Verify` carries
+/// the update its signature was encoded after, as asked once.
+#[test]
+fn a_key_is_asked_its_update_once() {
+    struct Fickle(std::sync::atomic::AtomicU8);
+    impl vector_signer::Key for Fickle {
+        type Update = ();
+        fn verifier(&self) -> Address {
+            ED25519
+        }
+        fn identity(&self) -> Vec<u8> {
+            vec![1; 32]
+        }
+        fn state_len(&self) -> u16 {
+            1
+        }
+        fn update(&self, _: &()) -> Result<Vec<u8>, vector_signer::SignError> {
+            Ok(vec![self
+                .0
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)])
+        }
+        fn signature_len(&self) -> usize {
+            1
+        }
+        // The signature is the update it comes after.
+        fn encode(&self, update: &[u8], _: Vec<u8>) -> Result<Vec<u8>, vector_signer::SignError> {
+            Ok(update.to_vec())
+        }
+    }
+    let account = vector_signer::Account::new(Fickle(0.into()));
+    let signing = account.at(NONCE, ()).sign_with(|_| Ok(vec![]));
+    let executed = execute(&mut [signing], &outer_signer(), &[], &Options::default());
+    // One update, at 0, of 1 byte, then the signature.
+    let [count, 0, 0, 1, 0, update, signature] = executed.unwrap().instructions[0].data[..] else {
+        panic!("not one update of one byte and a signature of one");
+    };
+    assert_eq!((count, update), (1, signature));
+}

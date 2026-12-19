@@ -55,17 +55,20 @@ export interface Key<U = void> {
   /**
    * What a signature named by `update` writes over the start of the identity,
    * as its verifier checks it. The digest covers it. Throws for an update its
-   * verifier refuses: `at` calls it, before anything is signed.
+   * verifier refuses: `at` calls it once, before anything is signed, and
+   * gives what it returns to {@link Key.updates} and {@link Key.encode}. It
+   * and `updates` are pure in their input: the same `update` makes the same
+   * bytes.
    */
   update(update: U): Uint8Array;
   /**
    * The updates a signature named by `update` writes over the state: each an
    * offset in it and the bytes there, in order, none over another, all within
    * {@link Key.stateLength}. The digest covers them, and the verifier checks
-   * the state they make. Without it, the one {@link Key.update} makes, over
-   * the start of the state, or none if it is empty.
+   * the state they make. `bytes` is what {@link Key.update} returned for it.
+   * Without it, `bytes` over the start of the state, or none if it is empty.
    */
-  updates?(update: U): StateUpdate[];
+  updates?(update: U, bytes: Uint8Array): StateUpdate[];
   /** What the private key signs for a transaction's `digest`. */
   message(digest: Uint8Array): Uint8Array;
   /**
@@ -88,7 +91,7 @@ export function verifierKey<U = void>(key: {
   identityLength?: number;
   stateLength?: number;
   update?: (update: U) => Uint8Array;
-  updates?: (update: U) => StateUpdate[];
+  updates?: (update: U, bytes: Uint8Array) => StateUpdate[];
   message?: (digest: Uint8Array) => Uint8Array;
   encode?: (update: Uint8Array, signature: Uint8Array) => Uint8Array;
 }): Key<U> {
@@ -202,7 +205,7 @@ export function vector<U = void>(key: Key<U>, address?: PublicKey): Account<U> {
         nonce,
         update: bytes,
         updates: key.updates
-          ? key.updates(update[0] as U)
+          ? key.updates(update[0] as U, bytes)
           : bytes.length > 0
             ? [{ offset: 0, bytes }]
             : [],
