@@ -152,6 +152,21 @@ test("a one-time key signs last, and nothing that does not check out", async () 
   // Too big for a V1 transaction once every signature is in.
   const big = signer("big", 5, new Uint8Array(4096), 4096)(NONCE);
   await expect(run([once(), big])).rejects.toThrow("over the 4096 of a V1 transaction");
+  // Small enough, but over the 12 signatures of a V1 transaction.
+  const signing = await Promise.all(
+    Array.from({ length: 12 }, async () => signs((await Keypair.generate()).publicKey))
+  );
+  await expect(run([once()], { before: signing })).rejects.toThrow("signatures, over the 12 of a V1 transaction");
+  // Or its 64 instructions.
+  const empty = new TransactionInstruction({ programId: address(9), keys: [], data: new Uint8Array() });
+  await expect(run([once()], { after: Array(63).fill(empty) })).rejects.toThrow("instructions, over the 64 of a V1 transaction");
+  // Or its 64 addresses.
+  const many = new TransactionInstruction({
+    programId: address(9),
+    keys: Array.from({ length: 64 }, (_, i) => ({ pubkey: address(100 + i), isSigner: false, isWritable: false })),
+    data: new Uint8Array(),
+  });
+  await expect(run([once()], { after: [many] })).rejects.toThrow("addresses, over the 64 of a V1 transaction");
   expect(asked).toEqual([]);
 });
 

@@ -224,6 +224,40 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
         error.contains("over the 4096 of a V1 transaction"),
         "{error}"
     );
+    // Small enough, but over the 12 signatures of a V1 transaction.
+    let signs = |signer: Address| {
+        Instruction::new_with_bytes(payer, &[], vec![AccountMeta::new_readonly(signer, true)])
+    };
+    let signing: Vec<Instruction> = (1..=12)
+        .map(|seed| signs(Address::from(key(seed).verifying_key().to_bytes())))
+        .collect();
+    let options = Options {
+        before: &signing,
+        ..Options::default()
+    };
+    let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
+    assert!(error.to_string().contains("signature"), "{error}");
+    // Or its 64 instructions.
+    let options = Options {
+        after: &vec![Instruction::new_with_bytes(payer, &[], vec![]); 63],
+        ..Options::default()
+    };
+    let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
+    assert!(error.to_string().contains("instruction"), "{error}");
+    // Or its 64 addresses.
+    let many = Instruction::new_with_bytes(
+        Address::new_unique(),
+        &[],
+        (0..64)
+            .map(|_| AccountMeta::new_readonly(Address::new_unique(), false))
+            .collect(),
+    );
+    let options = Options {
+        after: &[many],
+        ..Options::default()
+    };
+    let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
+    assert!(error.to_string().contains("address"), "{error}");
     assert!(asked.borrow().is_empty());
 
     // A signature of another length than the digest covers stops the

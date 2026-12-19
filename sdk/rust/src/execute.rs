@@ -20,7 +20,10 @@ use solana_address::{address, Address};
 use solana_hash::Hash;
 use solana_instruction::{AccountMeta, BorrowedAccountMeta, BorrowedInstruction, Instruction};
 use solana_instructions_sysvar::construct_instructions_data;
-use solana_message::v1::{Message, TransactionConfig, MAX_TRANSACTION_SIZE, SIGNATURE_SIZE};
+use solana_message::v1::{
+    Message, TransactionConfig, MAX_ADDRESSES, MAX_HEAP_SIZE, MAX_INSTRUCTIONS, MAX_SIGNATURES,
+    MAX_TRANSACTION_SIZE, SIGNATURE_SIZE,
+};
 
 use vector_interface::{digest_parts, split_verify};
 
@@ -483,14 +486,34 @@ fn signing(ixs: &[Instruction]) -> impl Iterator<Item = &Address> + Clone {
 
 /// Size of `instructions` paid by `fee_payer` as a V1 transaction, with every
 /// limit set and every signature in it: the version byte, the message, then
-/// 64 bytes a signature.
+/// 64 bytes a signature. An error for one over a V1 transaction's other
+/// limits: its signers, instructions and addresses.
 fn v1_size(fee_payer: &Address, instructions: &[Instruction]) -> Result<usize, SignError> {
     let limits = TransactionConfig::empty()
         .with_priority_fee(u64::MAX)
         .with_compute_unit_limit(u32::MAX)
         .with_loaded_accounts_data_size_limit(u32::MAX)
-        .with_heap_size(u32::MAX);
+        .with_heap_size(MAX_HEAP_SIZE);
     let message =
         Message::try_compile_with_config(fee_payer, instructions, Hash::default(), limits)?;
+    // A V1 transaction's other limits, which the runtime checks as it reads
+    // one.
+    for (what, count, most) in [
+        (
+            "signatures",
+            usize::from(message.header.num_required_signatures),
+            MAX_SIGNATURES,
+        ),
+        ("instructions", message.instructions.len(), MAX_INSTRUCTIONS),
+        ("addresses", message.account_keys.len(), MAX_ADDRESSES),
+    ] {
+        if count > usize::from(most) {
+            return Err(format!(
+                "the transaction has {count} {what}, over the {most} of a V1 transaction"
+            )
+            .into());
+        }
+    }
+    message.validate()?;
     Ok(1 + message.size() + SIGNATURE_SIZE * usize::from(message.header.num_required_signatures))
 }

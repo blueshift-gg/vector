@@ -24,6 +24,15 @@ export const MAX_PASSTHROUGH_SIGNERS = 16;
 /** Most bytes of a V1 transaction. */
 const MAX_TRANSACTION_SIZE = 4096;
 
+/** Most signatures of a V1 transaction. */
+const MAX_V1_SIGNATURES = 12;
+
+/** Most instructions of a V1 transaction. */
+const MAX_V1_INSTRUCTIONS = 64;
+
+/** Most addresses of a V1 transaction. */
+const MAX_V1_ADDRESSES = 64;
+
 /** Most accounts of one instruction that the accounts run. */
 const MAX_ACCOUNTS = 64;
 
@@ -301,13 +310,28 @@ function prepareWith(params: PrepareParams) {
       ),
       ...rest,
     ].map(copy);
+  // A V1 transaction's limits, which the runtime checks as it reads one.
+  const over = (what: string, count: number, most: number) =>
+    new Error(`the transaction has ${count} ${what}, over the ${most} of a V1 transaction`);
+  const measured = assemble(verifies.map((verify, i) => verify.data.subarray(updates[i].length)));
+  if (measured.length > MAX_V1_INSTRUCTIONS) {
+    throw over("instructions", measured.length, MAX_V1_INSTRUCTIONS);
+  }
   // Measured with every limit set, so whatever limits it is sent with fit.
-  const size = createV1Transaction({
+  const v1 = createV1Transaction({
     feePayer,
-    instructions: assemble(verifies.map((verify, i) => verify.data.subarray(updates[i].length))),
+    instructions: measured,
     recentBlockhash: PublicKey.default.toBase58(),
     limits: { heapSize: 256 * 1024, priorityFeeLamports: 1n },
-  }).serialize().length;
+  });
+  const { header, staticAccountKeys } = v1.message;
+  for (const [what, count, most] of [
+    ["signatures", header.numRequiredSignatures, MAX_V1_SIGNATURES],
+    ["addresses", staticAccountKeys.length, MAX_V1_ADDRESSES],
+  ] as const) {
+    if (count > most) throw over(what, count, most);
+  }
+  const size = v1.serialize().length;
   if (size > MAX_TRANSACTION_SIZE) {
     throw new Error(`the transaction is ${size} bytes, over the ${MAX_TRANSACTION_SIZE} of a V1 transaction`);
   }
