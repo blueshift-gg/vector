@@ -104,6 +104,10 @@ export interface ExecuteParams {
   /**
    * The last slot the transaction may land in. Without one it never expires:
    * a transaction that fails can then be sent again by anyone.
+   *
+   * One that expires unsent costs a key that changes the signature it made
+   * (XMSS: one leaf), whoever withheld it. A key that signs only once must not
+   * use a finite expiry.
    */
   validUntil?: bigint | number;
 }
