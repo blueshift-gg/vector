@@ -20,9 +20,9 @@ use solana_program_runtime::solana_sbpf::program::BuiltinFunctionDefinition;
 use solana_system_interface::instruction::transfer;
 use vector_signer::{
     create_close_instruction, create_close_nonce_instruction, create_withdraw_instruction, execute,
-    Options, ID as PROGRAM_ID,
+    ID as PROGRAM_ID,
 };
-use vector_testing::outer_signer;
+use vector_testing::{outer_signer, NEVER_EXPIRES};
 
 use crate::common::{account_len, at, build_vector_account, process_transaction, NONCE};
 use crate::keys::{ed25519, ed25519_pubkey, ED25519};
@@ -124,7 +124,7 @@ fn a_program_the_account_signs_for_cannot_call_back_in_as_it() {
             &mut [ed25519(&key).at(NONCE)],
             &outer_signer(),
             &[instruction],
-            &Options::default(),
+            &NEVER_EXPIRES,
         )
         .unwrap();
         process_transaction(&mollusk, &executed.instructions, &accounts, &[])

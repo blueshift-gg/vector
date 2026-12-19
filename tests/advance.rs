@@ -17,7 +17,7 @@ use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, find_vector_pda, Options,
     VectorAccount, VectorError,
 };
-use vector_testing::{outer_signer, AnyKey};
+use vector_testing::{outer_signer, AnyKey, NEVER_EXPIRES};
 
 use crate::common::{
     at, build_vector_account, passthrough, process_transaction, with_state_len, NONCE,
@@ -76,7 +76,7 @@ impl World {
     fn signed(&self, after: &[Instruction]) -> Vec<Instruction> {
         let options = Options {
             after,
-            ..Options::default()
+            ..NEVER_EXPIRES
         };
         self.signed_by(ed25519(&self.key), &options)
     }
@@ -111,7 +111,7 @@ fn a_key_signs_the_prefix_and_never_the_bare_message() {
     });
     let options = Options {
         after: &[close],
-        ..Options::default()
+        ..NEVER_EXPIRES
     };
     let bare = world.signed_by(signer, &options);
     process_transaction(
@@ -169,8 +169,8 @@ fn a_signature_is_good_through_its_valid_until_slot() {
     let world = World::new();
     let options = Options {
         after: &[world.close()],
-        valid_until: Some(5),
-        ..Options::default()
+        valid_until: 5,
+        ..NEVER_EXPIRES
     };
     let transaction = world.signed_by(ed25519(&world.key), &options);
 
@@ -212,7 +212,7 @@ fn advance_refuses_a_signer_with_no_verify_before_it() {
     let before = transfer(&world.receiver, &world.receiver, 0);
     let options = Options {
         before: &[before],
-        ..Options::default()
+        ..NEVER_EXPIRES
     };
     let signed = world.signed_by(ed25519(&world.key), &options);
     let [before, _, advance] = signed.try_into().unwrap();
@@ -275,7 +275,7 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
             &world.identity,
         ),
     )];
-    let mut transaction = world.signed_by(signer, &Options::default());
+    let mut transaction = world.signed_by(signer, &NEVER_EXPIRES);
 
     // By its own verifier, which cannot read the key.
     assert!(matches!(
@@ -296,7 +296,7 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
         Ok(vec![0; 64])
     });
     signer.account = vector_signer::Account::from_address(vector, signer.account.key().clone());
-    let transaction = world.signed_by(signer, &Options::default());
+    let transaction = world.signed_by(signer, &NEVER_EXPIRES);
     let result = process_transaction(
         &mollusk,
         &transaction,
@@ -451,7 +451,7 @@ fn advance_writes_an_update_of_at_most_state_len() {
             &mut [signer.at(NONCE)],
             &outer_signer(),
             &[],
-            &Options::default(),
+            &NEVER_EXPIRES,
         )
         .unwrap()
         .instructions;
@@ -498,7 +498,7 @@ fn a_stateless_verify_is_the_signature_alone() {
         &mut [signer.at(NONCE)],
         &outer_signer(),
         &[],
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .unwrap()
     .instructions;
@@ -512,7 +512,7 @@ fn a_stateless_verify_is_the_signature_alone() {
         &mut [signer.at(NONCE)],
         &outer_signer(),
         &[],
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .is_err());
 }
@@ -542,7 +542,7 @@ fn the_digest_covers_a_verify_but_its_address_and_the_signature() {
         &mut [signer.at(NONCE)],
         &outer_signer(),
         &[],
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .unwrap()
     .instructions;
@@ -598,7 +598,7 @@ fn advance_refuses_a_digest_over_a_program_the_runtime_makes_read_only() {
     }];
     let options = Options {
         after: &after,
-        ..Options::default()
+        ..NEVER_EXPIRES
     };
     let mut transaction = execute(&mut [signer.at(NONCE)], &outer_signer(), &[], &options)
         .unwrap()
@@ -731,7 +731,7 @@ fn advance_refuses_an_account_holding_a_commitment() {
         &mut [signer.at(NONCE)],
         &outer_signer(),
         &[],
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .unwrap()
     .instructions;
@@ -821,7 +821,7 @@ fn advance_writes_each_update_within_the_state() {
             &mut [account.at(NONCE, updates).sign_with(|_| Ok(vec![1; 8]))],
             &outer_signer(),
             &[],
-            &Options::default(),
+            &NEVER_EXPIRES,
         )?
         .instructions;
         let accounts = [(vector, stored), any_signature.clone()];
@@ -887,7 +887,7 @@ fn advance_refuses_every_change_to_signed_updates() {
             .sign_with(|_| Ok(vec![1; 8]))],
         &outer_signer(),
         &[],
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .unwrap()
     .instructions;
@@ -1000,7 +1000,7 @@ fn no_update_writes_past_the_accounts_state() {
             &mut [account.at(NONCE, updates).sign_with(|_| Ok(vec![1; 8]))],
             &outer_signer(),
             &[],
-            &Options::default(),
+            &NEVER_EXPIRES,
         )
         .unwrap()
         .instructions;

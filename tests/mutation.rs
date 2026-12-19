@@ -12,8 +12,8 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_xmss::hazmat::SecretKey;
-use vector_signer::{create_withdraw_instruction, execute, Options, ID as PROGRAM_ID};
-use vector_testing::outer_signer;
+use vector_signer::{create_withdraw_instruction, execute, ID as PROGRAM_ID};
+use vector_testing::{outer_signer, NEVER_EXPIRES};
 
 use crate::common::{at, build_vector_account, process_transaction, with_state_len, NONCE};
 use crate::keys::{ed25519, ed25519_pubkey, xmss_identity, ED25519, XMSS};
@@ -92,7 +92,7 @@ fn any_change_to_a_signed_transaction_fails_and_changes_nothing() {
     let signers = &mut [over_nonce, two.at(NONCE)];
     let withdraw = create_withdraw_instruction(&alice_vector, &receiver, 1_000);
     let payer = outer_signer();
-    let executed = execute(signers, &payer, &[withdraw], &Options::default()).unwrap();
+    let executed = execute(signers, &payer, &[withdraw], &NEVER_EXPIRES).unwrap();
     let (transaction, digest) = (executed.instructions, executed.digest);
 
     let mollusk = at(1);

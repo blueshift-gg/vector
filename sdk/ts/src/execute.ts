@@ -15,12 +15,22 @@
  * not instructions, so no key signs them: whoever sends it sets them, and a
  * program the accounts call can see the compute left.
  */
-import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@solana/web3.js";
+import { Connection, PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@solana/web3.js";
 
 import { PROGRAM_ID, VectorInstruction } from "./account.js";
 import { concatBytes, exactly, fits, isZero, sha256, u16, view } from "./bytes.js";
 import type { Approval, SignBytes, StateUpdate } from "./key.js";
 import { createV1Transaction } from "./transaction.js";
+
+/**
+ * Slots a transaction stays valid for: about two minutes, longer than the 150
+ * a blockhash lasts. Its expiry is the current slot plus this.
+ */
+export const VALID_FOR = 300;
+
+/** The default expiry: the current slot, read through `connection`, plus {@link VALID_FOR}. */
+export const defaultValidUntil = async (connection: Connection) =>
+  BigInt(await connection.getSlot()) + BigInt(VALID_FOR);
 
 /** Most accounts that sign the instructions: the runtime's limit on signers of one call. */
 export const MAX_PASSTHROUGH_SIGNERS = 16;
@@ -102,14 +112,16 @@ export interface ExecuteParams {
   /** Instructions after the accounts have acted, that none of them signs. */
   after?: TransactionInstruction[];
   /**
-   * The last slot the transaction may land in. Without one it never expires:
-   * a transaction that fails can then be sent again by anyone.
+   * The last slot the transaction may land in. By default the current slot
+   * plus {@link VALID_FOR}, which {@link defaultValidUntil} reads; any other
+   * value overrides it. `2n ** 64n - 1n` never expires: a transaction that
+   * fails can then be sent again by anyone.
    *
    * One that expires unsent costs a key that changes the signature it made
    * (XMSS: one leaf), whoever withheld it. A key that signs only once must not
    * use a finite expiry.
    */
-  validUntil?: bigint | number;
+  validUntil: bigint | number;
 }
 
 /** A transaction that waits for its signatures. */
@@ -169,6 +181,12 @@ export async function execute(params: ExecuteParams): Promise<Executed> {
   }
   return { instructions: prepared.assemble(signatures), digest: prepared.digest };
 }
+
+/**
+ * {@link execute} with nothing to run: it only moves the signers' nonces, so
+ * whatever was signed at them can no longer land.
+ */
+export const cancel = (params: Omit<ExecuteParams, "instructions">) => execute({ ...params, instructions: [] });
 
 /**
  * {@link execute} without the signing, for keys that are not all here.
@@ -253,7 +271,7 @@ function prepareWith(params: PrepareParams) {
       throw new Error(`${pubkey.toBase58()} is off the curve: no key signs a transaction for it`);
     }
   }
-  const validUntil = fits(64, params.validUntil ?? 2n ** 64n - 1n, "validUntil");
+  const validUntil = fits(64, params.validUntil, "validUntil");
 
   // The advance: each vector account and its nonce account, if it signs over
   // one, and then the sysvar. Its data is the expiry, `u64::MAX` for none.

@@ -95,6 +95,13 @@ impl Key for AnyKey {
     }
 }
 
+/// Options of a transaction that never expires, with nothing before or after.
+pub const NEVER_EXPIRES: Options = Options {
+    before: &[],
+    after: &[],
+    valid_until: u64::MAX,
+};
+
 /// A new address on the curve, which a key signs a transaction for: the fee
 /// payer's, or a signer's outside the Passthrough. `execute` refuses one off
 /// it.
@@ -108,7 +115,7 @@ pub fn outer_signer() -> Address {
 /// change before they sign it: pass it as one of [`Options::after`].
 pub fn passthrough(signers: &mut [Signing], instructions: &[Instruction]) -> Instruction {
     let payer = outer_signer();
-    let executed = execute(signers, &payer, instructions, &Options::default()).unwrap();
+    let executed = execute(signers, &payer, instructions, &NEVER_EXPIRES).unwrap();
     executed.instructions.into_iter().last().unwrap()
 }
 
@@ -136,7 +143,7 @@ pub fn unsigned(
         &[Vector::new(key).at(nonce, update.to_vec())],
         &payer,
         instructions,
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .unwrap()
 }
@@ -200,7 +207,7 @@ pub fn unsigned_updates(
         &[Vector::new(key).at(nonce, updates.to_vec())],
         &payer,
         instructions,
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .unwrap()
 }
@@ -407,7 +414,7 @@ where
     fn execute(&mut self, instructions: &[Instruction], after: &[Instruction]) -> Executed {
         let options = Options {
             after,
-            ..Options::default()
+            ..NEVER_EXPIRES
         };
         let payer = outer_signer();
         let approval = (self.signer().at(NONCE, self.update.clone())).sign_with(&mut self.sign);
@@ -783,7 +790,7 @@ pub fn sdk_fixture<K: Key + Send + Sync + 'static>(
     let fee_payer = Address::new_from_array([2; 32]);
     let account = Vector::new(key(&public_key));
     let approval = account.at(NONCE, update);
-    let prepared = prepare(&[approval], &fee_payer, &[], &Options::default()).unwrap();
+    let prepared = prepare(&[approval], &fee_payer, &[], &NEVER_EXPIRES).unwrap();
     let (digest, message) = (prepared.digest, prepared.messages[0].clone());
     let signature = sign(&message).unwrap();
     let instructions = prepared.finish(&[&signature]).unwrap();

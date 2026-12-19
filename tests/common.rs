@@ -39,7 +39,7 @@ pub fn at(slot: u64) -> Mollusk {
 pub fn advance(signers: &mut [Signing], after: &[Instruction]) -> Executed {
     let options = Options {
         after,
-        ..Options::default()
+        ..NEVER_EXPIRES
     };
     execute(signers, &outer_signer(), &[], &options).unwrap()
 }

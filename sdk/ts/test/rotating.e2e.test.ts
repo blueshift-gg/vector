@@ -19,7 +19,7 @@ import {
   type SignBytes,
 } from "../src/index.js";
 import { XmssError, parseXmssIdentity, xmss, xmssIdentity } from "./schemes/xmss.js";
-import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
+import { RPC_URL, WS_URL, FEE_PAYER_SEED, NEVER_EXPIRES, sendTx } from "./helpers.js";
 
 const fill = (bytes: Uint8Array) => {
   crypto.getRandomValues(bytes);
@@ -78,6 +78,7 @@ describe("vector-rotating", () => {
     const { instructions: all, digest } = await execute({
       signers: [{ ...vector.at(nonce, update), sign }],
       feePayer: feePayer.publicKey,
+      validUntil: NEVER_EXPIRES,
       instructions,
     });
     await sendTx(connection, all, [feePayer]);

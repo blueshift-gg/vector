@@ -9,7 +9,7 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use vector_signer::{create_withdraw_instruction, execute, find_vector_pda, Options, VectorError};
-use vector_testing::outer_signer;
+use vector_testing::{outer_signer, NEVER_EXPIRES};
 
 use crate::common::{
     advance, build_vector_account, expected_advanced_data, mollusk, passthrough,
@@ -77,8 +77,8 @@ impl World {
         ];
         let options = Options {
             after: &after,
-            valid_until: Some(valid_until),
-            ..Options::default()
+            valid_until,
+            ..NEVER_EXPIRES
         };
         let signers = &mut [alice.at(NONCE), bob.at(NONCE)];
         let executed = execute(signers, &outer_signer(), &[], &options).unwrap();

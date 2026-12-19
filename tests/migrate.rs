@@ -25,7 +25,7 @@ use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, signed, signed_hash, Options,
     VectorAccount, VectorError,
 };
-use vector_testing::{outer_signer, AnyKey};
+use vector_testing::{outer_signer, AnyKey, NEVER_EXPIRES};
 
 use crate::common::{at, build_vector_account, process_transaction, stored, with_state_len, NONCE};
 use crate::keys::{
@@ -186,7 +186,7 @@ impl World {
     ) -> Vec<Instruction> {
         let options = Options {
             after,
-            ..Options::default()
+            ..NEVER_EXPIRES
         };
         execute(
             &mut [signer.at(self.nonce())],

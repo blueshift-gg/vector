@@ -210,6 +210,17 @@ impl VectorAccount {
     }
 }
 
+/// The header of the vector account `vector`, read through `rpc`: its `nonce`
+/// is what [`Account::at`](crate::Account::at) signs at. An error for an
+/// account that is not there, not the program's, or not finished.
+#[cfg(feature = "rpc")]
+pub async fn fetch_vector_account(
+    rpc: &solana_rpc_client::nonblocking::rpc_client::RpcClient,
+    vector: &Address,
+) -> Result<VectorAccount, crate::SignError> {
+    Ok(*VectorAccount::load(&fetch_owned(rpc, vector).await?)?)
+}
+
 /// A nonce kept in an account of its own, apart from its vector account. A
 /// vector can have any number of them. Each is a hash chain of its own, so
 /// transactions signed over different nonce accounts land in any order. The
@@ -292,4 +303,33 @@ impl NonceAccount {
         // `NonceAccount`.
         Ok(unsafe { &mut *(bytes.as_mut_ptr().cast::<Self>()) })
     }
+}
+
+/// The nonce account `nonce_account`, read through `rpc`: its `nonce` is what
+/// a vector signs at over it. An error for an account that is not there, not
+/// the program's, or not initialized.
+#[cfg(feature = "rpc")]
+pub async fn fetch_nonce_account(
+    rpc: &solana_rpc_client::nonblocking::rpc_client::RpcClient,
+    nonce_account: &Address,
+) -> Result<NonceAccount, crate::SignError> {
+    let account = *NonceAccount::load_unchecked(&fetch_owned(rpc, nonce_account).await?)?;
+    if account.nonce == [0; 32] {
+        return Err(format!("{nonce_account}: the nonce account is not initialized").into());
+    }
+    Ok(account)
+}
+
+/// The data of the program's account at `address`: anyone can write what they
+/// like in another's.
+#[cfg(feature = "rpc")]
+async fn fetch_owned(
+    rpc: &solana_rpc_client::nonblocking::rpc_client::RpcClient,
+    address: &Address,
+) -> Result<Vec<u8>, crate::SignError> {
+    let account = rpc.get_account(address).await?;
+    if account.owner != crate::ID {
+        return Err(format!("{address} is not an account of the Vector program").into());
+    }
+    Ok(account.data)
 }

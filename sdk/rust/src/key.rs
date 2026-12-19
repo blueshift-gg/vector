@@ -68,10 +68,9 @@ pub trait Key {
     /// start of the state, or none if it is empty.
     fn updates(
         &self,
-        update: &Self::Update,
+        _update: &Self::Update,
         bytes: &[u8],
     ) -> Result<Vec<(u16, Vec<u8>)>, SignError> {
-        let _ = update;
         Ok(match bytes.is_empty() {
             true => vec![],
             false => vec![(0, bytes.to_vec())],

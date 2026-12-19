@@ -183,6 +183,10 @@ fn the_program_fixture_is_the_programs() {
         ("nonceAccountLen", NonceAccount::LEN),
         ("maxDataIncrease", MAX_PERMITTED_DATA_INCREASE),
         ("maxPassthroughSigners", MAX_PASSTHROUGH_SIGNERS),
+        (
+            "maxAccountLen",
+            solana_system_interface::MAX_PERMITTED_DATA_LENGTH as usize,
+        ),
     ]
     .map(|(name, number)| format!(r#"  "{name}": {number}"#))
     .join(",\n");

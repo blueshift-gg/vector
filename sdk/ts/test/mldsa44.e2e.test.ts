@@ -26,6 +26,7 @@ import {
   mldsa44Key,
   sendTx,
   type Signer,
+  NEVER_EXPIRES,
 } from "./helpers.js";
 
 // Deterministic, so the addresses are stable against a fresh validator.
@@ -43,7 +44,7 @@ describe("vector-mldsa44", () => {
   const nonceOf = async (signer: Signer) =>
     (await fetchVectorAccount(connection, signer.address)).nonce;
   const signed = (signers: SigningApproval[], instructions: TransactionInstruction[] = []) =>
-    execute({ signers, feePayer: feePayer.publicKey, instructions });
+    execute({ signers, feePayer: feePayer.publicKey, validUntil: NEVER_EXPIRES, instructions });
 
   beforeAll(async () => {
     connection = new Connection(RPC_URL, { commitment: "confirmed", wsEndpoint: WS_URL });
@@ -198,6 +199,7 @@ describe("vector-mldsa44", () => {
     const { instructions } = await execute({
       signers: [approve(ED, await nonceOf(ED))],
       feePayer: feePayer.publicKey,
+      validUntil: NEVER_EXPIRES,
       instructions: [first],
       after,
     });

@@ -35,7 +35,7 @@ use vector_signer::{
     create_withdraw_instruction, find_system_pda, find_vector_pda, prepare, signed,
     Account as Vector, Approval, Options, Prepared, VectorAccount, ID as PROGRAM_ID,
 };
-use vector_testing::AnyKey;
+use vector_testing::{AnyKey, NEVER_EXPIRES};
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
 /// The Falcon-512 key the fixture signs with. `pqcrypto-falcon` draws keys and
@@ -134,8 +134,8 @@ impl Setup {
         approvals[0].nonce_account = Some((self.nonce_account, self.nonce_account_nonce));
         let withdraw = create_withdraw_instruction(&vector, &self.fee_payer, 1_000);
         let options = Options {
-            valid_until: Some(VALID_UNTIL),
-            ..Options::default()
+            valid_until: VALID_UNTIL,
+            ..NEVER_EXPIRES
         };
         prepare(&approvals, &self.fee_payer, &[withdraw], &options).unwrap()
     }
@@ -152,7 +152,7 @@ impl Setup {
         let alone = |signer: &Signer| {
             let options = Options {
                 after: std::slice::from_ref(passthrough),
-                ..Options::default()
+                ..NEVER_EXPIRES
             };
             let prepared = prepare(&[signer.at()], &self.fee_payer, &[], &options);
             prepared.unwrap().digest

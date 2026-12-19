@@ -13,7 +13,7 @@ use solana_system_interface::instruction::{allocate, assign, create_account, tra
 use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, Options, VectorError,
 };
-use vector_testing::outer_signer;
+use vector_testing::{outer_signer, NEVER_EXPIRES};
 
 use crate::common::{
     account_len, at, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
@@ -75,7 +75,7 @@ impl World {
         let options = Options {
             before,
             after,
-            valid_until: None,
+            ..NEVER_EXPIRES
         };
         let mut signer = ed25519(&self.key);
         let signers = &mut [signer.at(NONCE)];

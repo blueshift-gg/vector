@@ -16,8 +16,10 @@ use solana_sdk_ids::{
     zk_token_proof_program,
 };
 use solana_system_interface::instruction::transfer;
-use vector_signer::{create_withdraw_instruction, execute, prepare, Approval, Options, Signing};
-use vector_testing::{outer_signer, AnyKey};
+use vector_signer::{
+    cancel, create_withdraw_instruction, execute, prepare, Approval, Options, Signing,
+};
+use vector_testing::{outer_signer, AnyKey, NEVER_EXPIRES};
 
 use crate::common::{build_vector_account, mollusk, process_transaction, NONCE};
 use crate::keys::{ed25519, ed25519_pubkey, ED25519};
@@ -77,7 +79,7 @@ fn accounts_act_by_either_address_and_in_a_chain() {
         &Options {
             before: &[transfer(&payer, &receiver, 8_000_000)],
             after: &[transfer(&payer, &receiver, 16_000_000)],
-            valid_until: Some(u64::MAX - 1),
+            valid_until: u64::MAX - 1,
         },
     )
     .unwrap();
@@ -85,7 +87,7 @@ fn accounts_act_by_either_address_and_in_a_chain() {
         &mut [two.at(first.digest)],
         &payer,
         &instructions[2..],
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .unwrap();
 
@@ -99,18 +101,13 @@ fn accounts_act_by_either_address_and_in_a_chain() {
     send(&mollusk, &second.instructions, &world, &landed(35_000_000));
 }
 
-/// With nothing to run it only moves the nonce.
+/// With nothing to run it only moves the nonce: a cancel.
 #[test]
 fn nothing_to_run_moves_the_nonce() {
     let mut one = ed25519(&key(1));
     let world = accounts(&key(1));
-    let cancel = execute(
-        &mut [one.at(NONCE)],
-        &outer_signer(),
-        &[],
-        &Options::default(),
-    )
-    .unwrap();
+    let payer = outer_signer();
+    let cancel = cancel(&mut [one.at(NONCE)], &payer, &NEVER_EXPIRES).unwrap();
     assert_eq!(cancel.instructions.len(), 2);
     let world = send(
         &mollusk(),
@@ -150,7 +147,7 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     };
     let payer = outer_signer();
     let run = |signers: &mut [Signing], instructions: &[Instruction]| {
-        execute(signers, &payer, instructions, &Options::default())
+        execute(signers, &payer, instructions, &NEVER_EXPIRES)
             .map(|_| ())
             .map_err(|error| error.to_string())
     };
@@ -165,46 +162,100 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     run(&mut [once.at(NONCE), refuses.at(NONCE)], &[]).unwrap_err();
     assert_eq!(*asked.borrow(), ["refuses"]);
 
+    // An account at a nonce account that is not finished; the rest of what
+    // is refused before any key signs is `fixtures/preflight.json`'s.
     asked.borrow_mut().clear();
-    let foreign = transfer(&payer, &payer, 1);
-    run(&mut [once.at(NONCE)], &[foreign]).unwrap_err();
-    run(&mut [], &[]).unwrap_err();
-    // Listed twice, or at the nonce of an account that is not finished.
-    let mut same = fake("once", true, false);
-    run(&mut [once.at(NONCE), same.at(NONCE)], &[]).unwrap_err();
-    run(&mut [once.at([0; 32])], &[]).unwrap_err();
     let mut unfinished = once.at(NONCE);
     unfinished.approval.nonce_account = Some((payer, [0; 32]));
     run(&mut [unfinished], &[]).unwrap_err();
-    // A program the transaction runs, asked writable.
-    let program = Address::new_unique();
-    let after = [Instruction::new_with_bytes(
-        program,
-        &[],
-        vec![AccountMeta::new(program, false)],
-    )];
-    let options = Options {
-        after: &after,
-        ..Options::default()
+    // Over the 12 signatures of a V1 transaction, each address on the curve.
+    let signs = |signer: Address| {
+        Instruction::new_with_bytes(payer, &[], vec![AccountMeta::new_readonly(signer, true)])
     };
-    execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
-    // Unless the upgradeable loader is in the transaction: then it stays
-    // writable.
-    let upgradeable = [Instruction::new_with_bytes(
-        program,
-        &[],
-        vec![
-            AccountMeta::new(program, false),
-            AccountMeta::new_readonly(bpf_loader_upgradeable::ID, false),
-        ],
-    )];
+    let signing: Vec<Instruction> = (1..=12)
+        .map(|seed| signs(Address::from(key(seed).verifying_key().to_bytes())))
+        .collect();
     let options = Options {
-        after: &upgradeable,
-        ..Options::default()
+        before: &signing,
+        ..NEVER_EXPIRES
     };
-    prepare(&[once.at(NONCE).approval], &payer, &[], &options).unwrap();
-    // A sysvar or a builtin program asked writable: agave's reserved accounts,
-    // which `fixtures/reserved.json` holds for the TypeScript SDK's test.
+    let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
+    assert!(
+        error.to_string().contains("signatures, over the 12"),
+        "{error}"
+    );
+    // Or its 64 addresses.
+    let many = Instruction::new_with_bytes(
+        Address::new_unique(),
+        &[],
+        (0..64)
+            .map(|_| AccountMeta::new_readonly(Address::new_unique(), false))
+            .collect(),
+    );
+    let options = Options {
+        after: &[many],
+        ..NEVER_EXPIRES
+    };
+    let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
+    assert!(
+        error.to_string().contains("addresses, over the 64"),
+        "{error}"
+    );
+    assert!(asked.borrow().is_empty());
+
+    // A signature of another length than the digest covers stops the
+    // signing before the one-time key.
+    let mut short = Owner::new(AnyKey::new(ED25519, b"short", 64), |_| {
+        asked.borrow_mut().push("short");
+        Ok(vec![0; 63])
+    });
+    run(&mut [once.at(NONCE), short.at(NONCE)], &[]).unwrap_err();
+    assert_eq!(*asked.borrow(), ["short"]);
+}
+
+/// Two keys on two machines: each prepares the transaction, with a signer for
+/// the other's key that cannot sign, and one of them puts both signatures in.
+#[test]
+fn keys_on_separate_machines_sign_one_transaction() {
+    let absent = |seed| {
+        Owner::new(
+            AnyKey::new(ED25519, &ed25519_pubkey(&key(seed)), 64),
+            |_| unreachable!(),
+        )
+    };
+    let (payer, receiver) = (outer_signer(), Address::new_unique());
+    let (mut one, mut two) = (ed25519(&key(1)), ed25519(&key(2)));
+    let withdraw = [create_withdraw_instruction(
+        &one.account.address(),
+        &receiver,
+        1,
+    )];
+    let prepared =
+        |signers: &[Approval]| prepare(signers, &payer, &withdraw, &NEVER_EXPIRES).unwrap();
+
+    let first = prepared(&[one.at(NONCE).approval, absent(2).at(NONCE).approval]);
+    let second = prepared(&[absent(1).at(NONCE).approval, two.at(NONCE).approval]);
+    assert_eq!(first.digest, second.digest);
+    let signatures = [
+        one.sign(&first.digest).unwrap(),
+        two.sign(&second.digest).unwrap(),
+    ];
+    first.clone().finish(&signatures[..1]).unwrap_err();
+    let mut world = [accounts(&key(1)), accounts(&key(2))].concat();
+    world.push((receiver, Account::new(FUNDS, 0, &Address::default())));
+    send(
+        &mollusk(),
+        &first.finish(&signatures).unwrap(),
+        &world,
+        &[Check::success()],
+    );
+}
+
+/// `fixtures/reserved.json`, which the TypeScript SDK checks too: agave's
+/// reserved accounts, the sysvars and builtin programs, each refused writable
+/// before any key signs.
+#[test]
+fn reserved_is_the_fixtures() {
     let reserved = [
         address_lookup_table::ID,
         bpf_loader::ID,
@@ -246,15 +297,17 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     .unwrap();
     let listed = reserved.map(|address| format!(r#"  "{address}""#));
     assert_eq!(fixture, format!("[\n{}\n]\n", listed.join(",\n")));
+    let payer = outer_signer();
+    let mut once = Owner::new(AnyKey::new(ED25519, b"once", 64), |_| unreachable!());
     for reserved in reserved {
         let after = [Instruction::new_with_bytes(
-            program,
+            Address::new_unique(),
             &[],
             vec![AccountMeta::new(reserved, false)],
         )];
         let options = Options {
             after: &after,
-            ..Options::default()
+            ..NEVER_EXPIRES
         };
         let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
         assert!(
@@ -262,191 +315,65 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
             "{reserved}: {error}"
         );
     }
-    // A nonce account for two signers, or that is another signer's vector.
-    for nonce in [payer, often.account.address()] {
-        let [mut first, mut second] = [once.at(NONCE), often.at(NONCE)];
-        first.approval.nonce_account = Some((nonce, NONCE));
-        if nonce == payer {
-            second.approval.nonce_account = Some((nonce, NONCE));
-        }
-        run(&mut [first, second], &[]).unwrap_err();
-    }
-    // An address off the curve, which no key signs a transaction for, as the
-    // fee payer or a signer of an instruction before or after: a vector or
-    // system address, which signs only in the Passthrough, or another PDA.
-    let (vector, system) = (once.account.address(), once.account.system_address());
-    let pda = Address::find_program_address(&[], &payer).0;
-    for (address, error) in [
-        (vector, "Passthrough"),
-        (system, "Passthrough"),
-        (pda, "off the curve"),
-    ] {
-        let refused = execute(&mut [once.at(NONCE)], &address, &[], &Options::default());
-        assert!(
-            refused.unwrap_err().to_string().contains(error),
-            "{address}"
-        );
-        let signs = [transfer(&address, &payer, 1)];
-        for options in [
-            Options {
-                before: &signs,
-                ..Options::default()
-            },
-            Options {
-                after: &signs,
-                ..Options::default()
-            },
-        ] {
-            let refused = execute(&mut [once.at(NONCE)], &payer, &[], &options);
-            assert!(
-                refused.unwrap_err().to_string().contains(error),
-                "{address}"
-            );
-        }
-    }
-    // What the accounts run: a signer that is not an acting vector, or its
-    // system address, signs the transaction itself.
-    for address in [often.account.address(), pda] {
-        let signers = vec![
-            AccountMeta::new_readonly(vector, true),
-            AccountMeta::new_readonly(address, true),
-        ];
-        let inner = Instruction::new_with_bytes(program, &[], signers);
-        let refused = run(&mut [once.at(NONCE)], &[inner]);
-        assert!(refused.unwrap_err().contains("off the curve"), "{address}");
-    }
-    assert!(asked.borrow().is_empty());
-
-    // Too big for a V1 transaction once every signature is in.
-    let mut big = Owner::new(AnyKey::new(ED25519, b"big", 4_096), |_| unreachable!());
-    let error = run(&mut [once.at(NONCE), big.at(NONCE)], &[]).unwrap_err();
-    assert!(
-        error.contains("over the 4096 of a V1 transaction"),
-        "{error}"
-    );
-    // Small enough, but over the 12 signatures of a V1 transaction.
-    let signs = |signer: Address| {
-        Instruction::new_with_bytes(payer, &[], vec![AccountMeta::new_readonly(signer, true)])
-    };
-    let signing: Vec<Instruction> = (1..=12)
-        .map(|seed| signs(Address::from(key(seed).verifying_key().to_bytes())))
-        .collect();
-    let options = Options {
-        before: &signing,
-        ..Options::default()
-    };
-    let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
-    assert!(error.to_string().contains("signature"), "{error}");
-    // Or its 64 instructions.
-    let options = Options {
-        after: &vec![Instruction::new_with_bytes(payer, &[], vec![]); 63],
-        ..Options::default()
-    };
-    let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
-    assert!(error.to_string().contains("instruction"), "{error}");
-    // Or its 64 addresses.
-    let many = Instruction::new_with_bytes(
-        Address::new_unique(),
-        &[],
-        (0..64)
-            .map(|_| AccountMeta::new_readonly(Address::new_unique(), false))
-            .collect(),
-    );
-    let options = Options {
-        after: &[many],
-        ..Options::default()
-    };
-    let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
-    assert!(error.to_string().contains("address"), "{error}");
-    // Small enough, but an instruction would start past 64 KiB of the sysvar.
-    let wide = Instruction::new_with_bytes(
-        payer,
-        &[],
-        vec![AccountMeta::new_readonly(payer, false); 64],
-    );
-    let options = Options {
-        after: &vec![wide; 32],
-        ..Options::default()
-    };
-    let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
-    assert!(error.to_string().contains("past 64 KiB"), "{error}");
-    // The audit's case: nine transfers of 250 accounts each, every one of
-    // them the fee payer's.
-    let mut padded = transfer(&payer, &payer, 0);
-    padded
-        .accounts
-        .resize(250, AccountMeta::new_readonly(payer, false));
-    let options = Options {
-        after: &vec![padded; 9],
-        ..Options::default()
-    };
-    let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
-    assert!(error.to_string().contains("past 64 KiB"), "{error}");
-    assert!(asked.borrow().is_empty());
-
-    // A signature of another length than the digest covers stops the
-    // signing before the one-time key.
-    let mut short = Owner::new(AnyKey::new(ED25519, b"short", 64), |_| {
-        asked.borrow_mut().push("short");
-        Ok(vec![0; 63])
-    });
-    run(&mut [once.at(NONCE), short.at(NONCE)], &[]).unwrap_err();
-    assert_eq!(*asked.borrow(), ["short"]);
-}
-
-/// Two keys on two machines: each prepares the transaction, with a signer for
-/// the other's key that cannot sign, and one of them puts both signatures in.
-#[test]
-fn keys_on_separate_machines_sign_one_transaction() {
-    let absent = |seed| {
-        Owner::new(
-            AnyKey::new(ED25519, &ed25519_pubkey(&key(seed)), 64),
-            |_| unreachable!(),
-        )
-    };
-    let (payer, receiver) = (outer_signer(), Address::new_unique());
-    let (mut one, mut two) = (ed25519(&key(1)), ed25519(&key(2)));
-    let withdraw = [create_withdraw_instruction(
-        &one.account.address(),
-        &receiver,
-        1,
-    )];
-    let prepared =
-        |signers: &[Approval]| prepare(signers, &payer, &withdraw, &Options::default()).unwrap();
-
-    let first = prepared(&[one.at(NONCE).approval, absent(2).at(NONCE).approval]);
-    let second = prepared(&[absent(1).at(NONCE).approval, two.at(NONCE).approval]);
-    assert_eq!(first.digest, second.digest);
-    let signatures = [
-        one.sign(&first.digest).unwrap(),
-        two.sign(&second.digest).unwrap(),
-    ];
-    first.clone().finish(&signatures[..1]).unwrap_err();
-    let mut world = [accounts(&key(1)), accounts(&key(2))].concat();
-    world.push((receiver, Account::new(FUNDS, 0, &Address::default())));
-    send(
-        &mollusk(),
-        &first.finish(&signatures).unwrap(),
-        &world,
-        &[Check::success()],
-    );
 }
 
 /// `fixtures/preflight.json`, which the TypeScript SDK runs too: what is
 /// refused before any key signs, and the most that is not.
 #[test]
 fn preflight_is_the_fixtures() {
+    use serde_json::Value;
     const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/preflight.json");
-    let fixture: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(FILE).unwrap()).unwrap();
-    let address = |value: &serde_json::Value| value.as_str().unwrap().parse::<Address>().unwrap();
-    let (fee_payer, verifier) = (address(&fixture["feePayer"]), address(&fixture["verifier"]));
+    let fixture: Value = serde_json::from_str(&std::fs::read_to_string(FILE).unwrap()).unwrap();
+    let hex = |hex: &str| -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let verifier: Address = fixture["verifier"].as_str().unwrap().parse().unwrap();
     for case in fixture["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let signature_len = case["signatureLength"].as_u64().unwrap() as usize;
-        let nonce = case["nonce"].as_str().map_or([0xff; 32], |hex| {
-            core::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
-        });
+        let account = |byte: u8| {
+            vector_signer::Account::new(AnyKey {
+                verifier,
+                identity: vec![byte; 32],
+                identity_len: 32,
+                signature_len,
+                state_len: 0,
+            })
+        };
+        let address = |value: &Value| match value.as_str().unwrap().split_once(' ') {
+            Some(("vector", i)) => account(i.parse::<u8>().unwrap() + 1).address(),
+            Some(("system", i)) => account(i.parse::<u8>().unwrap() + 1).system_address(),
+            _ if value == "feePayer" => fixture["feePayer"].as_str().unwrap().parse().unwrap(),
+            _ => value.as_str().unwrap().parse().unwrap(),
+        };
+        let count = |value: &Value| value.as_u64().unwrap_or(1) as usize;
+        let instructions = |field: &str| -> Vec<Instruction> {
+            let ixs = case[field].as_array().into_iter().flatten();
+            ixs.flat_map(|ix| {
+                let metas = ix["accounts"].as_array().into_iter().flatten();
+                let accounts = metas.flat_map(|meta| {
+                    let flags = meta[1].as_str().unwrap();
+                    let account = AccountMeta {
+                        pubkey: address(&meta[0]),
+                        is_signer: flags.contains('s'),
+                        is_writable: flags.contains('w'),
+                    };
+                    vec![account; count(&meta[2])]
+                });
+                let data = ix["data"].as_str().map_or(vec![], hex);
+                vec![
+                    Instruction::new_with_bytes(address(&ix["program"]), &data, accounts.collect());
+                    count(&ix["times"])
+                ]
+            })
+            .collect()
+        };
+        let nonce = case["nonce"]
+            .as_str()
+            .map_or([0xff; 32], |nonce| hex(nonce).try_into().unwrap());
         let signed = RefCell::new(0);
         let mut signers: Vec<Signing> = (0..case["signers"].as_u64().unwrap() as u8)
             .map(|i| {
@@ -455,23 +382,31 @@ fn preflight_is_the_fixtures() {
                 } else {
                     i + 1
                 };
-                let key = vector_testing::AnyKey {
-                    verifier,
-                    identity: vec![byte; 32],
-                    identity_len: 32,
-                    signature_len,
-                    state_len: 0,
-                };
                 let signed = &signed;
-                vector_signer::Account::new(key)
-                    .at(nonce, vec![])
-                    .sign_with(move |_| {
-                        *signed.borrow_mut() += 1;
-                        Ok(vec![0; signature_len])
-                    })
+                let mut signing = account(byte).at(nonce, vec![]).sign_with(move |_| {
+                    *signed.borrow_mut() += 1;
+                    Ok(vec![0; signature_len])
+                });
+                let over = &case["nonceAccounts"][usize::from(i)];
+                if !over.is_null() {
+                    signing.approval.nonce_account = Some((address(over), nonce));
+                }
+                signing
             })
             .collect();
-        let result = execute(&mut signers, &fee_payer, &[], &Options::default());
+        let fee_payer = address(case.get("feePayer").unwrap_or(&"feePayer".into()));
+        let (before, after) = (instructions("before"), instructions("after"));
+        let options = Options {
+            before: &before,
+            after: &after,
+            ..NEVER_EXPIRES
+        };
+        let result = execute(
+            &mut signers,
+            &fee_payer,
+            &instructions("instructions"),
+            &options,
+        );
         match case["error"].as_str() {
             None => assert!(result.is_ok(), "{name}: {:?}", result.err()),
             Some(error) => {
@@ -491,7 +426,14 @@ fn preflight_is_the_fixtures() {
 #[test]
 fn an_identity_len_that_cannot_be_planned_is_an_error() {
     let payer = outer_signer();
-    for identity_len in [31, 10 * 1024 * 1024] {
+    let most = solana_system_interface::MAX_PERMITTED_DATA_LENGTH as usize
+        - vector_signer::VectorAccount::HEADER_LEN;
+    let key = AnyKey {
+        identity_len: most,
+        ..AnyKey::new(ED25519, &[1; 32], 64)
+    };
+    vector_signer::Account::new(key).initialize(&payer).unwrap();
+    for identity_len in [31, most + 1] {
         let key = AnyKey {
             identity_len,
             ..AnyKey::new(ED25519, &[1; 32], 64)
@@ -535,7 +477,7 @@ fn a_key_is_asked_its_update_once() {
     }
     let account = vector_signer::Account::new(Fickle(0.into()));
     let signing = account.at(NONCE, ()).sign_with(|_| Ok(vec![]));
-    let executed = execute(&mut [signing], &outer_signer(), &[], &Options::default());
+    let executed = execute(&mut [signing], &outer_signer(), &[], &NEVER_EXPIRES);
     // One update, at 0, of 1 byte, then the signature.
     let [count, 0, 0, 1, 0, update, signature] = executed.unwrap().instructions[0].data[..] else {
         panic!("not one update of one byte and a signature of one");
@@ -575,7 +517,7 @@ fn a_verify_carries_the_accounts_its_key_asks_for() {
         let signing = account
             .at(NONCE, vec![])
             .sign_with(|m| one.sign(m.try_into()?));
-        execute(&mut [signing], &outer_signer(), &[], &Options::default()).unwrap()
+        execute(&mut [signing], &outer_signer(), &[], &NEVER_EXPIRES).unwrap()
     };
     let extra = Address::new_unique();
     let executed = signed(extra, &mut one);

@@ -81,19 +81,34 @@ const RESERVED: [Address; 31] = [
 const MAX_ACCOUNTS: usize = pinocchio::cpi::MAX_STATIC_CPI_ACCOUNTS;
 
 /// What else a transaction holds. All of it is signed.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Options<'i> {
     /// Instructions before the signatures, that no vector account signs.
     pub before: &'i [Instruction],
     /// Instructions after the accounts have acted, that none of them signs.
     pub after: &'i [Instruction],
-    /// The last slot the transaction may land in. `None` never expires: a
+    /// The last slot the transaction may land in. By default the current slot
+    /// plus [`VALID_FOR`], which `default_valid_until` reads (the `rpc`
+    /// feature); any other value overrides it. `u64::MAX` never expires: a
     /// transaction that fails can then be sent again by anyone.
     ///
     /// One that expires unsent costs a key that changes the signature it made
     /// (XMSS: one leaf), whoever withheld it. A key that signs only once must
     /// not use a finite expiry.
-    pub valid_until: Option<u64>,
+    pub valid_until: u64,
+}
+
+/// Slots a transaction stays valid for: about two minutes, longer than the
+/// 150 a blockhash lasts. Its expiry is the current slot plus this.
+pub const VALID_FOR: u64 = 300;
+
+/// The default expiry: the current slot, read through `rpc`, plus
+/// [`VALID_FOR`].
+#[cfg(feature = "rpc")]
+pub async fn default_valid_until(
+    rpc: &solana_rpc_client::nonblocking::rpc_client::RpcClient,
+) -> Result<u64, SignError> {
+    Ok(rpc.get_slot().await? + VALID_FOR)
 }
 
 /// A transaction that waits for its signatures.
@@ -208,6 +223,16 @@ pub fn execute(
     })
 }
 
+/// [`execute`] with nothing to run: it only moves the signers' nonces, so
+/// whatever was signed at them can no longer land.
+pub fn cancel(
+    signers: &mut [Signing],
+    fee_payer: &Address,
+    options: &Options,
+) -> Result<Executed, SignError> {
+    execute(signers, fee_payer, &[], options)
+}
+
 /// [`execute`] without the signing, for keys that are not all here. Everyone
 /// prepares the same transaction, and each key signs its message; whoever has
 /// all the signatures finishes it.
@@ -305,7 +330,7 @@ fn prepare_all(
         );
     }
     accounts.push(AccountMeta::new_readonly(INSTRUCTIONS_SYSVAR, false));
-    let valid_until = options.valid_until.unwrap_or(u64::MAX);
+    let valid_until = options.valid_until;
     let mut after = vec![Instruction {
         program_id: ID,
         accounts,

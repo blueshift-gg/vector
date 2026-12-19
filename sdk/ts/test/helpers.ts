@@ -161,6 +161,7 @@ export function describeScheme(name: string, signer: Signer): void {
       const { instructions: all, digest } = await execute({
         signers: [approve(signer, nonce)],
         feePayer: feePayer.publicKey,
+        validUntil: NEVER_EXPIRES,
         instructions,
         ...more,
       });
@@ -267,6 +268,9 @@ export function describeScheme(name: string, signer: Signer): void {
 
 /** An account, and the private key of its key: the tests' wallet. */
 export type Signer = Account & { sign: SignBytes };
+
+/** The last slot there is: a transaction that never expires. */
+export const NEVER_EXPIRES = 2n ** 64n - 1n;
 
 /** `signer`'s approval at `nonce`, which it signs. */
 export const approve = (signer: Signer, nonce: Uint8Array): SigningApproval => ({

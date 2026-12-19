@@ -8,10 +8,10 @@ use solana_address::Address;
 use solana_program_error::ProgramError;
 use solana_xmss as xmss;
 use vector_signer::{
-    create_close_instruction, create_withdraw_instruction, execute, Options, VectorAccount,
-    VectorError, ID as PROGRAM_ID,
+    create_close_instruction, create_withdraw_instruction, execute, VectorAccount, VectorError,
+    ID as PROGRAM_ID,
 };
-use vector_testing::outer_signer;
+use vector_testing::{outer_signer, NEVER_EXPIRES};
 
 use crate::common::{
     account_len, advance, build_vector_account, mollusk, passthrough, process_transaction,
@@ -82,7 +82,7 @@ fn round_trip(
     let withdraw = create_withdraw_instruction(&vector, &receiver, 3_000_000);
     // The key changes in the `Advance`; the CPI still signs as the same
     // account.
-    let options = Options::default();
+    let options = NEVER_EXPIRES;
     let executed = execute(&mut [one.at(NONCE)], &payer, &[withdraw], &options).unwrap();
     let (transaction, digest) = (executed.instructions, executed.digest);
 

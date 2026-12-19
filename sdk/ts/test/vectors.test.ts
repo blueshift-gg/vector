@@ -88,6 +88,7 @@ test.each(fixtures.map((fixture: any, i: number) => [i, fixture]) as [number, an
         feePayer,
         instructions: [],
         after: [passthrough],
+        validUntil: 2n ** 64n - 1n,
       });
       expect(hex(alone.digest)).toBe(json.aloneDigest);
     }

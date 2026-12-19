@@ -231,7 +231,7 @@ const EXPAND_LEN = 1024;
 export const MAX_PERMITTED_DATA_INCREASE = 10240;
 
 /** The most data an account holds: `MAX_PERMITTED_DATA_LENGTH` of solana-system-interface. */
-const MAX_ACCOUNT_LEN = 10 * 1024 * 1024;
+export const MAX_ACCOUNT_LEN = 10 * 1024 * 1024;
 
 /** The instructions that store `key` in the account at `vector`. */
 function create(payer: PublicKey, vector: PublicKey, key: Key<any>): TransactionInstruction[] {
