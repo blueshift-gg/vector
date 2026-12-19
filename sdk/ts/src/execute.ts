@@ -15,7 +15,7 @@
  * not instructions, so no key signs them: whoever sends it sets them, and a
  * program the accounts call can see the compute left.
  */
-import { Connection, PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@solana/web3.js";
+import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@solana/web3.js";
 
 import { PROGRAM_ID, VectorInstruction } from "./account.js";
 import { concatBytes, exactly, fits, isZero, sha256, u16, view } from "./bytes.js";
@@ -23,14 +23,22 @@ import type { Approval, SignBytes, StateUpdate } from "./key.js";
 import { createV1Transaction } from "./transaction.js";
 
 /**
- * Slots a transaction stays valid for: about two minutes, longer than the 150
- * a blockhash lasts. Its expiry is the current slot plus this.
+ * Slots a transaction stays valid for by default: about two minutes, longer
+ * than the 150 a blockhash lasts.
  */
-export const VALID_FOR = 300;
+export const DEFAULT_VALID_SLOTS = 300;
 
-/** The default expiry: the current slot, read through `connection`, plus {@link VALID_FOR}. */
-export const defaultValidUntil = async (connection: Connection) =>
-  BigInt(await connection.getSlot()) + BigInt(VALID_FOR);
+/**
+ * An expiry: the current slot, read through `connection`, plus `slots`. Past
+ * what a u64 holds, it never expires.
+ */
+export const validUntil = async (
+  connection: { getSlot(): Promise<number | bigint> },
+  slots: bigint | number = DEFAULT_VALID_SLOTS
+) => {
+  const until = BigInt(await connection.getSlot()) + BigInt(slots);
+  return until < 2n ** 64n ? until : 2n ** 64n - 1n;
+};
 
 /** Most accounts that sign the instructions: the runtime's limit on signers of one call. */
 export const MAX_PASSTHROUGH_SIGNERS = 16;
@@ -112,9 +120,8 @@ export interface ExecuteParams {
   /** Instructions after the accounts have acted, that none of them signs. */
   after?: TransactionInstruction[];
   /**
-   * The last slot the transaction may land in. By default the current slot
-   * plus {@link VALID_FOR}, which {@link defaultValidUntil} reads; any other
-   * value overrides it. `2n ** 64n - 1n` never expires: a transaction that
+   * The last slot the transaction may land in: {@link validUntil} reads the
+   * current slot and adds {@link DEFAULT_VALID_SLOTS}, or the slots asked. `2n ** 64n - 1n` never expires: a transaction that
    * fails can then be sent again by anyone.
    *
    * One that expires unsent costs a key that changes the signature it made

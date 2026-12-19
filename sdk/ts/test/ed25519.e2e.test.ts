@@ -10,7 +10,7 @@ import {
   createWithdrawInstruction,
   execute,
   fetchVectorAccount,
-  defaultValidUntil,
+  validUntil,
 } from "../src/index.js";
 import {
   RPC_URL,
@@ -52,11 +52,10 @@ describe("vector program", () => {
     const before = await lamports(connection, vector);
     // What execute is not given, read from the chain: the nonce, and the slot it expires after.
     const { nonce } = await fetchVectorAccount(connection, vector);
-    const validUntil = await defaultValidUntil(connection);
     const { instructions } = await execute({
       signers: [approve(signer, nonce)],
       feePayer: feePayer.publicKey,
-      validUntil,
+      validUntil: await validUntil(connection),
       instructions: [
         SystemProgram.transfer({ fromPubkey: system, toPubkey: receiver, lamports: 2_000_000 }),
         createWithdrawInstruction(vector, receiver, 1_000n),

@@ -8,7 +8,7 @@
  * key enters either: an approval's `sign` signs bytes.
  *
  * ```ts
- * import { defaultValidUntil, execute, fetchVectorAccount, vector } from "@blueshift-gg/vector";
+ * import { execute, fetchVectorAccount, validUntil, vector } from "@blueshift-gg/vector";
  * import { ed25519 } from "@blueshift-gg/vector-ed25519";
  *
  * const account = vector(ed25519(publicKey));
@@ -17,7 +17,7 @@
  *   signers: [{ ...account.at(nonce), sign: (message) => wallet.signMessage(message) }],
  *   feePayer,
  *   instructions,
- *   validUntil: await defaultValidUntil(connection),
+ *   validUntil: await validUntil(connection),
  * });
  * ```
  */
@@ -36,11 +36,11 @@ export {
   type VectorAccount,
 } from "./account.js";
 export {
-  VALID_FOR,
+  DEFAULT_VALID_SLOTS,
   cancel,
-  defaultValidUntil,
   execute,
   prepare,
+  validUntil,
   type Executed,
   type ExecuteParams,
   type Prepared,

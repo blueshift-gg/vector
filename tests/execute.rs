@@ -9,6 +9,8 @@ use mollusk_svm::{program::keyed_account_for_system_program, result::Check, Moll
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
+use solana_rpc_client::nonblocking::rpc_client::RpcClient;
+use solana_rpc_client_api::request::RpcRequest;
 use solana_sdk_ids::{
     address_lookup_table, bpf_loader, bpf_loader_deprecated, bpf_loader_upgradeable,
     compute_budget, config, ed25519_program, feature, loader_v4, native_loader, secp256k1_program,
@@ -17,7 +19,8 @@ use solana_sdk_ids::{
 };
 use solana_system_interface::instruction::transfer;
 use vector_signer::{
-    cancel, create_withdraw_instruction, execute, prepare, Approval, Options, Signing,
+    cancel, create_withdraw_instruction, execute, prepare, valid_until, Approval, Options, Signing,
+    DEFAULT_VALID_SLOTS,
 };
 use vector_testing::{outer_signer, AnyKey, NEVER_EXPIRES};
 
@@ -539,4 +542,22 @@ fn a_verify_carries_the_accounts_its_key_asks_for() {
         &[Check::success()],
     );
     assert_eq!(world[0].1.data[..32], executed.digest);
+}
+
+/// An expiry is the slot the RPC reads plus the slots asked: 300 by default.
+/// Past `u64::MAX` it never expires.
+#[tokio::test]
+async fn an_expiry_is_the_slot_read_plus_the_slots_asked() {
+    // An RPC at slot 1000, which answers once.
+    let rpc = || {
+        let mocks = [(RpcRequest::GetSlot, serde_json::json!(1000))].into();
+        RpcClient::new_mock_with_mocks("succeeds".into(), mocks)
+    };
+    assert_eq!(DEFAULT_VALID_SLOTS, 300);
+    assert_eq!(
+        valid_until(&rpc(), DEFAULT_VALID_SLOTS).await.unwrap(),
+        1300
+    );
+    assert_eq!(valid_until(&rpc(), 10).await.unwrap(), 1010);
+    assert_eq!(valid_until(&rpc(), u64::MAX).await.unwrap(), u64::MAX);
 }

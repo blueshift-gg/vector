@@ -6,7 +6,7 @@ import {
   PROGRAM_ID,
   VECTOR_HEADER_LEN,
   VectorError,
-  VALID_FOR,
+  DEFAULT_VALID_SLOTS,
   VectorInstruction,
   cancel,
   createInitializeNonceInstruction,
@@ -15,6 +15,7 @@ import {
   fetchVectorAccount,
   prepare,
   signed,
+  validUntil,
   vector,
   verifierKey,
   type Approval,
@@ -195,9 +196,18 @@ test("every transaction has an expiry, and a cancel is an Advance alone", async 
   void (() => execute({ signers: [{ ...signer.at(NONCE), sign }], feePayer, instructions: [] }));
   // @ts-expect-error: no expiry.
   void (() => prepare({ signers: [signer.at(NONCE)], feePayer, instructions: [] }));
-  const cancelled = await cancel({ signers: [{ ...signer.at(NONCE), sign }], feePayer, validUntil: 1000 + VALID_FOR });
+  const cancelled = await cancel({ signers: [{ ...signer.at(NONCE), sign }], feePayer, validUntil: 1000 + DEFAULT_VALID_SLOTS });
   expect(cancelled.instructions).toHaveLength(2);
   expect(cancelled.instructions[1].data[0]).toBe(VectorInstruction.Advance);
+});
+
+test("an expiry is the slot the connection reads plus the slots asked, 300 by default", async () => {
+  const connection = { getSlot: async () => 1000 };
+  expect(DEFAULT_VALID_SLOTS).toBe(300);
+  expect(await validUntil(connection)).toBe(1300n);
+  expect(await validUntil(connection, 10)).toBe(1010n);
+  // Past the most a u64 holds, it never expires.
+  expect(await validUntil(connection, 2n ** 64n)).toBe(2n ** 64n - 1n);
 });
 
 // Run by the Rust SDK too, in `preflight_is_the_fixtures`.

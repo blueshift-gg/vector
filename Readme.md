@@ -47,7 +47,7 @@ A key that changes as it signs has a state: the start of its identity, `state_le
 Three calls: name a key, create its account, act as it. This sends SOL from an account that an Ethereum wallet controls:
 
 ```ts
-import { createWithdrawInstruction, defaultValidUntil, execute, fetchVectorAccount, vector } from "@blueshift-gg/vector";
+import { createWithdrawInstruction, execute, fetchVectorAccount, validUntil, vector } from "@blueshift-gg/vector";
 import { eip191 } from "@blueshift-gg/vector-eip191";
 
 // A public key. No private key comes in.
@@ -58,28 +58,27 @@ await send(account.initialize(feePayer));
 
 // Any instructions, with the account as their signer, signed by whatever
 // holds the key: a wallet, a device, a server. It signs at the account's
-// nonce, and lands within VALID_FOR slots.
+// nonce, and lands within DEFAULT_VALID_SLOTS slots.
 const { nonce } = await fetchVectorAccount(connection, account.address);
-const validUntil = await defaultValidUntil(connection);
 const { instructions, digest } = await execute({
   signers: [{ ...account.at(nonce), sign: (message) => wallet.personalSign(message) }],
   feePayer,
   instructions: [createWithdrawInstruction(account.address, receiver, 1_000_000n)],
-  validUntil,
+  validUntil: await validUntil(connection),
 });
 await send(instructions);
 ```
 
-The same in Rust, with an Ed25519 key (`fetch_vector_account` and `default_valid_until` are behind the `rpc` feature):
+The same in Rust, with an Ed25519 key (`fetch_vector_account` and `valid_until` are behind the `rpc` feature):
 
 ```rust
-use vector_signer::{create_withdraw_instruction, default_valid_until, execute, fetch_vector_account, Account, Options};
+use vector_signer::{create_withdraw_instruction, execute, fetch_vector_account, valid_until, Account, Options, DEFAULT_VALID_SLOTS};
 
 let account = Account::new(vector_ed25519::Ed25519::new(public_key));
 let withdraw = create_withdraw_instruction(&account.address(), &receiver, 1_000_000);
 
 let nonce = fetch_vector_account(&rpc, &account.address()).await?.nonce;
-let valid_until = default_valid_until(&rpc).await?;
+let valid_until = valid_until(&rpc, DEFAULT_VALID_SLOTS).await?;
 let executed = execute(
     &mut [account.at(nonce, ()).sign_with(|message| Ok(key.sign(message).to_bytes().to_vec()))],
     &fee_payer,
@@ -94,7 +93,7 @@ The code doesn't change with the key:
 - **A key that changes as it signs** names its update when it signs: `account.at(nonce, { leaf })` for XMSS.
 - **Any program's instructions.** Build them with the account's address as the signer and pass them in. For a System transfer, use its system address (`account.systemAddress` / `account.system_address()`).
 - **Several signers** are several entries in `signers`, of any schemes. They all sign the one transaction.
-- **Every transaction expires.** `validUntil` is required. Its default, `defaultValidUntil` / `default_valid_until`, is the current slot plus `VALID_FOR` (300 slots, about two minutes); any other value overrides it. A transaction that never expires (`2n ** 64n - 1n`, `u64::MAX`) and fails can be sent again by anyone who saw it. One that expires unsent still costs a key that changes as it signs the signature it made (XMSS: one leaf).
+- **Every transaction expires.** `validUntil` is required. `validUntil(connection, slots)` / `valid_until(&rpc, slots)` reads the current slot and adds `slots`: `DEFAULT_VALID_SLOTS` (300, about two minutes) unless asked for more or fewer. A transaction that never expires (`2n ** 64n - 1n`, `u64::MAX`) and fails can be sent again by anyone who saw it. One that expires unsent still costs a key that changes as it signs the signature it made (XMSS: one leaf).
 - **Cancel a signature** by moving the nonce: `cancel`, an `execute` with no instructions, sent alone.
 - **It never sends, and never sees a private key.** You get instructions back, to send in any transaction in that order. Once it lands, `digest` is the account's nonce, so the next transaction can be signed at it before then.
 - **Nothing is signed until everything checks out:** the keys, the nonces, a signer listed twice, the limits, the size of the transaction. A signature of the wrong length stops the signing. A one-time key signs last, and is never spent on a transaction that can't be built.
