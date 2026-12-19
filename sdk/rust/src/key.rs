@@ -55,7 +55,9 @@ pub trait Key {
     /// returns it, before anything is signed. [`at`](crate::Account::at)
     /// calls it once, and gives what it returns to [`updates`](Self::updates)
     /// and [`encode`](Self::encode). It and `updates` are pure in their input:
-    /// the same `update` makes the same bytes.
+    /// the same `update` makes the same bytes. Where the verifier lets the
+    /// signer choose the next state, the signer picks `update` or checks it:
+    /// never take it from whoever coordinates the transaction.
     fn update(&self, update: &Self::Update) -> Result<Vec<u8>, SignError>;
 
     /// The updates a signature named by `update` writes over the state: each

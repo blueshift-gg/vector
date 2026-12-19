@@ -64,7 +64,9 @@ export interface Key<U = void> {
    * verifier refuses: `at` calls it once, before anything is signed, and
    * gives what it returns to {@link Key.updates} and {@link Key.encode}. It
    * and `updates` are pure in their input: the same `update` makes the same
-   * bytes.
+   * bytes. Where the verifier lets the signer choose the next state, the
+   * signer picks `update` or checks it: never take it from whoever coordinates
+   * the transaction.
    */
   update(update: U): Uint8Array;
   /**
