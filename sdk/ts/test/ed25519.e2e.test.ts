@@ -5,23 +5,8 @@
  */
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
 import { Connection, Keypair, SystemProgram } from "@solana/web3.js";
-import {
-  VectorError,
-  createWithdrawInstruction,
-  execute,
-  fetchVectorAccount,
-  validUntil,
-} from "../src/index.js";
-import {
-  RPC_URL,
-  WS_URL,
-  FEE_PAYER_SEED,
-  approve,
-  describeScheme,
-  ed25519Key,
-  lamports,
-  sendTx,
-} from "./helpers.js";
+import { VectorError, createWithdrawInstruction, execute, fetchVectorAccount, validUntil } from "../src/index.js";
+import { RPC_URL, WS_URL, FEE_PAYER_SEED, approve, describeScheme, ed25519Key, lamports, sendTx } from "./helpers.js";
 
 describeScheme("ed25519", ed25519Key(new Uint8Array(32).fill(0x01)));
 
@@ -36,11 +21,7 @@ describe("vector program", () => {
     feePayer = await Keypair.fromSeed(FEE_PAYER_SEED);
     const fund = (toPubkey: typeof vector) =>
       SystemProgram.transfer({ fromPubkey: feePayer.publicKey, toPubkey, lamports: 5_000_000 });
-    await sendTx(
-      connection,
-      [...signer.initialize(feePayer.publicKey), fund(vector), fund(system)],
-      [feePayer]
-    );
+    await sendTx(connection, [...signer.initialize(feePayer.publicKey), fund(vector), fund(system)], [feePayer]);
   });
 
   afterAll(() => {

@@ -41,8 +41,7 @@ describe("vector-mldsa44", () => {
   let feePayer: Keypair;
   let currentNonce: Uint8Array;
   const vectorPda = KEY.address;
-  const nonceOf = async (signer: Signer) =>
-    (await fetchVectorAccount(connection, signer.address)).nonce;
+  const nonceOf = async (signer: Signer) => (await fetchVectorAccount(connection, signer.address)).nonce;
   const signed = (signers: SigningApproval[], instructions: TransactionInstruction[] = []) =>
     execute({ signers, feePayer: feePayer.publicKey, validUntil: NEVER_EXPIRES, instructions });
 
@@ -103,9 +102,7 @@ describe("vector-mldsa44", () => {
     await expect(nonceOf(OTHER)).rejects.toThrow("not finished");
 
     await sendTx(connection, later, [feePayer]);
-    const [whole, single] = await Promise.all(
-      [pda, vectorPda].map((address) => connection.getAccountInfo(address))
-    );
+    const [whole, single] = await Promise.all([pda, vectorPda].map((address) => connection.getAccountInfo(address)));
     expect(whole!.data.length).toBe(single!.data.length);
     expect(whole!.lamports).toBe(single!.lamports);
 
@@ -133,10 +130,7 @@ describe("vector-mldsa44", () => {
 
   test("Falcon-512 and ML-DSA-44 sign one transaction", async () => {
     await sendTx(connection, FALCON.initialize(feePayer.publicKey), [feePayer]);
-    const { instructions, digest } = await signed([
-      approve(FALCON, await nonceOf(FALCON)),
-      approve(KEY, currentNonce),
-    ]);
+    const { instructions, digest } = await signed([approve(FALCON, await nonceOf(FALCON)), approve(KEY, currentNonce)]);
     await sendTx(connection, instructions, [feePayer]);
     expect(await nonceOf(FALCON)).toEqual(digest);
     expect(await nonceOf(KEY)).toEqual(digest);
@@ -147,10 +141,7 @@ describe("vector-mldsa44", () => {
   // both accounts.
   const withEd25519 = (nonce: Uint8Array) =>
     signed(
-      [
-        approve(KEY, currentNonce),
-        approve(ED, nonce),
-      ],
+      [approve(KEY, currentNonce), approve(ED, nonce)],
       [
         createWithdrawInstruction(vectorPda, feePayer.publicKey, 1_000n),
         createWithdrawInstruction(ED.address, feePayer.publicKey, 2_000n),

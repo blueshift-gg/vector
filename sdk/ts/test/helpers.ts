@@ -13,13 +13,7 @@ import { secp256k1 } from "@noble/curves/secp256k1";
 import { keccak_256 } from "@noble/hashes/sha3";
 import { falcon512 } from "@noble/post-quantum/falcon.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
-import {
-  PublicKey,
-  Connection,
-  Keypair,
-  SystemProgram,
-  TransactionInstruction,
-} from "@solana/web3.js";
+import { PublicKey, Connection, Keypair, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import {
   AuthorityType,
   createAssociatedTokenAccountInstruction,
@@ -63,8 +57,7 @@ if (!(PublicKey as any).findProgramAddressSync) {
   const { createHash } = await import("crypto");
   const { ed25519 } = await import("@noble/curves/ed25519.js");
   const PDA_MARKER = new TextEncoder().encode("ProgramDerivedAddress");
-  const sha256 = (data: Uint8Array): Uint8Array =>
-    new Uint8Array(createHash("sha256").update(data).digest());
+  const sha256 = (data: Uint8Array): Uint8Array => new Uint8Array(createHash("sha256").update(data).digest());
   const isOnCurve = (p: Uint8Array): boolean => {
     try {
       (ed25519 as any).Point.fromBytes(p);
@@ -73,13 +66,9 @@ if (!(PublicKey as any).findProgramAddressSync) {
       return false;
     }
   };
-  (PublicKey as any).findProgramAddressSync = (
-    seeds: Uint8Array[],
-    programId: PublicKey
-  ): [PublicKey, number] => {
+  (PublicKey as any).findProgramAddressSync = (seeds: Uint8Array[], programId: PublicKey): [PublicKey, number] => {
     const programBytes = programId.toBytes();
-    const totalLen =
-      seeds.reduce((n, s) => n + s.length, 0) + 1 + programBytes.length + PDA_MARKER.length;
+    const totalLen = seeds.reduce((n, s) => n + s.length, 0) + 1 + programBytes.length + PDA_MARKER.length;
     const buf = new Uint8Array(totalLen);
     let off = 0;
     for (const s of seeds) {
@@ -218,12 +207,7 @@ export function describeScheme(name: string, signer: Signer): void {
         createSetAuthorityInstruction(mint.publicKey, from, AuthorityType.MintTokens, to);
       await run([handOver(vector, feePayer.publicKey)], {
         before: [
-          createAssociatedTokenAccountInstruction(
-            feePayer.publicKey,
-            destination,
-            feePayer.publicKey,
-            mint.publicKey
-          ),
+          createAssociatedTokenAccountInstruction(feePayer.publicKey, destination, feePayer.publicKey, mint.publicKey),
         ],
         after: [
           createMintToInstruction(mint.publicKey, destination, feePayer.publicKey, 10_000),

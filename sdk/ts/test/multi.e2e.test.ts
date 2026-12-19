@@ -5,12 +5,7 @@
  * closed. Fits a legacy transaction. See `helpers.ts`.
  */
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
-import {
-  PublicKey,
-  Connection,
-  Keypair,
-  SystemProgram,
-} from "@solana/web3.js";
+import { PublicKey, Connection, Keypair, SystemProgram } from "@solana/web3.js";
 import {
   NONCE_ACCOUNT_LEN,
   PROGRAM_ID,
@@ -65,7 +60,7 @@ describe("vector-multi", () => {
         ...[ALICE, BOB, CAROL].flatMap((signer) => signer.initialize(feePayer.publicKey)),
         ...[alice, bob].map((toPubkey) =>
           SystemProgram.transfer({ fromPubkey: feePayer.publicKey, toPubkey, lamports: 5_000_000 })
-        )
+        ),
       ],
       [feePayer]
     );
@@ -81,7 +76,7 @@ describe("vector-multi", () => {
           lamports: rent,
           programId: PROGRAM_ID,
         }),
-        createInitializeNonceInstruction(nonceAccount.publicKey, alice)
+        createInitializeNonceInstruction(nonceAccount.publicKey, alice),
       ],
       [feePayer, nonceAccount]
     );
@@ -132,9 +127,7 @@ describe("vector-multi", () => {
       signers: [approve(ALICE, await nonceOf(alice))],
       feePayer: feePayer.publicKey,
       validUntil: NEVER_EXPIRES,
-      instructions: [
-        createCloseNonceInstruction(alice, nonceAccount.publicKey, feePayer.publicKey),
-      ],
+      instructions: [createCloseNonceInstruction(alice, nonceAccount.publicKey, feePayer.publicKey)],
     });
     await sendTx(connection, instructions, [feePayer]);
     expect(await connection.getAccountInfo(nonceAccount.publicKey)).toBeNull();
@@ -152,20 +145,14 @@ describe("vector-multi", () => {
     });
     const before = await nonceOf(dave);
     const { instructions, digest } = await execute({
-      signers: [
-        approve(ALICE, await nonceOf(alice)),
-        approve(BOB, await nonceOf(bob)),
-        approve(DAVE, before),
-      ],
+      signers: [approve(ALICE, await nonceOf(alice)), approve(BOB, await nonceOf(bob)), approve(DAVE, before)],
       feePayer: feePayer.publicKey,
       validUntil: NEVER_EXPIRES,
       instructions: [],
     });
 
     // Too little: it fails, and nothing moves.
-    await expect(
-      sendTx(connection, instructions, [feePayer], { computeUnitLimit: 200_000 })
-    ).rejects.toThrow();
+    await expect(sendTx(connection, instructions, [feePayer], { computeUnitLimit: 200_000 })).rejects.toThrow();
     expect(await nonceOf(dave)).toEqual(before);
 
     // The same signatures, with room: they land.

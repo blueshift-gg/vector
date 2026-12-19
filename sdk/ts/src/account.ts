@@ -73,9 +73,7 @@ export interface VectorAccount {
 /** Read a vector account's data. Throws for one that is not finished: nothing signs for it yet. */
 export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
   if (data.length < VECTOR_HEADER_LEN) {
-    throw new Error(
-      `VectorAccount data too short: ${data.length} < ${VECTOR_HEADER_LEN}`
-    );
+    throw new Error(`VectorAccount data too short: ${data.length} < ${VECTOR_HEADER_LEN}`);
   }
   if (isZero(data.subarray(0, 32))) throw new Error("The vector account is not finished");
   return {

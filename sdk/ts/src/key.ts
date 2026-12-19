@@ -10,8 +10,7 @@ import { concatBytes, fits, sha256, u16 } from "./bytes.js";
  * never the digest alone, so a signature made for some other purpose over 32
  * bytes (a login challenge, say) is not an authorization.
  */
-export const signed = (digest: Uint8Array): Uint8Array =>
-  concatBytes(new TextEncoder().encode("vector:"), digest);
+export const signed = (digest: Uint8Array): Uint8Array => concatBytes(new TextEncoder().encode("vector:"), digest);
 
 /** The SHA-256 of {@link signed}: what a scheme that signs 32 bytes signs. */
 export const signedHash = (digest: Uint8Array): Uint8Array => sha256(signed(digest));
@@ -214,11 +213,7 @@ export function vector<U = void>(key: Key<U>, address?: PublicKey): Account<U> {
         systemAddress,
         nonce,
         update: bytes,
-        updates: key.updates
-          ? key.updates(update[0] as U, bytes)
-          : bytes.length > 0
-            ? [{ offset: 0, bytes }]
-            : [],
+        updates: key.updates ? key.updates(update[0] as U, bytes) : bytes.length > 0 ? [{ offset: 0, bytes }] : [],
       };
     },
   };
@@ -243,11 +238,7 @@ function create(payer: PublicKey, vector: PublicKey, key: Key<any>): Transaction
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
       { pubkey: key.verifier, isSigner: false, isWritable: false },
     ],
-    data: concatBytes(
-      Uint8Array.of(VectorInstruction.Initialize),
-      u16(key.stateLength),
-      key.identity
-    ),
+    data: concatBytes(Uint8Array.of(VectorInstruction.Initialize), u16(key.stateLength), key.identity),
   });
   const later = new TransactionInstruction({ ...first, data: first.data.subarray(0, 3) });
 

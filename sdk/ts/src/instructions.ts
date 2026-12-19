@@ -16,10 +16,7 @@ import { fits, view } from "./bytes.js";
  * Accounts: `[nonceAccount(signer, writable), vector]`.
  * Data: `[VectorInstruction.InitializeNonce]`.
  */
-export function createInitializeNonceInstruction(
-  nonceAccount: PublicKey,
-  vector: PublicKey
-): TransactionInstruction {
+export function createInitializeNonceInstruction(nonceAccount: PublicKey, vector: PublicKey): TransactionInstruction {
   return new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [
@@ -40,10 +37,7 @@ export function createInitializeNonceInstruction(
  * nonce accounts and revoke every authority that names either address: most
  * of all when the account migrated away from a key that leaked.
  */
-export function createCloseInstruction(
-  vector: PublicKey,
-  closeTo: PublicKey
-): TransactionInstruction {
+export function createCloseInstruction(vector: PublicKey, closeTo: PublicKey): TransactionInstruction {
   return new TransactionInstruction({
     programId: PROGRAM_ID,
     keys: [

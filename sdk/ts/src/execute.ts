@@ -235,8 +235,8 @@ function prepareWith(params: PrepareParams) {
     nonceAccount: nonceAccount && { address: own(nonceAccount.address), nonce: Uint8Array.from(nonceAccount.nonce) },
   }));
   const feePayer = own(params.feePayer);
-  const [instructions, before, after] = [params.instructions, params.before ?? [], params.after ?? []].map(
-    (list) => list.map(copy)
+  const [instructions, before, after] = [params.instructions, params.before ?? [], params.after ?? []].map((list) =>
+    list.map(copy)
   );
   if (signers.length === 0) throw new Error("A transaction needs at least one signer");
   if (signers.length > MAX_PASSTHROUGH_SIGNERS) {
@@ -294,11 +294,7 @@ function prepareWith(params: PrepareParams) {
   });
   advance.data[0] = VectorInstruction.Advance;
   view(advance.data).setBigUint64(1, validUntil, true);
-  const rest = [
-    advance,
-    ...(instructions.length > 0 ? [passthrough(signers, instructions)] : []),
-    ...after,
-  ];
+  const rest = [advance, ...(instructions.length > 0 ? [passthrough(signers, instructions)] : []), ...after];
 
   // Each `Verify` before the digest and the signature are known: for a key
   // that changes as it signs, its updates (see `verifyHead`), then the
@@ -362,8 +358,14 @@ function prepareWith(params: PrepareParams) {
       [u16(ix.keys.length), true],
       ...ix.keys.flatMap(({ pubkey }, j): [Uint8Array, boolean][] =>
         verify && j === 1
-          ? [[Uint8Array.of(0), true], [pubkey.toBytes(), false]]
-          : [[Uint8Array.of(flags.get(pubkey.toBase58())!), true], [pubkey.toBytes(), true]]
+          ? [
+              [Uint8Array.of(0), true],
+              [pubkey.toBytes(), false],
+            ]
+          : [
+              [Uint8Array.of(flags.get(pubkey.toBase58())!), true],
+              [pubkey.toBytes(), true],
+            ]
       ),
       [ix.programId.toBytes(), true],
       [u16(ix.data.length), true],
@@ -479,9 +481,7 @@ function verifyHead(stateLength: number, updates: StateUpdate[]): Uint8Array {
     fits(16, offset, "An update's offset");
     fits(16, bytes.length, "An update's length");
     if (offset < end || offset + bytes.length > stateLength) {
-      throw new Error(
-        `updates past the key's stateLength of ${stateLength}, out of order or over each other`
-      );
+      throw new Error(`updates past the key's stateLength of ${stateLength}, out of order or over each other`);
     }
     end = offset + bytes.length;
   }
@@ -569,7 +569,6 @@ const copy = (ix: TransactionInstruction) =>
     keys: ix.keys.map((meta) => ({ ...meta, pubkey: own(meta.pubkey) })),
     data: Uint8Array.from(ix.data) as Buffer,
   });
-
 
 /** How many of `keys` sign, then the index of each. */
 function signerIndices(keys: TransactionInstruction["keys"]): Uint8Array {
