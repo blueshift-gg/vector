@@ -179,6 +179,27 @@ fn initialize_nonce_makes_a_created_account_a_nonce_account() {
     );
 }
 
+/// `InitializeNonce` runs only at the top: inside a `Passthrough`, an
+/// address the vector signs as could be the one that signs for the nonce
+/// account.
+#[test]
+fn initialize_nonce_is_refused_inside_a_passthrough() {
+    let world = World::new();
+    let nonce = Address::new_from_array([7; 32]);
+    let mut accounts = world.accounts.clone();
+    accounts.push((nonce, Account::new(RENT, NonceAccount::LEN, &PROGRAM_ID)));
+    // The SDK runs a `Passthrough` only for a vector that signs in it.
+    let init = passthrough(
+        &mut [world.signer().at(NONCE)],
+        &[
+            create_withdraw_instruction(&world.vector, &world.receiver, 0),
+            create_initialize_nonce_instruction(&nonce, &world.vector),
+        ],
+    );
+    let transaction = world.sign(None, &[init]).instructions;
+    world.refused(&transaction, &accounts, 2, VectorError::NotTopLevel.into());
+}
+
 /// A nonce account neither signs nor closes in the slot it was created in,
 /// so it is never closed and created again at a nonce it held.
 #[test]

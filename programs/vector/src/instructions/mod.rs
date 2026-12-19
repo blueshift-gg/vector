@@ -41,6 +41,7 @@ pub use close_nonce::CloseNonce;
 /// `Advance` and `Passthrough` read the instructions sysvar, which describes
 /// the transaction's top-level instructions. Called from inside another
 /// instruction, they would be reading their caller's place in the list.
+/// `InitializeNonce` takes its nonce account's signature only from a keypair.
 #[inline(always)]
 fn top_level_only() -> Result<(), ProgramError> {
     #[cfg(target_os = "solana")]

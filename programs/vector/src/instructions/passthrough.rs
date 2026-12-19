@@ -238,12 +238,13 @@ struct Authority<'a> {
 /// then: an authority by this program's signature, any other account
 /// by its own on the transaction.
 ///
-/// Afterwards each address it signs as is where it was: a system PDA the
-/// System program's and empty, a vector account this program's, or, closed
-/// by an earlier instruction, the System program's and empty. The System
+/// Afterwards each address it signs as is what it may be: a system PDA the
+/// System program's and empty, and a vector account a vector account, with
+/// its header, or, closed, the System program's and empty. The System
 /// program assigns a system account to any program, and gives one data, if
-/// asked: an account of another program no `Initialize` creates again, and
-/// one with data the System program never pays from.
+/// asked: an account of another program, or of this one without a header,
+/// that no `Initialize` creates again, and one with data the System program
+/// never pays from.
 #[inline(never)]
 fn invoke(
     program: &AccountView,
@@ -295,10 +296,18 @@ fn invoke(
         seeds,
     )?;
     let moved = accounts.iter().any(|account| {
+        let system = account.owned_by(&pinocchio_system::ID) && account.data_len() == 0;
+        // Only this program writes its accounts' data: one it never wrote is
+        // zeros, with no verifier.
+        let vector = account.owned_by(&crate::ID) && {
+            // SAFETY: Scoped immutable borrow, after the call. No other borrow
+            // of account data is alive.
+            let data = unsafe { account.borrow_unchecked() };
+            VectorAccount::load_unchecked(data)
+                .is_ok_and(|header| header.verifier != Address::default())
+        };
         authorities.iter().any(|authority| {
-            let system = account.owned_by(&pinocchio_system::ID) && account.data_len() == 0;
-            let vector = !authority.system && account.owned_by(&crate::ID);
-            named(authority, account) && !(system || vector)
+            named(authority, account) && !(system || (vector && !authority.system))
         })
     });
     if moved {

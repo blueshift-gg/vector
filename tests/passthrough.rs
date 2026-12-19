@@ -9,7 +9,7 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::{error::InstructionError, Instruction};
 use solana_program_error::ProgramError;
-use solana_system_interface::instruction::{allocate, assign, transfer};
+use solana_system_interface::instruction::{allocate, assign, create_account, transfer};
 use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, Options, VectorError,
 };
@@ -176,6 +176,28 @@ fn passthrough_keeps_what_it_signs_as_where_it_was() {
         ),
         (
             vec![close.clone(), fund.clone(), allocate(&world.vector, 8)],
+            TransactionProgramResult::Failure(2, ProgramError::IllegalOwner),
+        ),
+        // Closed, then this program's again, with no header.
+        (
+            vec![
+                close.clone(),
+                fund.clone(),
+                assign(&world.vector, &vector_signer::ID),
+            ],
+            TransactionProgramResult::Failure(2, ProgramError::IllegalOwner),
+        ),
+        (
+            vec![
+                close.clone(),
+                create_account(
+                    &world.system,
+                    &world.vector,
+                    1_000_000,
+                    72,
+                    &vector_signer::ID,
+                ),
+            ],
             TransactionProgramResult::Failure(2, ProgramError::IllegalOwner),
         ),
     ] {

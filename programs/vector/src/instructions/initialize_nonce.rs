@@ -6,7 +6,7 @@ use pinocchio::{
 use solana_nostd_sha256::hashv;
 
 use crate::{
-    instructions::{check_account_owner, is_nonce_account},
+    instructions::{check_account_owner, is_nonce_account, top_level_only},
     state::{latest_slot_hash, NonceAccount, VectorAccount, NONCE_TAG},
 };
 
@@ -17,6 +17,10 @@ use crate::{
 /// first, assigned to this program and `NonceAccount::LEN` bytes long. The
 /// new account signs this instruction, as it signs that `CreateAccount`, so
 /// no one else can initialize it in between.
+///
+/// It runs only at the top, so only a keypair signs for the nonce account: a
+/// program-derived address signs only in a call, an address a `Passthrough`
+/// signs as included.
 ///
 /// Anyone can do this, for any vector. Only the vector's key can then sign
 /// over the nonce account, or close it.
@@ -44,6 +48,8 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for InitializeNonce<'a> {
     type Error = ProgramError;
 
     fn try_from((data, accounts): (&'a [u8], &'a mut [AccountView])) -> Result<Self, Self::Error> {
+        top_level_only()?;
+
         let [nonce, vector] = accounts else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
