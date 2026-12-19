@@ -15,6 +15,7 @@ use mollusk_svm::{
 };
 use sha2::{Digest, Sha256};
 use solana_account::Account;
+use solana_account_info::MAX_PERMITTED_DATA_INCREASE;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
@@ -239,6 +240,42 @@ fn initialize_refuses_a_state_len_the_verifier_does_not_take() {
         |initialize| initialize.data[1] ^= 1,
         ProgramError::InvalidAccountData,
     );
+
+    // Also for a key so long that no whole answer of `Expand` fits after it
+    // in the call that creates the account: it is asked all the same, and
+    // with nothing to add the account is complete in that one call.
+    let long = [7; 9_500];
+    world.initialize = initialize(&world.accounts[PAYER].0, SCHEME, &long);
+    world.accounts[VECTOR].0 = find_vector_pda(&SCHEME, &long).0;
+    world.refuses(
+        |initialize| initialize.data[1] ^= 1,
+        ProgramError::InvalidAccountData,
+    );
+    let initialize = world.initialize.clone();
+    assert_eq!(world.send(&initialize), ProgramResult::Success);
+    assert!(VectorAccount::load(&world.accounts[VECTOR].1.data).is_ok());
+}
+
+/// The call that creates the account grows it at most
+/// `MAX_PERMITTED_DATA_INCREASE` bytes, header included: a longer key could
+/// never be created, and is refused before anything is.
+#[test]
+fn initialize_refuses_a_key_the_creating_call_cannot_hold() {
+    let longest = MAX_PERMITTED_DATA_INCREASE - VectorAccount::HEADER_LEN;
+    for (len, expected) in [
+        (longest, ProgramResult::Success),
+        (
+            longest + 1,
+            ProgramResult::Failure(ProgramError::InvalidInstructionData),
+        ),
+    ] {
+        let mut world = World::new(0);
+        let key = vec![7; len];
+        world.initialize = initialize(&world.accounts[PAYER].0, SCHEME, &key);
+        world.accounts[VECTOR].0 = find_vector_pda(&SCHEME, &key).0;
+        let initialize = world.initialize.clone();
+        assert_eq!(world.send(&initialize), expected);
+    }
 }
 
 /// Anyone can assign an account of zeros to the program, or own a nonce

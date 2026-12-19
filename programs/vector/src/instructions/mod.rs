@@ -159,34 +159,24 @@ fn complete(
     verifier: &Address,
     limit: usize,
 ) -> ProgramResult {
-    // Appends what the verifier's `Expand` returns to the identity so far,
-    // as long as the account can still take a whole answer.
+    // Asks the verifier's `Expand` at least once a call, so it checks the
+    // account's `state_len` in every one, the first included, and again
+    // while the account can still take a whole answer. None is longer than
+    // `EXPAND_LEN` bytes.
 
     let address = *vector.address();
-    let expand = InstructionView {
+    let instruction = InstructionView {
         program_id: verifier,
         accounts: &[InstructionAccount::readonly(&address)],
         data: &[],
     };
     let complete = loop {
-        let len = vector.data_len();
-        if len + EXPAND_LEN > limit {
+        if expand(&instruction, vector, limit)? {
+            break true;
+        }
+        if vector.data_len() + EXPAND_LEN > limit {
             break false;
         }
-        invoke(&expand, &[&*vector])?;
-        let Some(more) = get_return_data() else {
-            break true;
-        };
-        // Return data belongs to the last program that set it, which could
-        // be one the verifier called. Only the verifier's own is taken.
-        if more.program_id() != verifier {
-            return Err(ProgramError::IncorrectProgramId);
-        }
-        vector.resize(len + more.as_slice().len())?;
-        // SAFETY: Scoped mutable borrow of the vector account data, after
-        // the resize. No other borrow of account data is alive: `more` is
-        // the return data, not account data.
-        unsafe { vector.borrow_unchecked_mut()[len..].copy_from_slice(more.as_slice()) };
     };
 
     // Tops up the rent. Each call leaves the account with the rent for its
@@ -217,6 +207,39 @@ fn complete(
     }
 
     Ok(())
+}
+
+/// Asks the verifier's `Expand` once, and appends its answer if it fits:
+/// whether it answered nothing, the last. One that does not fit is asked for
+/// again by the next call, as the verifier answers from the account's length.
+/// The answer is up to 1 KiB, so it lives in a frame of its own, apart from
+/// `complete`'s.
+#[inline(never)]
+fn expand(
+    instruction: &InstructionView,
+    vector: &mut AccountView,
+    limit: usize,
+) -> Result<bool, ProgramError> {
+    let len = vector.data_len();
+    invoke(instruction, &[&*vector])?;
+    let Some(more) = get_return_data() else {
+        return Ok(true);
+    };
+    // Return data belongs to the last program that set it, which could be
+    // one the verifier called. Only the verifier's own is taken.
+    if more.program_id() != instruction.program_id {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    let more = more.as_slice();
+    if len + more.len() > limit {
+        return Ok(false);
+    }
+    vector.resize(len + more.len())?;
+    // SAFETY: Scoped mutable borrow of the vector account data, after the
+    // resize. No other borrow of account data is alive: `more` is the return
+    // data, not account data.
+    unsafe { vector.borrow_unchecked_mut()[len..].copy_from_slice(more) };
+    Ok(false)
 }
 
 /// Closes `account`, which leaves it empty and the System program's. So

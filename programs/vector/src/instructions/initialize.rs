@@ -54,7 +54,9 @@ use crate::{
 /// - state_len: u16 LE, the length of the account's state: the start of the
 ///   key, which `Advance` writes (see [`vector_interface`]). The verifier's
 ///   `Expand` refuses another than its scheme's. On a later call, the same
-/// - key: as the verifier reads it. On a later call, none or the same key
+/// - key: as the verifier reads it, at most `MAX_PERMITTED_DATA_INCREASE`
+///   bytes with the header, which is all the call that creates the account
+///   can grow it. On a later call, none or the same key
 ///
 /// Account Checks:
 /// - Vector: at the address derived from the verifier and the key, or
@@ -165,6 +167,12 @@ impl<'a> Initialize<'a> {
     /// Creates the account holding the key, at the address derived from
     /// `SHA256(verifier || key)`. The address commits to both.
     fn create(&mut self) -> ProgramResult {
+        // The account grows from nothing to its header and the key in this
+        // call: a longer key never fits.
+        if self.key.len() > MAX_PERMITTED_DATA_INCREASE - VectorAccount::HEADER_LEN {
+            return Err(ProgramError::InvalidInstructionData);
+        }
+
         let seed = hashv(&[self.verifier.as_ref(), self.key]);
         let (address, bump) = Address::find_program_address(&[VECTOR_SEED, &seed], &crate::ID);
         if self.vector.address() != &address {
