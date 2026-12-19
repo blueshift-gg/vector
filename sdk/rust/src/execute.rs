@@ -129,8 +129,12 @@ pub struct Executed {
 /// which cancels what was signed at them.
 ///
 /// Nothing is signed unless all of it checks out, and each signature is
-/// checked as it comes. Keys that rotate sign last: a one-time key is not
-/// spent on a transaction that another signer then refuses.
+/// checked as it comes. Keys that rotate sign last, so a one-time key is not
+/// spent on a transaction that a key that never changes then refuses.
+/// Another one-time key here, or a signer of the transaction itself, signs
+/// after it: one that refuses, never answers, or answers with a signature
+/// that does not check out, still spends it (XMSS: one leaf). Sign with a
+/// key that changes only beside co-signers you trust to finish.
 pub fn execute(
     signers: &mut [Signing],
     fee_payer: &Address,
