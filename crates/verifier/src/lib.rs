@@ -52,7 +52,9 @@
 //! key, say) only `Migrate` changes.
 //!
 //! Check the length of everything. `Initialize` stores any key as given, so
-//! the verifier is what refuses a malformed one.
+//! the verifier is what refuses a malformed one: at `Verify`, or at `Expand`
+//! for a key it expands. [`verify`] answers `Expand` without reading the key,
+//! so a malformed one strands only the account created with it.
 //!
 //! A verifier's own errors start at [`CUSTOM_ERRORS`]: one its `Expand`
 //! returns reaches clients as an error of Vector's `Initialize`, whose own
