@@ -30,6 +30,11 @@ use crate::{
 /// program owns. The system PDA is for what only a system account can do,
 /// such as `Transfer`, and it stays the System program's: see [`invoke`].
 ///
+/// A program it calls with a vector account signing gets the account's
+/// signature, but cannot call back into this program: the runtime refuses a
+/// call into a program already running. Only what this instruction calls
+/// directly reaches `Withdraw`, `Close`, `CloseNonce` and `Migrate`.
+///
 /// Each account keeps the flags the transaction gives it: one writable in
 /// any instruction of the transaction is writable in each one here, as it
 /// is in the transaction's own instructions.
