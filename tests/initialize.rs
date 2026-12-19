@@ -359,6 +359,41 @@ fn initialize_refuses_return_data_its_verifier_did_not_set() {
     }
 }
 
+/// A made-up verifier, run by the test, that answers every `Expand` with
+/// the same 32 bytes.
+const REPEATER: Address = Address::new_from_array([0xf1; 32]);
+
+solana_program_runtime::declare_process_instruction!(Repeater, 1, |invoke_context| {
+    invoke_context
+        .transaction_context
+        .set_return_data(REPEATER, vec![0xbb; 32])?;
+    Ok(())
+});
+
+/// Every answer of `Expand` but the last is `EXPAND_LEN` bytes, so a shorter
+/// one is the last: the identity ends there, and the verifier is not asked
+/// again.
+#[test]
+fn a_short_answer_ends_the_identity() {
+    let mut world = World::new(0);
+    world.mollusk.program_cache.add_builtin(Builtin {
+        program_id: REPEATER,
+        name: "repeater",
+        register_fn: Repeater::register,
+    });
+    world.initialize = initialize(&world.accounts[PAYER].0, REPEATER, &KEY);
+    world.accounts[VECTOR].0 = world.initialize.accounts[1].pubkey;
+    world.accounts[3] = create_keyed_account_for_builtin_program(&REPEATER, "repeater");
+    let initialize = world.initialize.clone();
+    assert_eq!(world.send(&initialize), ProgramResult::Success);
+    let account = &world.accounts[VECTOR].1;
+    assert_eq!(
+        account.data[VectorAccount::HEADER_LEN..],
+        [&KEY[..], &[0xbb; 32]].concat()
+    );
+    assert!(VectorAccount::load(&account.data).is_ok());
+}
+
 /// An account whose identity is still being written has no nonce, so it is
 /// not a vector account: nothing acts for it. Here it already holds a whole
 /// Ed25519 key, and a signature of that key its verifier accepts.

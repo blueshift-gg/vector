@@ -234,19 +234,28 @@ fn create(payer: &Address, vector: &Address, key: &impl Key) -> Vec<Instruction>
     let mut later = first.clone();
     later.data.truncate(3);
 
-    // `Initialize` appends what the verifier returns, a whole `EXPAND_LEN` at
-    // a time, while the account can still grow by one, and an account grows
-    // by `MAX_PERMITTED_DATA_INCREASE` bytes an instruction.
+    // Each `Initialize` asks the verifier at least once, then again while the
+    // account can still grow by a whole `EXPAND_LEN`, and appends an answer
+    // that fits; an account grows by `MAX_PERMITTED_DATA_INCREASE` bytes an
+    // instruction. Every answer but the last is `EXPAND_LEN` bytes, and a
+    // shorter one, nothing included, is the last.
     let whole = VectorAccount::HEADER_LEN + key.identity_len();
     let mut len = VectorAccount::HEADER_LEN + identity.len();
     let mut limit = MAX_PERMITTED_DATA_INCREASE;
     let mut instructions = vec![first];
     loop {
-        while len + EXPAND_LEN <= limit {
-            if len == whole {
+        loop {
+            let answer = EXPAND_LEN.min(whole - len);
+            if len + answer > limit {
+                break;
+            }
+            len += answer;
+            if answer < EXPAND_LEN {
                 return instructions;
             }
-            len = whole.min(len + EXPAND_LEN);
+            if len + EXPAND_LEN > limit {
+                break;
+            }
         }
         limit = len + MAX_PERMITTED_DATA_INCREASE;
         instructions.push(later.clone());

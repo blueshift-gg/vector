@@ -225,17 +225,22 @@ function create(payer: PublicKey, vector: PublicKey, key: Key<any>): Transaction
   });
   const later = new TransactionInstruction({ ...first, data: first.data.subarray(0, 3) });
 
-  // `Initialize` appends what the verifier returns, a whole `EXPAND_LEN`
-  // at a time, while the account can still grow by one, and an account
-  // grows by `MAX_PERMITTED_DATA_INCREASE` bytes an instruction.
+  // Each `Initialize` asks the verifier at least once, then again while the
+  // account can still grow by a whole `EXPAND_LEN`, and appends an answer
+  // that fits; an account grows by `MAX_PERMITTED_DATA_INCREASE` bytes an
+  // instruction. Every answer but the last is `EXPAND_LEN` bytes, and a
+  // shorter one, nothing included, is the last.
   const whole = VECTOR_HEADER_LEN + key.identityLength;
   let len = VECTOR_HEADER_LEN + key.identity.length;
   let limit = MAX_PERMITTED_DATA_INCREASE;
   const instructions = [first];
   for (;;) {
-    while (len + EXPAND_LEN <= limit) {
-      if (len === whole) return instructions;
-      len = Math.min(whole, len + EXPAND_LEN);
+    for (;;) {
+      const answer = Math.min(EXPAND_LEN, whole - len);
+      if (len + answer > limit) break;
+      len += answer;
+      if (answer < EXPAND_LEN) return instructions;
+      if (len + EXPAND_LEN > limit) break;
     }
     limit = len + MAX_PERMITTED_DATA_INCREASE;
     instructions.push(later);

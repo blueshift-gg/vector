@@ -25,8 +25,9 @@ use crate::{
 ///
 /// An account grows [`MAX_PERMITTED_DATA_INCREASE`] bytes an instruction. A
 /// longer identity takes this instruction again, until the verifier returns
-/// nothing. Until then the account's nonce is zero, so
-/// nothing acts for it (see [`VectorAccount::is_initialized`]).
+/// its last answer: nothing, or less than `EXPAND_LEN` bytes. Until then the
+/// account's nonce is zero, so nothing acts for it (see
+/// [`VectorAccount::is_initialized`]).
 ///
 /// It gives an account that `Migrate` named another key that key, the one
 /// whose `SHA256(verifier || key)` it holds, and completes it in the same way.
@@ -39,7 +40,7 @@ use crate::{
 /// >   key, holding the key. Or take one whose identity is not complete
 /// > Append what the verifier returns, while the account can still grow
 /// > Top up the rent for the account's length
-/// > Once the verifier returns nothing, write the first nonce,
+/// > Once the verifier returns its last answer, write the first nonce,
 /// >   `SHA256(seed || latest slot hash)`, and the slot
 ///
 /// Accounts:

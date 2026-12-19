@@ -161,8 +161,8 @@ fn complete(
 ) -> ProgramResult {
     // Asks the verifier's `Expand` at least once a call, so it checks the
     // account's `state_len` in every one, the first included, and again
-    // while the account can still take a whole answer. None is longer than
-    // `EXPAND_LEN` bytes.
+    // while the account can still take a whole answer. Every answer but the
+    // last is `EXPAND_LEN` bytes, and none is longer.
 
     let address = *vector.address();
     let instruction = InstructionView {
@@ -210,10 +210,9 @@ fn complete(
 }
 
 /// Asks the verifier's `Expand` once, and appends its answer if it fits:
-/// whether it answered nothing, the last. One that does not fit is asked for
-/// again by the next call, as the verifier answers from the account's length.
-/// The answer is up to 1 KiB, so it lives in a frame of its own, apart from
-/// `complete`'s.
+/// whether that was the last. One that does not fit is asked for again by the
+/// next call, as the verifier answers from the account's length. The answer
+/// is up to 1 KiB, so it lives in a frame of its own, apart from `complete`'s.
 #[inline(never)]
 fn expand(
     instruction: &InstructionView,
@@ -239,7 +238,7 @@ fn expand(
     // resize. No other borrow of account data is alive: `more` is the return
     // data, not account data.
     unsafe { vector.borrow_unchecked_mut()[len..].copy_from_slice(more) };
-    Ok(false)
+    Ok(more.len() < EXPAND_LEN)
 }
 
 /// Closes `account`, which leaves it empty and the System program's. So

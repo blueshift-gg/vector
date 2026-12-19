@@ -60,17 +60,17 @@
 //!
 //! `Expand` is how an identity becomes more than the key it was created with.
 //! Vector's `Initialize` creates the account holding the key. It then calls
-//! the verifier with the account, read-only, and appends the return data (at
-//! most [`EXPAND_LEN`] bytes a call), until the verifier returns nothing: the
-//! identity is then complete. The account's length tells the verifier how far
-//! along it is. Every `Expand` refuses an account whose `state_len` is not
-//! its scheme's, which [`verify`] checks. Most verifiers add nothing, which
-//! [`verify`] answers for them. One whose verification needs the key expanded (ML-DSA-44's) returns
-//! the expansion a piece at a time, each computed from the key in the
-//! account. It tells the two apart with [`key_and_added`], and checks the
-//! key's length: Vector stores whatever key it is given, so one could be the
-//! key and then bytes of someone's choosing, which would read as an expansion
-//! already under way.
+//! the verifier with the account, read-only, and appends the return data
+//! ([`EXPAND_LEN`] bytes a call), until an answer is shorter: nothing, or
+//! fewer bytes. The identity is then complete. The account's length tells the
+//! verifier how far along it is. Every `Expand` refuses an account whose
+//! `state_len` is not its scheme's, which [`verify`] checks. Most verifiers
+//! add nothing, which [`verify`] answers for them. One whose verification
+//! needs the key expanded (ML-DSA-44's) returns the expansion a piece at a
+//! time, each computed from the key in the account. It tells the two apart
+//! with [`key_and_added`], and checks the key's length: Vector stores whatever
+//! key it is given, so one could be the key and then bytes of someone's
+//! choosing, which would read as an expansion already under way.
 #![no_std]
 
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
@@ -131,6 +131,8 @@ pub fn key_and_added(account: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 /// The most an `Expand` returns: all the return data the runtime carries.
+/// Every answer but the last is this long: clients plan the `Initialize`
+/// calls an identity takes by it.
 pub const EXPAND_LEN: usize = pinocchio::cpi::MAX_RETURN_DATA;
 
 // The instructions sysvar is the number of instructions and where each
