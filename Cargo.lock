@@ -3529,9 +3529,11 @@ dependencies = [
  "solana-instructions-sysvar 3.0.0",
  "solana-program-error",
  "solana-program-runtime",
+ "solana-sdk-ids",
  "solana-system-interface",
  "solana-xmss",
  "tempfile",
+ "vector-interface",
  "vector-signer",
  "vector-testing",
 ]

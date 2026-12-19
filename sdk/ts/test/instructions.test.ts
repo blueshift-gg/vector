@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { Connection, Keypair, PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, SYSVAR_CLOCK_PUBKEY, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { readFileSync } from "fs";
 import {
   NONCE_ACCOUNT_LEN,
@@ -18,7 +18,7 @@ import {
   type Approval,
   type SigningApproval,
 } from "../src/index.js";
-import { MAX_PASSTHROUGH_SIGNERS } from "../src/execute.js";
+import { MAX_PASSTHROUGH_SIGNERS, RESERVED } from "../src/execute.js";
 import { MAX_PERMITTED_DATA_INCREASE } from "../src/key.js";
 
 const read = (path: string) =>
@@ -35,6 +35,12 @@ test("the SDK's address, instructions and errors are the IDL's", () => {
     named(program.instructions.map((ix: any) => [ix.name, ix.arguments[0].defaultValue.number]))
   );
   expect(numbers(VectorError)).toEqual(named(program.errors.map((e: any) => [e.name, e.code])));
+});
+
+// Pinned by the Rust test `a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build`, against
+// solana-sdk-ids.
+test("the SDK's reserved accounts are agave's", () => {
+  expect([...RESERVED]).toEqual(read("fixtures/reserved.json"));
 });
 
 // Pinned by the Rust test `the_program_fixture_is_the_programs`.
@@ -124,6 +130,29 @@ test("a one-time key signs last, and nothing that does not check out", async () 
     run([{ ...once(), nonceAccount: { address: address(5), nonce: new Uint8Array(32) } }])
   ).rejects.toThrow("not finished");
   await expect(run([once()], { validUntil: -1 })).rejects.toThrow("u64");
+  // A program the transaction runs, asked writable.
+  const writable = new TransactionInstruction({
+    programId: address(9),
+    keys: [{ pubkey: address(9), isSigner: false, isWritable: true }],
+    data: new Uint8Array(),
+  });
+  await expect(run([once()], { after: [writable] })).rejects.toThrow("never writable");
+  // Unless the upgradeable loader is in the transaction: then it stays writable.
+  const loader = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+  const upgradeable = new TransactionInstruction({
+    ...writable,
+    keys: [...writable.keys, { pubkey: loader, isSigner: false, isWritable: false }],
+  });
+  prepare({ signers: [once()], feePayer: address(1), instructions: [], after: [upgradeable] });
+  // A sysvar or a builtin program, asked writable.
+  for (const reserved of [loader, SYSVAR_CLOCK_PUBKEY, SystemProgram.programId]) {
+    const after = new TransactionInstruction({
+      programId: address(9),
+      keys: [{ pubkey: reserved, isSigner: false, isWritable: true }],
+      data: new Uint8Array(),
+    });
+    await expect(run([once()], { after: [after] })).rejects.toThrow("never writable");
+  }
   // A nonce account for two signers, or that is another signer's vector account.
   const over = (signer: SigningApproval, address: PublicKey) => ({ ...signer, nonceAccount: { address, nonce: NONCE } });
   await expect(run([over(once(), address(5)), over(often(NONCE), address(5))])).rejects.toThrow("listed twice");

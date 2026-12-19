@@ -574,6 +574,99 @@ fn the_digest_covers_a_verify_but_its_address_and_the_signature() {
     assert_eq!(run(|verify| verify.accounts[1].is_writable = true), refused);
 }
 
+/// The runtime makes each program the transaction runs read-only in the
+/// instructions sysvar, whatever an instruction asks, unless the upgradeable
+/// loader is in it. A key that signed over a writable flag on one signed a
+/// sysvar the transaction never has, and is refused; over the flag the
+/// sysvar has, it lands, writable asked or not. Its SDK refuses to build
+/// the first. Here through a verifier that takes any signature, which a call
+/// after the `Advance` names as writable.
+#[test]
+fn advance_refuses_a_digest_over_a_program_the_runtime_makes_read_only() {
+    use solana_instruction::AccountMeta;
+
+    let (mollusk, any_signature) = any_signature();
+    let identity = [5; 8];
+    let mut signer = Owner::new(AnyKey::new(ANY_SIGNATURE, &identity, 8), |_| Ok(vec![1; 8]));
+    let vector = signer.account.address();
+    let account = build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity);
+    let accounts = [(vector, account), any_signature];
+    let after = [Instruction {
+        program_id: ANY_SIGNATURE,
+        accounts: vec![AccountMeta::new_readonly(ANY_SIGNATURE, false)],
+        data: vec![],
+    }];
+    let options = Options {
+        after: &after,
+        ..Options::default()
+    };
+    let mut transaction = execute(&mut [signer.at(NONCE)], &outer_signer(), &[], &options)
+        .unwrap()
+        .instructions;
+    assert_eq!(
+        transaction[0].accounts[1].pubkey,
+        digest(&transaction).into()
+    );
+    let run = |transaction: &[Instruction]| {
+        let result = process_transaction(&mollusk, transaction, &accounts, &[]);
+        (result.program_result, result.resulting_accounts == accounts)
+    };
+
+    transaction[2].accounts[0].is_writable = true;
+    assert_eq!(run(&transaction).0, TransactionProgramResult::Success);
+    transaction[0].accounts[1].pubkey = digest(&transaction).into();
+    assert_eq!(
+        run(&transaction),
+        (
+            TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature),
+            true
+        )
+    );
+}
+
+/// The digest a key signs over `transaction`, `[Verify, Advance, ...]` at
+/// [`NONCE`], with each account flagged as its instructions ask: what the SDK
+/// hashes, before the runtime has made any account read-only.
+fn digest(transaction: &[Instruction]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    use solana_instruction::{BorrowedAccountMeta, BorrowedInstruction};
+    use std::collections::HashMap;
+
+    let mut flags = HashMap::from([(outer_signer(), (true, true))]);
+    for meta in transaction.iter().flat_map(|ix| &ix.accounts) {
+        let (is_signer, is_writable) = flags.entry(meta.pubkey).or_default();
+        *is_signer |= meta.is_signer;
+        *is_writable |= meta.is_writable;
+    }
+    let borrowed: Vec<BorrowedInstruction> = (transaction.iter())
+        .map(|ix| BorrowedInstruction {
+            program_id: &ix.program_id,
+            accounts: (ix.accounts.iter())
+                .map(|meta| BorrowedAccountMeta {
+                    pubkey: &meta.pubkey,
+                    is_signer: flags[&meta.pubkey].0,
+                    is_writable: flags[&meta.pubkey].1,
+                })
+                .collect(),
+            data: &ix.data,
+        })
+        .collect();
+    let mut sysvar = solana_instructions_sysvar::construct_instructions_data(&borrowed);
+    let len = sysvar.len();
+    sysvar[len - 2..].copy_from_slice(&1u16.to_le_bytes());
+    let mut parts = [&[][..]; 4];
+    vector_interface::digest_parts(&sysvar, 0..1, &[0], &mut parts).unwrap();
+    let hash = parts
+        .iter()
+        .fold(Sha256::new(), |hash, part| hash.chain_update(part));
+    let hashed: [u8; 32] = hash.finalize().into();
+    Sha256::new()
+        .chain_update(hashed)
+        .chain_update(NONCE)
+        .finalize()
+        .into()
+}
+
 /// A verifier reads a `Verify`'s vector account and digest, and takes any
 /// accounts after them: a verifier may read more, and the digest covers them
 /// (see `the_digest_covers_accounts_after_the_digest` in `vector_interface`).

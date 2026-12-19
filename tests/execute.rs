@@ -9,6 +9,12 @@ use mollusk_svm::{program::keyed_account_for_system_program, result::Check, Moll
 use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
+use solana_sdk_ids::{
+    address_lookup_table, bpf_loader, bpf_loader_deprecated, bpf_loader_upgradeable,
+    compute_budget, config, ed25519_program, feature, loader_v4, native_loader, secp256k1_program,
+    secp256r1_program, stake, system_program, sysvar, vote, zk_elgamal_proof_program,
+    zk_token_proof_program,
+};
 use solana_system_interface::instruction::transfer;
 use vector_signer::{create_withdraw_instruction, execute, prepare, Approval, Options, Signing};
 use vector_testing::{outer_signer, AnyKey};
@@ -170,6 +176,92 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     let mut unfinished = once.at(NONCE);
     unfinished.approval.nonce_account = Some((payer, [0; 32]));
     run(&mut [unfinished], &[]).unwrap_err();
+    // A program the transaction runs, asked writable.
+    let program = Address::new_unique();
+    let after = [Instruction::new_with_bytes(
+        program,
+        &[],
+        vec![AccountMeta::new(program, false)],
+    )];
+    let options = Options {
+        after: &after,
+        ..Options::default()
+    };
+    execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
+    // Unless the upgradeable loader is in the transaction: then it stays
+    // writable.
+    let upgradeable = [Instruction::new_with_bytes(
+        program,
+        &[],
+        vec![
+            AccountMeta::new(program, false),
+            AccountMeta::new_readonly(bpf_loader_upgradeable::ID, false),
+        ],
+    )];
+    let options = Options {
+        after: &upgradeable,
+        ..Options::default()
+    };
+    prepare(&[once.at(NONCE).approval], &payer, &[], &options).unwrap();
+    // A sysvar or a builtin program asked writable: agave's reserved accounts,
+    // which `fixtures/reserved.json` holds for the TypeScript SDK's test.
+    let reserved = [
+        address_lookup_table::ID,
+        bpf_loader::ID,
+        bpf_loader_deprecated::ID,
+        bpf_loader_upgradeable::ID,
+        compute_budget::ID,
+        config::ID,
+        ed25519_program::ID,
+        feature::ID,
+        loader_v4::ID,
+        secp256k1_program::ID,
+        secp256r1_program::ID,
+        #[allow(deprecated)]
+        stake::config::ID,
+        stake::ID,
+        system_program::ID,
+        vote::ID,
+        zk_elgamal_proof_program::ID,
+        zk_token_proof_program::ID,
+        sysvar::clock::ID,
+        sysvar::epoch_rewards::ID,
+        sysvar::epoch_schedule::ID,
+        sysvar::fees::ID,
+        sysvar::instructions::ID,
+        sysvar::last_restart_slot::ID,
+        sysvar::recent_blockhashes::ID,
+        sysvar::rent::ID,
+        sysvar::rewards::ID,
+        sysvar::slot_hashes::ID,
+        sysvar::slot_history::ID,
+        sysvar::stake_history::ID,
+        native_loader::ID,
+        sysvar::ID,
+    ];
+    let fixture = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fixtures/reserved.json"
+    ))
+    .unwrap();
+    let listed = reserved.map(|address| format!(r#"  "{address}""#));
+    assert_eq!(fixture, format!("[\n{}\n]\n", listed.join(",\n")));
+    for reserved in reserved {
+        let after = [Instruction::new_with_bytes(
+            program,
+            &[],
+            vec![AccountMeta::new(reserved, false)],
+        )];
+        let options = Options {
+            after: &after,
+            ..Options::default()
+        };
+        let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
+        assert!(
+            error.to_string().contains("never writable"),
+            "{reserved}: {error}"
+        );
+    }
     // A nonce account for two signers, or that is another signer's vector.
     for nonce in [payer, often.account.address()] {
         let [mut first, mut second] = [once.at(NONCE), often.at(NONCE)];
@@ -214,7 +306,6 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     }
     // What the accounts run: a signer that is not an acting vector, or its
     // system address, signs the transaction itself.
-    let program = Address::new_unique();
     for address in [often.account.address(), pda] {
         let signers = vec![
             AccountMeta::new_readonly(vector, true),

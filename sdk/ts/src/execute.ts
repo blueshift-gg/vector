@@ -36,6 +36,47 @@ const MAX_V1_ADDRESSES = 64;
 /** Most accounts of one instruction that the accounts run. */
 const MAX_ACCOUNTS = 64;
 
+const BPF_LOADER_UPGRADEABLE = "BPFLoaderUpgradeab1e11111111111111111111111";
+
+/**
+ * The accounts the runtime never write-locks: the sysvars and builtin
+ * programs of `RESERVED_ACCOUNTS` in agave-reserved-account-keys 4.3.2, every
+ * one of them active: `fixtures/reserved.json`, which the Rust tests check.
+ */
+export const RESERVED = new Set([
+  "AddressLookupTab1e1111111111111111111111111",
+  "BPFLoader2111111111111111111111111111111111",
+  "BPFLoader1111111111111111111111111111111111",
+  BPF_LOADER_UPGRADEABLE,
+  "ComputeBudget111111111111111111111111111111",
+  "Config1111111111111111111111111111111111111",
+  "Ed25519SigVerify111111111111111111111111111",
+  "Feature111111111111111111111111111111111111",
+  "LoaderV411111111111111111111111111111111111",
+  "KeccakSecp256k11111111111111111111111111111",
+  "Secp256r1SigVerify1111111111111111111111111",
+  "StakeConfig11111111111111111111111111111111",
+  "Stake11111111111111111111111111111111111111",
+  "11111111111111111111111111111111",
+  "Vote111111111111111111111111111111111111111",
+  "ZkE1Gama1Proof11111111111111111111111111111",
+  "ZkTokenProof1111111111111111111111111111111",
+  "SysvarC1ock11111111111111111111111111111111",
+  "SysvarEpochRewards1111111111111111111111111",
+  "SysvarEpochSchedu1e111111111111111111111111",
+  "SysvarFees111111111111111111111111111111111",
+  "Sysvar1nstructions1111111111111111111111111",
+  "SysvarLastRestartS1ot1111111111111111111111",
+  "SysvarRecentB1ockHashes11111111111111111111",
+  "SysvarRent111111111111111111111111111111111",
+  "SysvarRewards111111111111111111111111111111",
+  "SysvarS1otHashes111111111111111111111111111",
+  "SysvarS1otHistory11111111111111111111111111",
+  "SysvarStakeHistory1111111111111111111111111",
+  "NativeLoader1111111111111111111111111111111",
+  "Sysvar1111111111111111111111111111111111111",
+]);
+
 /**
  * An approval with what signs it, what {@link execute} takes: `sign` is the
  * private key's signature of the bytes it is given ({@link Key.message}), as
@@ -252,6 +293,26 @@ function prepareWith(params: PrepareParams) {
   const all = [...before, ...verifies, ...rest];
   const first = before.length;
   const index = first + signers.length;
+  // The runtime makes each program the transaction runs read-only, whatever
+  // an instruction asks, unless the upgradeable loader is in it: the digest
+  // would cover a flag the sysvar never has. It makes the sysvars and
+  // builtins read-only too.
+  const programs = new Set(all.map((ix) => ix.programId.toBase58()));
+  const metas = all.flatMap((ix) => ix.keys);
+  const loaded = [...programs, ...metas.map(({ pubkey }) => pubkey.toBase58())].some(
+    (address) => address === BPF_LOADER_UPGRADEABLE
+  );
+  for (const { pubkey, isWritable } of metas) {
+    const address = pubkey.toBase58();
+    if (isWritable && RESERVED.has(address)) {
+      throw new Error(`${address} is a sysvar or a builtin program: it is never writable`);
+    }
+    if (isWritable && !loaded && programs.has(address)) {
+      throw new Error(
+        `${address} is a program the transaction runs, without the upgradeable loader: it is never writable`
+      );
+    }
+  }
   const flags = new Map([[feePayer.toBase58(), 3]]);
   for (const { pubkey, isSigner, isWritable } of all.flatMap((ix) => ix.keys)) {
     const key = pubkey.toBase58();

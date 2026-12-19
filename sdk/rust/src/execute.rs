@@ -28,10 +28,49 @@ use solana_message::v1::{
 use vector_interface::{digest_parts, split_verify};
 
 use crate::{
-    key::Signs, Approval, SignError, Signing, VectorInstruction, ID, MAX_PASSTHROUGH_SIGNERS,
+    key::{Signs, SYSTEM_PROGRAM},
+    Approval, SignError, Signing, VectorInstruction, ID, MAX_PASSTHROUGH_SIGNERS,
 };
 
 const INSTRUCTIONS_SYSVAR: Address = address!("Sysvar1nstructions1111111111111111111111111");
+const BPF_LOADER_UPGRADEABLE: Address = address!("BPFLoaderUpgradeab1e11111111111111111111111");
+
+/// The accounts the runtime never write-locks: the sysvars and builtin
+/// programs of `RESERVED_ACCOUNTS` in agave-reserved-account-keys 4.3.2, every
+/// one of them active: `fixtures/reserved.json`, which the tests check.
+const RESERVED: [Address; 31] = [
+    address!("AddressLookupTab1e1111111111111111111111111"),
+    address!("BPFLoader2111111111111111111111111111111111"),
+    address!("BPFLoader1111111111111111111111111111111111"),
+    BPF_LOADER_UPGRADEABLE,
+    address!("ComputeBudget111111111111111111111111111111"),
+    address!("Config1111111111111111111111111111111111111"),
+    address!("Ed25519SigVerify111111111111111111111111111"),
+    address!("Feature111111111111111111111111111111111111"),
+    address!("LoaderV411111111111111111111111111111111111"),
+    address!("KeccakSecp256k11111111111111111111111111111"),
+    address!("Secp256r1SigVerify1111111111111111111111111"),
+    address!("StakeConfig11111111111111111111111111111111"),
+    address!("Stake11111111111111111111111111111111111111"),
+    SYSTEM_PROGRAM,
+    address!("Vote111111111111111111111111111111111111111"),
+    address!("ZkE1Gama1Proof11111111111111111111111111111"),
+    address!("ZkTokenProof1111111111111111111111111111111"),
+    address!("SysvarC1ock11111111111111111111111111111111"),
+    address!("SysvarEpochRewards1111111111111111111111111"),
+    address!("SysvarEpochSchedu1e111111111111111111111111"),
+    address!("SysvarFees111111111111111111111111111111111"),
+    INSTRUCTIONS_SYSVAR,
+    address!("SysvarLastRestartS1ot1111111111111111111111"),
+    address!("SysvarRecentB1ockHashes11111111111111111111"),
+    address!("SysvarRent111111111111111111111111111111111"),
+    address!("SysvarRewards111111111111111111111111111111"),
+    address!("SysvarS1otHashes111111111111111111111111111"),
+    address!("SysvarS1otHistory11111111111111111111111111"),
+    address!("SysvarStakeHistory1111111111111111111111111"),
+    address!("NativeLoader1111111111111111111111111111111"),
+    address!("Sysvar1111111111111111111111111111111111111"),
+];
 
 /// Most accounts of one instruction that `Passthrough` runs: what pinocchio
 /// lays out on the stack (`MAX_STATIC_CPI_ACCOUNTS`).
@@ -303,6 +342,31 @@ fn prepare_all(
         .chain(&verifies)
         .chain(&after)
         .collect();
+    // The runtime makes each program the transaction runs read-only, whatever
+    // an instruction asks, unless the upgradeable loader is in it: the digest
+    // would cover a flag the sysvar never has. It makes the sysvars and
+    // builtins read-only too.
+    let programs: Vec<&Address> = instructions.iter().map(|ix| &ix.program_id).collect();
+    let metas = || instructions.iter().flat_map(|ix| &ix.accounts);
+    let loaded = programs.contains(&&BPF_LOADER_UPGRADEABLE)
+        || metas().any(|meta| meta.pubkey == BPF_LOADER_UPGRADEABLE);
+    for address in metas()
+        .filter(|meta| meta.is_writable)
+        .map(|meta| meta.pubkey)
+    {
+        if RESERVED.contains(&address) {
+            return Err(format!(
+                "{address} is a sysvar or a builtin program: it is never writable"
+            )
+            .into());
+        }
+        if !loaded && programs.contains(&&address) {
+            return Err(format!(
+                "{address} is a program the transaction runs, without the upgradeable loader: it is never writable"
+            )
+            .into());
+        }
+    }
     let mut flags = HashMap::from([(*fee_payer, (true, true))]);
     for meta in instructions.iter().flat_map(|ix| &ix.accounts) {
         let (is_signer, is_writable) = flags.entry(meta.pubkey).or_default();
