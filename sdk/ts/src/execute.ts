@@ -10,6 +10,10 @@
  *
  * A `Verify` names the digest and carries a signature over it, so neither
  * can be in what is hashed. The digest becomes the next nonce of every signer.
+ *
+ * A V1 transaction's limits (compute, heap, loaded data, priority fee) are
+ * not instructions, so no key signs them: whoever sends it sets them, and a
+ * program the accounts call can see the compute left.
  */
 import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@solana/web3.js";
 

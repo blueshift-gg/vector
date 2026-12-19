@@ -12,6 +12,10 @@
 //! A `Verify` names the digest and carries a signature over it, so neither
 //! can be in what is hashed ([`vector_interface::digest_parts`]). The
 //! digest becomes the next nonce of every signer.
+//!
+//! A V1 transaction's limits (compute, heap, loaded data, priority fee) are
+//! not instructions, so no key signs them: whoever sends it sets them, and a
+//! program the accounts call can see the compute left.
 
 use std::{collections::HashMap, sync::Arc};
 
