@@ -328,10 +328,14 @@ fn prepare_all(
         .zip(&heads)
         .map(|(approval, head)| Instruction {
             program_id: approval.key.verifier(),
-            accounts: vec![
-                AccountMeta::new_readonly(approval.address, false),
-                AccountMeta::new_readonly(Address::default(), false),
-            ],
+            accounts: [
+                vec![
+                    AccountMeta::new_readonly(approval.address, false),
+                    AccountMeta::new_readonly(Address::default(), false),
+                ],
+                approval.key.verify_accounts(),
+            ]
+            .concat(),
             data: [&head[..], &vec![0; approval.key.signature_len()]].concat(),
         })
         .collect();

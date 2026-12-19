@@ -79,6 +79,13 @@ pub trait Key {
     /// Length of a signature as its `Verify` carries it: the digest covers it.
     fn signature_len(&self) -> usize;
 
+    /// Accounts its verifier reads besides the vector account and the
+    /// digest: its `Verify` lists them after those two, and the digest covers
+    /// them. None by default.
+    fn verify_accounts(&self) -> Vec<AccountMeta> {
+        vec![]
+    }
+
     /// What the private key signs for a transaction's `digest`.
     fn message(&self, digest: &[u8; 32]) -> Vec<u8> {
         signed(digest).to_vec()
@@ -99,6 +106,7 @@ pub(crate) trait Signs {
     fn verifier(&self) -> Address;
     fn state_len(&self) -> u16;
     fn signature_len(&self) -> usize;
+    fn verify_accounts(&self) -> Vec<AccountMeta>;
     fn message(&self, digest: &[u8; 32]) -> Vec<u8>;
     fn encode(&self, update: &[u8], signature: Vec<u8>) -> Result<Vec<u8>, SignError>;
 }
@@ -112,6 +120,9 @@ impl<K: Key> Signs for K {
     }
     fn signature_len(&self) -> usize {
         Key::signature_len(self)
+    }
+    fn verify_accounts(&self) -> Vec<AccountMeta> {
+        Key::verify_accounts(self)
     }
     fn message(&self, digest: &[u8; 32]) -> Vec<u8> {
         Key::message(self, digest)

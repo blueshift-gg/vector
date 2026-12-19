@@ -542,3 +542,59 @@ fn a_key_is_asked_its_update_once() {
     };
     assert_eq!((count, update), (1, signature));
 }
+
+/// A key whose verifier reads one more account: its `Verify` carries it after
+/// the digest, the digest covers it, and the `Advance` lands.
+#[test]
+fn a_verify_carries_the_accounts_its_key_asks_for() {
+    struct Extra(AnyKey, Address);
+    impl vector_signer::Key for Extra {
+        type Update = Vec<u8>;
+        fn verifier(&self) -> Address {
+            self.0.verifier
+        }
+        fn identity(&self) -> Vec<u8> {
+            self.0.identity.clone()
+        }
+        fn update(&self, update: &Vec<u8>) -> Result<Vec<u8>, vector_signer::SignError> {
+            self.0.update(update)
+        }
+        fn signature_len(&self) -> usize {
+            self.0.signature_len
+        }
+        fn message(&self, digest: &[u8; 32]) -> Vec<u8> {
+            self.0.message(digest)
+        }
+        fn verify_accounts(&self) -> Vec<AccountMeta> {
+            vec![AccountMeta::new_readonly(self.1, false)]
+        }
+    }
+    let mut one = ed25519(&key(1));
+    let signed = |extra: Address, one: &mut crate::keys::Owner| {
+        let account = vector_signer::Account::new(Extra(one.account.key().clone(), extra));
+        let signing = account
+            .at(NONCE, vec![])
+            .sign_with(|m| one.sign(m.try_into()?));
+        execute(&mut [signing], &outer_signer(), &[], &Options::default()).unwrap()
+    };
+    let extra = Address::new_unique();
+    let executed = signed(extra, &mut one);
+    assert_eq!(
+        executed.instructions[0].accounts[2],
+        AccountMeta::new_readonly(extra, false)
+    );
+    assert_ne!(
+        executed.digest,
+        signed(Address::new_unique(), &mut one).digest
+    );
+
+    let mut world = accounts(&key(1)).to_vec();
+    world.push((extra, Account::new(FUNDS, 0, &Address::default())));
+    let world = send(
+        &mollusk(),
+        &executed.instructions,
+        &world,
+        &[Check::success()],
+    );
+    assert_eq!(world[0].1.data[..32], executed.digest);
+}

@@ -194,6 +194,7 @@ function prepareWith(params: PrepareParams) {
       verifier: key.verifier,
       stateLength: key.stateLength,
       signatureLength: key.signatureLength,
+      verifyAccounts: (key.verifyAccounts ?? []).map((meta) => ({ ...meta, pubkey: own(meta.pubkey) })),
       message: key.message.bind(key),
       encode: key.encode.bind(key),
     },
@@ -286,7 +287,7 @@ function prepareWith(params: PrepareParams) {
     ({ key, address }, i) =>
       new TransactionInstruction({
         programId: key.verifier,
-        keys: [readonly(address), readonly(PublicKey.default)],
+        keys: [readonly(address), readonly(PublicKey.default), ...key.verifyAccounts],
         data: concatBytes(updates[i], new Uint8Array(key.signatureLength)),
       })
   );
@@ -377,7 +378,7 @@ function prepareWith(params: PrepareParams) {
         (verify, i) =>
           new TransactionInstruction({
             ...verify,
-            keys: [verify.keys[0], readonly(name)],
+            keys: [verify.keys[0], readonly(name), ...verify.keys.slice(2)],
             data: concatBytes(updates[i], signatures[i]),
           })
       ),

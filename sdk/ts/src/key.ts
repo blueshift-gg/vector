@@ -1,5 +1,5 @@
 /** A key of one verifier, its account, and its approval of a transaction. */
-import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
+import { PublicKey, SystemProgram, TransactionInstruction, type AccountMeta } from "@solana/web3.js";
 
 import { PROGRAM_ID, VECTOR_HEADER_LEN, VectorInstruction } from "./account.js";
 import { findSystemPda, findVectorPda } from "./address.js";
@@ -53,6 +53,12 @@ export interface Key<U = void> {
   /** Length of a signature as its `Verify` carries it: the digest covers it. */
   readonly signatureLength: number;
   /**
+   * Accounts its verifier reads besides the vector account and the digest:
+   * its `Verify` lists them after those two, and the digest covers them.
+   * None if absent.
+   */
+  readonly verifyAccounts?: readonly AccountMeta[];
+  /**
    * What a signature named by `update` writes over the start of the identity,
    * as its verifier checks it. The digest covers it. Throws for an update its
    * verifier refuses: `at` calls it once, before anything is signed, and
@@ -88,6 +94,7 @@ export function verifierKey<U = void>(key: {
   verifier: PublicKey;
   identity: Uint8Array;
   signatureLength: number;
+  verifyAccounts?: readonly AccountMeta[];
   identityLength?: number;
   stateLength?: number;
   update?: (update: U) => Uint8Array;
@@ -103,6 +110,7 @@ export function verifierKey<U = void>(key: {
     stateLength: Number(fits(16, key.stateLength ?? 0, "stateLength")),
     update: key.update ?? (() => new Uint8Array()),
     ...(key.updates && { updates: key.updates }),
+    ...(key.verifyAccounts && { verifyAccounts: key.verifyAccounts }),
     message: key.message ?? signed,
     encode: key.encode ?? ((_, signature) => signature),
   };

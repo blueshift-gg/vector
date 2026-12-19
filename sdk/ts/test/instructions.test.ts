@@ -317,6 +317,20 @@ test("a key that writes over the digest it is given changes no other key's messa
   for (const verify of verifies) expect(verify.keys[1].pubkey.toBytes()).toEqual(prepared.digest);
 });
 
+test("a Verify carries the accounts its key asks for, and the digest covers them", () => {
+  const extra = (pubkey: PublicKey) =>
+    prepare({
+      signers: [vector({ ...key(7), verifyAccounts: [{ pubkey, isSigner: false, isWritable: false }] }).at(NONCE)],
+      feePayer: address(1),
+      instructions: [],
+    });
+  const prepared = extra(address(3));
+  const [verify] = prepared.finish([new Uint8Array(64)]);
+  expect(verify.keys[2]).toEqual({ pubkey: address(3), isSigner: false, isWritable: false });
+  expect(verify.keys[1].pubkey.toBytes()).toEqual(prepared.digest);
+  expect(extra(address(4)).digest).not.toEqual(prepared.digest);
+});
+
 // A key that never changes signs a `Verify` that is the signature alone: its
 // account's `state_len` of 0 says there is no update. One that changes
 // carries its update behind its length. Pinned by the Rust test
