@@ -169,8 +169,9 @@ impl<K: Key> Account<K> {
     /// at this address. Run the first through [`execute`](crate::execute), as
     /// the current key. The others go after it
     /// ([`Options::after`](crate::Options)) or in other transactions, sent by
-    /// anyone. Then [`from_address`](Self::from_address) of this address is
-    /// the account.
+    /// anyone. `payer` signs the `Migrate` too, and tops up the rent of an
+    /// identity under 32 bytes, which grows to hold the hash. Then
+    /// [`from_address`](Self::from_address) of this address is the account.
     ///
     /// `key` does not sign here, so make sure that it can, and keep its bytes
     /// until the last lands: an account whose key is lost is lost.
@@ -184,6 +185,8 @@ impl<K: Key> Account<K> {
             accounts: vec![
                 AccountMeta::new(self.address, true),
                 AccountMeta::new_readonly(key.verifier(), false),
+                AccountMeta::new(*payer, true),
+                AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
             ],
             data: [
                 &[VectorInstruction::Migrate as u8][..],
@@ -213,6 +216,9 @@ impl<K: Key> Account<K> {
     }
 }
 
+/// The System program.
+pub(crate) const SYSTEM_PROGRAM: Address = address!("11111111111111111111111111111111");
+
 /// The instructions that store `key` in the account at `vector`.
 fn create(payer: &Address, vector: &Address, key: &impl Key) -> Vec<Instruction> {
     let identity = key.identity();
@@ -221,7 +227,7 @@ fn create(payer: &Address, vector: &Address, key: &impl Key) -> Vec<Instruction>
         accounts: vec![
             AccountMeta::new(*payer, true),
             AccountMeta::new(*vector, false),
-            AccountMeta::new_readonly(address!("11111111111111111111111111111111"), false),
+            AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
             AccountMeta::new_readonly(key.verifier(), false),
         ],
         data: [

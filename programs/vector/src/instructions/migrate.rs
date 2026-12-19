@@ -1,6 +1,6 @@
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 
-use crate::instructions::{store_identity, validate_vector_account};
+use crate::instructions::{store_identity, top_up, validate_vector_account};
 
 /// # Migrate
 ///
@@ -11,7 +11,8 @@ use crate::instructions::{store_identity, validate_vector_account};
 /// It takes the hash of the key, not the key, so it costs as little for any
 /// key: `Initialize` then gives the account the key, as it gives a new
 /// account the key its address is made of, and anyone can send it. Until
-/// that completes, nothing acts for the account.
+/// that completes, nothing acts for the account. An identity under 32 bytes
+/// grows to hold the hash: the payer tops up its rent.
 ///
 /// The new key does not sign. One that nobody can sign with, whose bytes are
 /// lost, or that its verifier refuses, loses the account and all it holds:
@@ -22,11 +23,14 @@ use crate::instructions::{store_identity, validate_vector_account};
 /// >   ones: the identity is then a commitment to the key
 /// > Clear the nonce. The account's first nonce under the new key is one it
 /// >   never had, so nothing signed before works after
+/// > Top up the rent for the account's length
 ///
 /// Accounts:
 ///
-/// 1. vector:    [signer, mut]
-/// 2. verifier:  the program that checks the new key's signatures
+/// 1. vector:          [signer, mut]
+/// 2. verifier:        the program that checks the new key's signatures
+/// 3. payer:           [signer, mut]
+/// 4. system_program:  [executable]
 ///
 /// Parameters:
 ///
@@ -38,7 +42,9 @@ use crate::instructions::{store_identity, validate_vector_account};
 ///   migrated in
 /// - Verifier: executable, not the zero address. Not otherwise checked,
 ///   since `Initialize` calls it
+/// - Payer, SystemProgram: not checked, since the CPI fails on wrong ones
 pub struct Migrate<'a> {
+    payer: &'a AccountView,
     vector: &'a mut AccountView,
     verifier: Address,
     state_len: u16,
@@ -49,7 +55,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Migrate<'a> {
     type Error = ProgramError;
 
     fn try_from((data, accounts): (&'a [u8], &'a mut [AccountView])) -> Result<Self, Self::Error> {
-        let [vector, verifier] = accounts else {
+        let [vector, verifier, payer, _system_program] = accounts else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
         validate_vector_account(vector)?;
@@ -67,6 +73,7 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Migrate<'a> {
         };
 
         Ok(Self {
+            payer,
             vector,
             verifier: *verifier.address(),
             state_len: u16::from_le_bytes(*state_len),
@@ -85,6 +92,7 @@ impl<'a> Migrate<'a> {
             self.state_len,
             self.key_hash,
             true,
-        )
+        )?;
+        top_up(self.payer, self.vector)
     }
 }

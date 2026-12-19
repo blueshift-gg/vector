@@ -179,21 +179,9 @@ fn complete(
         }
     };
 
-    // Tops up the rent. Each call leaves the account with the rent for its
-    // length now: the next call may be another payer's, in another
-    // transaction.
-
-    let rent = Rent::get()?.try_minimum_balance(vector.data_len())?;
-    if vector.lamports() < rent {
-        Transfer {
-            from: payer,
-            to: vector,
-            // Note: The subtraction cannot underflow, since the account
-            // holds less than the rent.
-            lamports: rent - vector.lamports(),
-        }
-        .invoke()?;
-    }
+    // Each call leaves the account with the rent for its length now: the
+    // next call may be another payer's, in another transaction.
+    top_up(payer, vector)?;
 
     // Writes the first nonce and the slot, once the identity is complete.
 
@@ -239,6 +227,23 @@ fn expand(
     // data, not account data.
     unsafe { vector.borrow_unchecked_mut()[len..].copy_from_slice(more) };
     Ok(more.len() < EXPAND_LEN)
+}
+
+/// Tops up the rent of the vector account for its length now, from `payer`.
+#[inline(always)]
+fn top_up(payer: &AccountView, vector: &mut AccountView) -> ProgramResult {
+    let rent = Rent::get()?.try_minimum_balance(vector.data_len())?;
+    if vector.lamports() < rent {
+        Transfer {
+            from: payer,
+            to: vector,
+            // Note: The subtraction cannot underflow, since the account
+            // holds less than the rent.
+            lamports: rent - vector.lamports(),
+        }
+        .invoke()?;
+    }
+    Ok(())
 }
 
 /// Closes `account`, which leaves it empty and the System program's. So

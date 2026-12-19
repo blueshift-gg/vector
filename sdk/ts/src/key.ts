@@ -142,8 +142,10 @@ export interface Account<U = void> {
    * Move the account to `key`: a `Migrate`, which names it by its hash and
    * which the account signs, then {@link Account.initialize} of `key` at this
    * address. Run the first through `execute`, as the current key. The others
-   * go in its `after` or in other transactions, sent by anyone. Then
-   * `vector(key, address)` is the account.
+   * go in its `after` or in other transactions, sent by anyone. `payer` signs
+   * the `Migrate` too, and tops up the rent of an identity under 32 bytes,
+   * which grows to hold the hash. Then `vector(key, address)` is the
+   * account.
    *
    * `key` does not sign here, so make sure that it can, and keep its bytes
    * until the last lands: an account whose key is lost is lost.
@@ -174,6 +176,8 @@ export function vector<U = void>(key: Key<U>, address?: PublicKey): Account<U> {
         keys: [
           { pubkey: vector, isSigner: true, isWritable: true },
           { pubkey: to.verifier, isSigner: false, isWritable: false },
+          { pubkey: payer, isSigner: true, isWritable: true },
+          { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
         ],
         data: concatBytes(
           Uint8Array.of(VectorInstruction.Migrate),

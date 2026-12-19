@@ -153,6 +153,8 @@ pub enum VectorInstruction {
             docs = "The program that checks the new key's signatures",
             display(label = "New verifier")
         )),
+        codama(account(name = "payer", signer, writable, default_value = payer, display(label = "Payer"))),
+        codama(account(name = "system_program", default_value = program("system"), display(skip = always))),
         codama(argument("state_len", number(u16))),
         codama(argument("key_hash", fixed_size(bytes, 32), docs = "SHA256(verifier || key)")),
         codama(display(

@@ -353,6 +353,28 @@ fn a_migration_to_no_program_is_refused() {
     }
 }
 
+/// An EIP-191 identity is 20 bytes, less than the 32-byte hash `Migrate`
+/// stores in its place. The account was funded to its rent exactly, and
+/// `Migrate` tops up the rent for its new length from the payer, so it
+/// lands alone, and the `Initialize` later.
+#[test]
+fn a_short_identity_funded_at_its_rent_migrates_alone() {
+    let mut old = owner(EIP191, 1);
+    let rent = (at(5).sysvars.rent).minimum_balance(HEADER + old.account.key().identity.len());
+    let mut world = World::of(&old, rent);
+    let new = at_vector(owner(ED25519, 2), world.vector);
+    let calls = new.account.migrate(&world.payer, new.account.key());
+    let migrate = world.run(&mut old, &calls[..1], &[]);
+    assert_eq!(world.send(&migrate), Success);
+    let account = world.account();
+    assert_eq!(account.data.len(), HEADER + 32);
+    assert_eq!(
+        account.lamports,
+        (world.mollusk.sysvars.rent).minimum_balance(HEADER + 32)
+    );
+    assert_eq!(world.send(&calls[1..]), Success);
+}
+
 /// A first nonce is made of the slot, so an account that migrated twice in
 /// one could be back at its first key and a nonce it held before. It waits,
 /// and what the first key signed before it left is refused once it is back.
