@@ -11,6 +11,10 @@ use crate::{instructions::check_account_owner, state::VectorAccount};
 /// Send lamports from a vector account to the receiver: any it holds above
 /// its rent.
 ///
+/// It never takes an account below its rent, nor deepens a deficit it
+/// already has: one under its rent can still withdraw nothing. So a
+/// `Withdraw` that lands is no proof the account is funded to its rent.
+///
 /// It runs inside a `Passthrough`, which is what makes the vector a signer.
 ///
 /// Accounts:
