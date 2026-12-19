@@ -425,6 +425,33 @@ fn advance_refuses_a_vector_listed_twice() {
     }
 }
 
+/// A nonce account moves one vector's nonce: listed under another signer
+/// too, the `Advance` refuses it as that signer's, so one nonce never moves
+/// for two signatures. The SDK refuses to build it: each signs alone here,
+/// and one `Advance` then lists both.
+#[test]
+fn advance_refuses_a_nonce_account_listed_under_two_signers() {
+    let world = World::new();
+    let [zero, _] = world.nonces;
+    let other = SigningKey::from_bytes(&[6; 32]);
+    let identity = ed25519_pubkey(&other);
+    let mut accounts = world.accounts.clone();
+    accounts.push((
+        ed25519(&other).account.address(),
+        build_vector_account(NONCE, &ED25519, &identity, FUNDS, &identity),
+    ));
+    let sign = |mut signer: Owner<'static>| {
+        let mut approval = signer.at(NONCE);
+        approval.approval.nonce_account = Some((zero, FIRST));
+        advance(&mut [approval], &[]).instructions
+    };
+    let [first, second] = [world.signer(), ed25519(&other)].map(sign);
+    let mut transaction = vec![first[0].clone(), second[0].clone(), first[1].clone()];
+    let listed = second[1].accounts.split_last().unwrap().1;
+    transaction[2].accounts.splice(0..0, listed.iter().cloned());
+    world.refused(&transaction, &accounts, 2, VectorError::ForeignNonce.into());
+}
+
 /// Moving the vector's own nonce, with one entry, cancels every signature
 /// outstanding over it and over every nonce account of the vector.
 #[test]
@@ -626,8 +653,9 @@ fn one_account_in_two_positions_is_refused_or_harmless() {
 
     // Advance with the vector as its own nonce account: it counts as a second
     // signer, which has no `Verify`. With one, it is listed twice (see
-    // `advance_refuses_a_vector_listed_twice`).
-    let mut advance = world.sign(Some((vector, NONCE)), &[]).instructions;
+    // `advance_refuses_a_vector_listed_twice`). The SDK refuses to build it.
+    let mut advance = world.sign(Some((zero, FIRST)), &[]).instructions;
+    advance[1].accounts[1] = AccountMeta::new(vector, false);
     world.refused(
         &advance,
         &world.accounts,

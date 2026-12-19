@@ -124,6 +124,10 @@ test("a one-time key signs last, and nothing that does not check out", async () 
     run([{ ...once(), nonceAccount: { address: address(5), nonce: new Uint8Array(32) } }])
   ).rejects.toThrow("not finished");
   await expect(run([once()], { validUntil: -1 })).rejects.toThrow("u64");
+  // A nonce account for two signers, or that is another signer's vector account.
+  const over = (signer: SigningApproval, address: PublicKey) => ({ ...signer, nonceAccount: { address, nonce: NONCE } });
+  await expect(run([over(once(), address(5)), over(often(NONCE), address(5))])).rejects.toThrow("listed twice");
+  await expect(run([over(once(), often(NONCE).address), often(NONCE)])).rejects.toThrow("listed twice");
   // An address off the curve, which no key signs a transaction for, as the fee payer or a signer of an
   // instruction before or after: a vector or system address, which signs only in the Passthrough, or
   // another PDA.

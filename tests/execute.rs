@@ -170,6 +170,15 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     let mut unfinished = once.at(NONCE);
     unfinished.approval.nonce_account = Some((payer, [0; 32]));
     run(&mut [unfinished], &[]).unwrap_err();
+    // A nonce account for two signers, or that is another signer's vector.
+    for nonce in [payer, often.account.address()] {
+        let [mut first, mut second] = [once.at(NONCE), often.at(NONCE)];
+        first.approval.nonce_account = Some((nonce, NONCE));
+        if nonce == payer {
+            second.approval.nonce_account = Some((nonce, NONCE));
+        }
+        run(&mut [first, second], &[]).unwrap_err();
+    }
     // An address off the curve, which no key signs a transaction for, as the
     // fee payer or a signer of an instruction before or after: a vector or
     // system address, which signs only in the Passthrough, or another PDA.

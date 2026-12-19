@@ -189,7 +189,11 @@ fn prepare_all(
     if signers.len() > MAX_PASSTHROUGH_SIGNERS {
         return Err(format!("over {MAX_PASSTHROUGH_SIGNERS} accounts sign").into());
     }
-    for (i, approval) in signers.iter().enumerate() {
+    // Each account once: a vector signs a transaction once, and a nonce account
+    // moves one vector's nonce, so the `Advance` refuses one listed for two or
+    // as another signer's vector.
+    let mut listed = vec![];
+    for approval in signers {
         let address = approval.address;
         if let Err(error) = &approval.update {
             return Err(format!("{address}: {error}").into());
@@ -198,8 +202,13 @@ fn prepare_all(
             return Err(format!("{address}: {error}").into());
         }
         verify_head(approval).map_err(|error| format!("{address}: {error}"))?;
-        if signers[..i].iter().any(|s| s.address == address) {
-            return Err(format!("{address} is listed twice: it signs a transaction once").into());
+        for account in std::iter::once(address).chain(approval.nonce_account.map(|(a, _)| a)) {
+            if listed.contains(&account) {
+                return Err(
+                    format!("{account} is listed twice: it signs a transaction once").into(),
+                );
+            }
+            listed.push(account);
         }
         let over = approval
             .nonce_account

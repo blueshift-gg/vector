@@ -167,11 +167,16 @@ function prepareWith(params: PrepareParams) {
   if (signers.length > MAX_PASSTHROUGH_SIGNERS) {
     throw new Error(`Over ${MAX_PASSTHROUGH_SIGNERS} accounts sign`);
   }
+  // Each account once: a vector signs a transaction once, and a nonce account
+  // moves one vector's nonce, so the `Advance` refuses one listed for two or
+  // as another signer's vector.
   const listed = new Set<string>();
   for (const { address: vector, nonce, nonceAccount } of signers) {
     const address = vector.toBase58();
-    if (listed.has(address)) throw new Error(`${address} is listed twice: it signs a transaction once`);
-    listed.add(address);
+    for (const account of [address, ...(nonceAccount ? [nonceAccount.address.toBase58()] : [])]) {
+      if (listed.has(account)) throw new Error(`${account} is listed twice: it signs a transaction once`);
+      listed.add(account);
+    }
     for (const value of [nonce, nonceAccount?.nonce ?? nonce]) {
       if (isZero(exactly(32, value, "A nonce"))) {
         throw new Error(`${address} has no nonce: an account is not finished`);
