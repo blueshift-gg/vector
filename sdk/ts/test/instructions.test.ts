@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { Connection, Keypair, PublicKey, TransactionInstruction } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { readFileSync } from "fs";
 import {
   NONCE_ACCOUNT_LEN,
@@ -167,6 +167,17 @@ test("a one-time key signs last, and nothing that does not check out", async () 
     data: new Uint8Array(),
   });
   await expect(run([once()], { after: [many] })).rejects.toThrow("addresses, over the 64 of a V1 transaction");
+  // Small enough, but an instruction would start past 64 KiB of the sysvar.
+  const wide = new TransactionInstruction({
+    programId: address(9),
+    keys: Array.from({ length: 64 }, () => ({ pubkey: address(8), isSigner: false, isWritable: false })),
+    data: new Uint8Array(),
+  });
+  await expect(run([once()], { after: Array(32).fill(wide) })).rejects.toThrow("past 64 KiB");
+  // The audit's case: nine transfers of 250 accounts each, every one of them the fee payer's.
+  const padded = SystemProgram.transfer({ fromPubkey: address(1), toPubkey: address(1), lamports: 0 });
+  padded.keys.push(...Array.from({ length: 248 }, () => ({ pubkey: address(1), isSigner: false, isWritable: false })));
+  await expect(run([once()], { after: Array(9).fill(padded) })).rejects.toThrow("past 64 KiB");
   expect(asked).toEqual([]);
 });
 

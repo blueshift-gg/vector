@@ -276,6 +276,9 @@ function prepareWith(params: PrepareParams) {
   let offset = 2 + 2 * all.length;
   const offsets = parts.map((instruction) => {
     const start = offset;
+    // Each account is 33 bytes here and 1 in the transaction: a transaction
+    // that fits can still start an instruction past what a u16 holds.
+    if (start > 0xffff) throw new Error("an instruction starts past 64 KiB of the instructions sysvar");
     offset += instruction.reduce((len, [bytes]) => len + bytes.length, 0);
     return u16(start);
   });
@@ -419,7 +422,7 @@ function passthrough(
   if (instructions.length > 255) throw new Error("Over 255 instructions");
   for (const ix of instructions) {
     if (ix.keys.length > MAX_ACCOUNTS) throw new Error(`An instruction has over ${MAX_ACCOUNTS} accounts`);
-    if (ix.data.length > 0xffff) throw new Error("An instruction has over 64 KB");
+    if (ix.data.length > 0xffff) throw new Error("An instruction has over 64 KiB");
   }
 
   const actors = new Set(acting.map(({ as }) => as));

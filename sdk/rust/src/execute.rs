@@ -324,7 +324,10 @@ fn prepare_all(
     // The sysvar is the number of instructions and where each starts (u16
     // each), the instructions, and the index of the running one (u16): the
     // `Advance`.
-    let mut sysvar = construct_instructions_data(&borrowed);
+    // Each account is 33 bytes here and 1 in the transaction: a transaction
+    // that fits can still start an instruction past what a u16 holds.
+    let mut sysvar = construct_instructions_data(&borrowed)
+        .map_err(|_| "an instruction starts past 64 KiB of the instructions sysvar")?;
     let len = sysvar.len();
     sysvar[len - 2..].copy_from_slice(&(index as u16).to_le_bytes());
     let mut parts = vec![&[][..]; 1 + 3 * verifies.len()];
@@ -455,7 +458,7 @@ fn passthrough(
         if ix.accounts.len() > MAX_ACCOUNTS {
             return Err(format!("an instruction has over {MAX_ACCOUNTS} accounts").into());
         }
-        let len = u16::try_from(ix.data.len()).map_err(|_| "an instruction has over 64 KB")?;
+        let len = u16::try_from(ix.data.len()).map_err(|_| "an instruction has over 64 KiB")?;
         accounts.push(AccountMeta::new_readonly(ix.program_id, false));
         accounts.extend(ix.accounts.iter().cloned().map(|mut meta| {
             // The program gives the accounts their signature as it calls.

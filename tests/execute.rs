@@ -258,6 +258,30 @@ fn a_one_time_key_is_not_spent_on_a_transaction_that_fails_to_build() {
     };
     let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
     assert!(error.to_string().contains("address"), "{error}");
+    // Small enough, but an instruction would start past 64 KiB of the sysvar.
+    let wide = Instruction::new_with_bytes(
+        payer,
+        &[],
+        vec![AccountMeta::new_readonly(payer, false); 64],
+    );
+    let options = Options {
+        after: &vec![wide; 32],
+        ..Options::default()
+    };
+    let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
+    assert!(error.to_string().contains("past 64 KiB"), "{error}");
+    // The audit's case: nine transfers of 250 accounts each, every one of
+    // them the fee payer's.
+    let mut padded = transfer(&payer, &payer, 0);
+    padded
+        .accounts
+        .resize(250, AccountMeta::new_readonly(payer, false));
+    let options = Options {
+        after: &vec![padded; 9],
+        ..Options::default()
+    };
+    let error = execute(&mut [once.at(NONCE)], &payer, &[], &options).unwrap_err();
+    assert!(error.to_string().contains("past 64 KiB"), "{error}");
     assert!(asked.borrow().is_empty());
 
     // A signature of another length than the digest covers stops the
