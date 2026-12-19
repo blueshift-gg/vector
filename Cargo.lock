@@ -3530,7 +3530,6 @@ dependencies = [
  "solana-program-error",
  "solana-program-runtime",
  "solana-system-interface",
- "solana-winternitz",
  "solana-xmss",
  "tempfile",
  "vector-signer",

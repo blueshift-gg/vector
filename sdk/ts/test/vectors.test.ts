@@ -15,13 +15,12 @@ import { EIP191 } from "./schemes/eip191.js";
 import { FALCON512 } from "./schemes/falcon512.js";
 import { MLDSA44 } from "./schemes/mldsa44.js";
 import { SECP256K1 } from "./schemes/secp256k1.js";
-import { WINTERNITZ } from "./schemes/winternitz.js";
 import { XMSS } from "./schemes/xmss.js";
 
-/** The schemes of each transaction: all seven do not fit one V1 transaction. */
+/** The schemes of each transaction: all six do not fit one V1 transaction. */
 const TRANSACTIONS = [
   [ED25519, EIP191, SECP256K1, MLDSA44],
-  [FALCON512, WINTERNITZ, XMSS],
+  [FALCON512, XMSS],
 ];
 
 const fixtures = JSON.parse(

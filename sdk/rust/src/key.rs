@@ -13,7 +13,7 @@ use crate::{find_system_pda, find_vector_pda, VectorAccount, VectorInstruction, 
 /// Whatever stopped a key from signing, or a transaction from being built.
 pub type SignError = Box<dyn Error + Send + Sync>;
 
-/// What a key that signs 32 bytes (Winternitz, XMSS, plain secp256k1) signs
+/// What a key that signs 32 bytes (XMSS, plain secp256k1) signs
 /// for `digest`: the SHA-256 of [`signed`] of it.
 pub fn signed_hash(digest: &[u8; 32]) -> [u8; 32] {
     Sha256::digest(signed(digest)).into()
@@ -26,8 +26,7 @@ pub fn signed_hash(digest: &[u8; 32]) -> [u8; 32] {
 /// key never depends on the scheme.
 pub trait Key {
     /// What names the update a signature writes, for a key that changes as it
-    /// signs: the leaf that signs (XMSS), the next key (Winternitz). `()` for
-    /// a key that never changes.
+    /// signs: the leaf that signs (XMSS). `()` for a key that never changes.
     type Update;
 
     /// The program that checks its signatures.

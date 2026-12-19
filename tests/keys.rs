@@ -3,7 +3,6 @@
 
 use ed25519_dalek::{Signer, SigningKey};
 use k256::ecdsa::SigningKey as Secp256k1SigningKey;
-use sha2::Sha256;
 use sha3::{Digest, Keccak256};
 use solana_address::Address;
 use solana_falcon512::Falcon512Pubkey;
@@ -57,8 +56,6 @@ pub const FALCON512: Address =
 pub const SECP256K1: Address =
     Address::from_str_const("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
 pub const EIP191: Address = Address::from_str_const("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3");
-pub const WINTERNITZ: Address =
-    Address::from_str_const("9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv");
 pub const XMSS: Address = Address::from_str_const("xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt");
 
 /// What an ML-DSA-44 account is created with, and what it holds once its
@@ -73,18 +70,15 @@ pub fn signature_len(verifier: &Address) -> usize {
         EIP191 => 65,
         FALCON512 => FALCON512_SIGNATURE_LEN,
         MLDSA44 => fips204::ml_dsa_44::SIG_LEN,
-        // The key, which the identity commits to, then the signature.
-        WINTERNITZ => solana_winternitz::PUBLIC_KEY_LEN + solana_winternitz::SIGNATURE_LEN,
         XMSS => solana_xmss::SIGNATURE_LEN,
         _ => unreachable!("no verifier at {verifier}"),
     }
 }
 
 /// How many bytes of the identity an update of `verifier`'s scheme writes:
-/// the hash of the next key, or the next leaf.
+/// the next leaf.
 pub fn state_len(verifier: &Address) -> u16 {
     match *verifier {
-        WINTERNITZ => 32,
         XMSS => 4,
         _ => 0,
     }
@@ -101,11 +95,6 @@ pub fn falcon512_identity(wire: &[u8; FALCON512_PUBLIC_KEY_LEN]) -> [u8; FALCON5
         .as_bytes()
 }
 
-/// The identity of a Winternitz key: its SHA-256.
-pub fn winternitz_identity(key: &[u8]) -> [u8; 32] {
-    Sha256::digest(key).into()
-}
-
 /// The identity of an XMSS key whose lowest leaf that may sign is `leaf`:
 /// the leaf (u32 LE), which an update moves, then the key.
 pub fn xmss_identity(key: &[u8], leaf: u32) -> Vec<u8> {
@@ -118,23 +107,6 @@ pub fn any_key(verifier: Address, identity: &[u8]) -> AnyKey {
     AnyKey {
         state_len: state_len(&verifier),
         ..AnyKey::new(verifier, identity, signature_len(&verifier))
-    }
-}
-
-/// A Winternitz signer of `key`, of its own account, which names
-/// `next_key`. `sign` signs once, the SHA-256 of what Vector signs.
-pub fn winternitz<'a>(
-    key: &[u8],
-    next_key: &[u8],
-    mut sign: impl FnMut(&[u8; 32]) -> Result<Vec<u8>, SignError> + 'a,
-) -> Owner<'a> {
-    let key = key.to_vec();
-    Owner {
-        update: winternitz_identity(next_key).to_vec(),
-        ..Owner::new(
-            any_key(WINTERNITZ, &winternitz_identity(&key)),
-            move |digest| Ok([&key[..], &sign(&signed_hash(digest))?].concat()),
-        )
     }
 }
 

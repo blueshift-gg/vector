@@ -30,8 +30,8 @@ use vector_testing::AnyKey;
 use crate::common::{at, build_vector_account, process_transaction, stored, with_state_len, NONCE};
 use crate::keys::{
     any_key, ed25519, ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity,
-    secp256k1_compressed_pubkey, signature_len, winternitz, xmss, ED25519, EIP191, FALCON512,
-    MLDSA44, MLDSA44_IDENTITY_LEN, MLDSA44_PUBLIC_KEY_LEN, SECP256K1, WINTERNITZ, XMSS,
+    secp256k1_compressed_pubkey, signature_len, xmss, ED25519, EIP191, FALCON512, MLDSA44,
+    MLDSA44_IDENTITY_LEN, MLDSA44_PUBLIC_KEY_LEN, SECP256K1, XMSS,
 };
 use crate::schemes::SCHEMES;
 
@@ -53,8 +53,8 @@ fn mldsa44(seed: u8) -> Owner<'static> {
     })
 }
 
-/// A new key of `verifier`, from `seed`, and what signs with it. A
-/// Winternitz or XMSS key signs once here.
+/// A new key of `verifier`, from `seed`, and what signs with it. An XMSS
+/// key signs once here.
 fn owner(verifier: Address, seed: u8) -> Owner<'static> {
     let mut state = u64::from(seed);
     match verifier {
@@ -90,17 +90,6 @@ fn owner(verifier: Address, seed: u8) -> Owner<'static> {
                 let (signature, recovery) =
                     key.sign_prehash_recoverable(&eip191_envelope_hash(digest))?;
                 Ok([&signature.to_bytes()[..], &[recovery.to_byte()]].concat())
-            })
-        }
-        WINTERNITZ => {
-            let key = solana_winternitz::hazmat::SecretKey::generate(fill(&mut state)).unwrap();
-            let next = solana_winternitz::hazmat::SecretKey::generate(fill(&mut state)).unwrap();
-            let public = key.verifying_key().to_bytes();
-            winternitz(&public, &next.verifying_key().to_bytes(), move |digest| {
-                Ok(key
-                    .sign_at(0, digest, fill(&mut state))?
-                    .as_bytes()
-                    .to_vec())
             })
         }
         XMSS => {

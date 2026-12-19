@@ -1,16 +1,13 @@
 /**
- * Winternitz and XMSS against a validator: rotation, the XMSS leaf counter,
- * and the programs' refusals.
+ * XMSS against a validator: the leaf counter, and the programs' refusals.
  *
- * Signing here uses the `/hazmat` keys of `@blueshift-gg/solana-winternitz`
- * and `@blueshift-gg/solana-xmss`, which pick the leaf by hand and record
- * nothing: the tests choose each leaf, and never sign one twice. Real signers
+ * Signing here uses the `/hazmat` keys of `@blueshift-gg/solana-xmss`, which
+ * pick the leaf by hand and record nothing: the tests choose each leaf, and never sign one twice. Real signers
  * use the packages' persistent `SigningKey` (Bun), which records a leaf as
  * used before it signs.
  */
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
 import { Connection, Keypair, PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
-import { SecretKey as WinternitzSecretKey } from "@blueshift-gg/solana-winternitz/hazmat";
 import { SecretKey as XmssSecretKey } from "@blueshift-gg/solana-xmss/hazmat";
 import {
   createCloseInstruction,
@@ -21,7 +18,6 @@ import {
   type Account,
   type SignBytes,
 } from "../src/index.js";
-import { winternitz, winternitzIdentity } from "./schemes/winternitz.js";
 import { XmssError, parseXmssIdentity, xmss, xmssIdentity } from "./schemes/xmss.js";
 import { RPC_URL, WS_URL, FEE_PAYER_SEED, sendTx } from "./helpers.js";
 
@@ -87,39 +83,6 @@ describe("vector-rotating", () => {
     await sendTx(connection, all, [feePayer]);
     return digest;
   };
-
-  test("Winternitz rotates every signature, closes, and starts over when created again", async () => {
-    const keys = [0, 1, 2, 3].map(() => WinternitzSecretKey.generate(fill));
-    const pub = keys.map((key) => key.verifyingKey().toBytes());
-    const vector = account(winternitz(pub[0])).address;
-    /** The account while it stores key `i`. */
-    const holding = (i: number) => account(winternitz(pub[i]), vector);
-    /** Key `i` signs, and hands over to the next. */
-    const run_ = (i: number, instructions: TransactionInstruction[] = []) =>
-      run(holding(i), { nextKey: pub[i + 1] }, at(keys[i], 0), instructions);
-    await create(holding(0));
-
-    // Key 0 withdraws and hands over to key 1; key 1 hands over to key 2.
-    for (const [i, instructions] of [
-      [createWithdrawInstruction(vector, feePayer.publicKey, 1_000n)],
-      [],
-    ].entries()) {
-      const digest = await run_(i, instructions);
-      expect((await fetchVectorAccount(connection, vector)).nonce).toEqual(digest);
-      expect(await onChain(connection, vector)).toEqual(winternitzIdentity(pub[i + 1]));
-    }
-
-    // Key 2's one signature: a close.
-    const last = await run_(2, [createCloseInstruction(vector, feePayer.publicKey)]);
-    expect(await connection.getAccountInfo(vector)).toBeNull();
-
-    // Created again, it starts over at key 0, which has signed: only a
-    // signer that kept its record may sign for it. Its nonce is new, so no
-    // advance signed before verifies.
-    await create(holding(0));
-    expect(await onChain(connection, vector)).toEqual(winternitzIdentity(pub[0]));
-    expect((await fetchVectorAccount(connection, vector)).nonce).not.toEqual(last);
-  });
 
   // An XMSS `Verify` carries a 1,037-byte signature: it only fits a V1
   // transaction.

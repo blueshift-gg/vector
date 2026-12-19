@@ -8,7 +8,7 @@
 - **Nothing onchain beforehand.** The transaction stays private until it is submitted.
 
 > [!WARNING]
-> Vector 2.0 is not deployed and no audit of it is complete. The addresses of secp256k1, EIP-191 and Winternitz are placeholders.
+> Vector 2.0 is not deployed and no audit of it is complete. The addresses of secp256k1 and EIP-191 are placeholders.
 
 ## How it works
 
@@ -40,7 +40,7 @@ sequenceDiagram
 
 A Solana transaction lands whole or not at all, so if `Advance` succeeded, the `Verify` before it did too. The digest becomes the account's next nonce, so the signature can't be used again.
 
-A key that changes as it signs has a state: the start of its identity, `state_len` bytes, set when the account is created and checked by its verifier. Its `Verify` carries updates of the state, any number: each an offset in the state, a length and the bytes there, within `state_len`, in order and none over another. For Winternitz, one update, the hash of the next key; for XMSS, the next leaf. Its verifier checks the state they make, the digest covers them, and `Advance` writes them over the account's. A key that never changes has a `state_len` of 0, and its `Verify` is the signature alone. The rest of the identity (a recovery key, say) never changes.
+A key that changes as it signs has a state: the start of its identity, `state_len` bytes, set when the account is created and checked by its verifier. Its `Verify` carries updates of the state, any number: each an offset in the state, a length and the bytes there, within `state_len`, in order and none over another. For XMSS, one update, the next leaf. Its verifier checks the state they make, the digest covers them, and `Advance` writes them over the account's. A key that never changes has a `state_len` of 0, and its `Verify` is the signature alone. The rest of the identity (a recovery key, say) never changes.
 
 ## Use it
 
@@ -87,10 +87,10 @@ let executed = execute(
 The code doesn't change with the key:
 
 - **Swap the key, keep the code.** A `Key` is a verifier's address and a public key. Every verifier's SDK makes one, and so can you, for a verifier of your own (`verifierKey` / `impl Key`). The private key only signs the bytes it is given.
-- **A key that changes as it signs** names its update when it signs: `account.at(nonce, { leaf })` for XMSS, `account.at(nonce, { nextKey })` for Winternitz.
+- **A key that changes as it signs** names its update when it signs: `account.at(nonce, { leaf })` for XMSS.
 - **Any program's instructions.** Build them with the account's address as the signer and pass them in. For a System transfer, use its system address (`account.systemAddress` / `account.system_address()`).
 - **Several signers** are several entries in `signers`, of any schemes. They all sign the one transaction.
-- **Always set `validUntil`.** Without one, a transaction that failed can be sent again by anyone who saw it. One-time keys (Winternitz, XMSS) are the exception: read their Readmes first.
+- **Always set `validUntil`.** Without one, a transaction that failed can be sent again by anyone who saw it. One-time keys (XMSS) are the exception: read their Readmes first.
 - **Cancel a signature** by moving the nonce: an `execute` with no instructions, sent alone.
 - **It never sends, and never sees a private key.** You get instructions back, to send in any transaction in that order. Once it lands, `digest` is the account's nonce, so the next transaction can be signed at it before then.
 - **Nothing is signed until everything checks out:** the keys, the nonces, a signer listed twice, the limits, the size of the transaction. A signature of the wrong length stops the signing. A one-time key signs last, and is never spent on a transaction that can't be built.
@@ -139,7 +139,6 @@ Each one lives in a repository of its own, with its program, its SDK and its tes
 | [**EIP-191**](https://github.com/blueshift-gg/vector-eip191), any Ethereum wallet | 20 B | 65 B | 26.8K | `2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3` (placeholder) |
 | [**secp256k1**](https://github.com/blueshift-gg/vector-secp256k1), plain ECDSA | 33 B | 64 B | 71.3K | `7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV` (placeholder) |
 | [**Falcon-512**](https://github.com/blueshift-gg/vector-falcon512), post-quantum | 897 B | 666 B | 165–175K | `Fa1con512JSkR6QYzxz7Sm3GVs6ETLwoSyexMSrMcHMb` |
-| [**Winternitz**](https://github.com/blueshift-gg/vector-winternitz), post-quantum, one signature per key | 41 B | 849 B | 36.9K | `9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv` (placeholder) |
 | [**XMSS**](https://github.com/blueshift-gg/vector-xmss), post-quantum, 256 signatures per key | 41 B | 1,037 B | 38.3K | `xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt` |
 | [**MAYO-2**](https://github.com/blueshift-gg/vector-mayo2), post-quantum, the smallest post-quantum signature here | 2,928 B | 239 B | 429K | `mayo2bhketWEHZRAEsRv6WuVfdqWMkkKxJNBbxLnvw1` |
 

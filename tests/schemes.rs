@@ -21,18 +21,17 @@ use vector_testing::AnyKey;
 use crate::common::{
     account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
 };
-use crate::keys::{state_len, ED25519, EIP191, FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS};
+use crate::keys::{state_len, ED25519, EIP191, FALCON512, MLDSA44, SECP256K1, XMSS};
 
 const KEY: [u8; 32] = [7; 32];
 
 /// Every scheme, by the name the fixture gives its verifier.
-pub(crate) const SCHEMES: [(&str, Address); 7] = [
+pub(crate) const SCHEMES: [(&str, Address); 6] = [
     ("ed25519", ED25519),
     ("mldsa44", MLDSA44),
     ("falcon512", FALCON512),
     ("secp256k1", SECP256K1),
     ("eip191", EIP191),
-    ("winternitz", WINTERNITZ),
     ("xmss", XMSS),
 ];
 

@@ -26,8 +26,7 @@ export type SignBytes = (bytes: Uint8Array) => Uint8Array | Promise<Uint8Array>;
  * the code that uses it never depends on the scheme.
  *
  * `U` names the update a signature writes, for a key that changes as it
- * signs: the leaf that signs (XMSS), the next key (Winternitz). Nothing for a
- * key that never changes.
+ * signs: the leaf that signs (XMSS). Nothing for a key that never changes.
  */
 /** One update of a state: `bytes` over it from `offset`. */
 export interface StateUpdate {

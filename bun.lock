@@ -14,12 +14,11 @@
     },
     "sdk/ts": {
       "name": "@blueshift-gg/vector",
-      "version": "2.0.0",
+      "version": "0.2.0-rc.1",
       "dependencies": {
         "@noble/hashes": "^1.7.0",
       },
       "devDependencies": {
-        "@blueshift-gg/solana-winternitz": "^0.3.0",
         "@blueshift-gg/solana-xmss": "^0.1.0",
         "@noble/curves": "^1.8.0",
         "@noble/post-quantum": "^0.6.1",

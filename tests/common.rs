@@ -7,16 +7,15 @@ use solana_instruction::Instruction;
 use vector_signer::{execute, Executed, Options, Signing, ID as PROGRAM_ID};
 pub use vector_testing::*;
 
-use crate::keys::{ED25519, EIP191, FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS};
+use crate::keys::{ED25519, EIP191, FALCON512, MLDSA44, SECP256K1, XMSS};
 
 /// Each verifier, and the build of it that these tests run.
-const VERIFIERS: [(Address, &str); 7] = [
+const VERIFIERS: [(Address, &str); 6] = [
     (ED25519, "verifiers/ed25519"),
     (MLDSA44, "verifiers/mldsa44"),
     (FALCON512, "verifiers/falcon512"),
     (SECP256K1, "verifiers/secp256k1"),
     (EIP191, "verifiers/eip191"),
-    (WINTERNITZ, "verifiers/winternitz"),
     (XMSS, "verifiers/xmss"),
 ];
 

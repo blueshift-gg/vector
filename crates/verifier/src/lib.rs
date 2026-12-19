@@ -40,13 +40,13 @@
 //! A verifier writes nothing: a `Verify` sent without its `Advance`, with a
 //! signature copied from a broadcast transaction, changes nothing.
 //!
-//! The state is what a key changes as it signs (Winternitz: the hash of the
-//! next key; XMSS: the lowest leaf): the start of the identity, `state_len`
-//! bytes, which `Initialize` sets and the verifier checks (see [`state`]). 0
-//! for a key that never changes, whose `Verify` carries the signature alone.
-//! Another's `Verify` carries updates of it, any number: each an offset in the
-//! state and the bytes there, within `state_len`, in order and none over
-//! another (see [`split_verify`]). The verifier checks the state they make
+//! The state is what a key changes as it signs (XMSS: the lowest leaf that
+//! may sign): the start of the identity, `state_len` bytes, which `Initialize`
+//! sets and the verifier checks (see [`state`]). 0 for a key that never
+//! changes, whose `Verify` carries the signature alone. Another's `Verify`
+//! carries updates of it, any number: each an offset in the state and the
+//! bytes there, within `state_len`, in order and none over another (see
+//! [`split_verify`]). The verifier checks the state they make
 //! ([`Updates::apply`]), and Vector's `Advance` writes them over the
 //! account's. The digest covers them. The rest of the identity (a recovery
 //! key, say) only `Migrate` changes.
