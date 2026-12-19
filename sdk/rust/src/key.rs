@@ -174,7 +174,10 @@ impl<K: Key> Account<K> {
     /// [`from_address`](Self::from_address) of this address is the account.
     ///
     /// `key` does not sign here, so make sure that it can, and keep its bytes
-    /// until the last lands: an account whose key is lost is lost.
+    /// until the last lands: an account whose key is lost is lost. The
+    /// address stays the first key's: once the account is closed, that key
+    /// can create it again (see
+    /// [`create_close_instruction`](crate::create_close_instruction)).
     pub fn migrate(&self, payer: &Address, key: &impl Key) -> Vec<Instruction> {
         let key_hash = Sha256::new()
             .chain_update(key.verifier())

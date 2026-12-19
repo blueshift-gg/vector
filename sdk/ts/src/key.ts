@@ -148,7 +148,9 @@ export interface Account<U = void> {
    * account.
    *
    * `key` does not sign here, so make sure that it can, and keep its bytes
-   * until the last lands: an account whose key is lost is lost.
+   * until the last lands: an account whose key is lost is lost. The address
+   * stays the first key's: once the account is closed, that key can create it
+   * again (see `createCloseInstruction`).
    */
   migrate(payer: PublicKey, key: Key<any>): TransactionInstruction[];
   /**
