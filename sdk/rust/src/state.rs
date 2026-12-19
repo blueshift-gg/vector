@@ -213,7 +213,8 @@ impl VectorAccount {
 /// A nonce kept in an account of its own, apart from its vector account. A
 /// vector can have any number of them. Each is a hash chain of its own, so
 /// transactions signed over different nonce accounts land in any order. The
-/// vector's key still signs.
+/// vector's key still signs, and a key that changes as it signs (XMSS)
+/// changes the vector account: its transactions land in the order it signed.
 ///
 /// A signature over a nonce account is over `SHA256(its nonce || the vector's
 /// nonce)`. That includes the vector's own nonce, so advancing the vector's

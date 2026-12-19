@@ -1,6 +1,6 @@
 //! Nonce accounts: more nonces for one vector, each its own chain, so the
-//! vector's transactions land in any order and its key still signs. Moving
-//! the vector's own nonce cancels them all.
+//! transactions of a key that never changes land in any order and its key
+//! still signs. Moving the vector's own nonce cancels them all.
 
 use crate::keys::Owner;
 use ed25519_dalek::SigningKey;

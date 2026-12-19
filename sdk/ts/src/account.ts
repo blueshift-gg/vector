@@ -90,7 +90,14 @@ export function deserializeVectorAccount(data: Uint8Array): VectorAccount {
   };
 }
 
-/** A nonce account: `nonce[32] || vector[32] || created slot (u64 LE)`. */
+/**
+ * A nonce account: `nonce[32] || vector[32] || created slot (u64 LE)`. A
+ * vector can have any number, each a hash chain of its own, so for a key that
+ * never changes transactions signed over different nonce accounts land in any
+ * order. A key that changes as it signs (XMSS) changes the vector account
+ * too: its transactions land in the order it signed, and one signed at a
+ * lower leaf fails once a higher one has landed.
+ */
 export const NONCE_ACCOUNT_LEN = 72;
 export interface NonceAccount {
   /** The current nonce: what `Approval.nonceAccount` takes. */
