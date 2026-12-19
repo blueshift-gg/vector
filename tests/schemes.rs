@@ -48,7 +48,11 @@ fn signer(verifier: &Address) -> Owner<'static> {
 fn initialize(verifier: &Address) -> mollusk_svm::result::InstructionResult {
     let (system_program, system_program_account) = keyed_account_for_system_program();
     let payer = outer_signer();
-    let initialize = signer(verifier).account.initialize(&payer).remove(0);
+    let initialize = signer(verifier)
+        .account
+        .initialize(&payer)
+        .unwrap()
+        .remove(0);
     mollusk().process_instruction(
         &initialize,
         &[

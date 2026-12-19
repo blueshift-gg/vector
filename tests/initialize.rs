@@ -43,6 +43,7 @@ const FUNDS: u64 = 10_000_000_000;
 fn initialize(payer: &Address, verifier: Address, key: &[u8]) -> Instruction {
     vector_signer::Account::new(AnyKey::new(verifier, key, 0))
         .initialize(payer)
+        .unwrap()
         .remove(0)
 }
 

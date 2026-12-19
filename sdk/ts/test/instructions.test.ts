@@ -195,6 +195,11 @@ test("a number that does not fit is refused, not cut to one that does", () => {
   for (const lamports of [-1n, 2n ** 64n + 5n]) {
     expect(() => createWithdrawInstruction(address(1), address(2), lamports)).toThrow("u64");
   }
+  // An identity length that never ends the plan of `Initialize`s, or is shorter than the identity.
+  for (const identityLength of [Infinity, NaN, 10 * 1024 * 1024, 31]) {
+    const key = verifierKey({ verifier: address(9), identity: new Uint8Array(32), signatureLength: 64, identityLength });
+    expect(() => vector(key).initialize(address(1))).toThrow("identityLength");
+  }
 });
 
 test("the nonce account signs its initialization", () => {

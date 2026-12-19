@@ -39,7 +39,11 @@ export interface Key<U = void> {
   readonly verifier: PublicKey;
   /** What the account is created with: the key, as its verifier reads it. */
   readonly identity: Uint8Array;
-  /** Length of the identity once its verifier has added to it. */
+  /**
+   * Length of the identity once its verifier has added to it: at least that
+   * of {@link Key.identity}, and with the header within the 10 MiB an account
+   * holds.
+   */
   readonly identityLength: number;
   /**
    * The length of the account's state, the start of the identity, as its
@@ -213,6 +217,9 @@ const EXPAND_LEN = 1024;
 /** The most an account grows in one instruction. */
 export const MAX_PERMITTED_DATA_INCREASE = 10240;
 
+/** The most data an account holds: `MAX_PERMITTED_DATA_LENGTH` of solana-system-interface. */
+const MAX_ACCOUNT_LEN = 10 * 1024 * 1024;
+
 /** The instructions that store `key` in the account at `vector`. */
 function create(payer: PublicKey, vector: PublicKey, key: Key<any>): TransactionInstruction[] {
   const first = new TransactionInstruction({
@@ -236,7 +243,15 @@ function create(payer: PublicKey, vector: PublicKey, key: Key<any>): Transaction
   // that fits; an account grows by `MAX_PERMITTED_DATA_INCREASE` bytes an
   // instruction. Every answer but the last is `EXPAND_LEN` bytes, and a
   // shorter one, nothing included, is the last.
-  const whole = VECTOR_HEADER_LEN + key.identityLength;
+  const { identityLength } = key;
+  if (
+    !Number.isSafeInteger(identityLength) ||
+    identityLength < key.identity.length ||
+    identityLength > MAX_ACCOUNT_LEN - VECTOR_HEADER_LEN
+  ) {
+    throw new Error("identityLength is less than the identity's, or more than an account holds");
+  }
+  const whole = VECTOR_HEADER_LEN + identityLength;
   let len = VECTOR_HEADER_LEN + key.identity.length;
   let limit = MAX_PERMITTED_DATA_INCREASE;
   const instructions = [first];

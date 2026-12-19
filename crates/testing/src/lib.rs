@@ -224,7 +224,7 @@ pub fn load_vector(mollusk: &mut Mollusk) {
 /// The verifier of a signer's account, its `state_len` (u16 LE), and the
 /// key it is created with.
 fn created_with<K: Key>(signer: &Vector<K>) -> (Address, [u8; 2], Vec<u8>) {
-    let initialize = &signer.initialize(&Address::default())[0];
+    let initialize = &signer.initialize(&Address::default()).unwrap()[0];
     let (state_len, key) = initialize.data[1..].split_first_chunk().unwrap();
     (initialize.accounts[3].pubkey, *state_len, key.to_vec())
 }
@@ -250,7 +250,7 @@ fn created<K: Key>(mut mollusk: Mollusk, signer: &Vector<K>) -> (Account, u64) {
     // Each in a transaction of its own: all of them may cost more than one
     // transaction gets.
     let mut units = 0;
-    for initialize in signer.initialize(&payer) {
+    for initialize in signer.initialize(&payer).unwrap() {
         let result =
             mollusk.process_and_validate_instruction(&initialize, &accounts, &[Check::success()]);
         units += result.compute_units_consumed;
@@ -434,7 +434,7 @@ where
         mollusk.compute_budget.compute_unit_limit = 1_400_000;
         let (system_program, system_program_account) = keyed_account_for_system_program();
         let payer = outer_signer();
-        let mut initialize = self.signer().initialize(&payer).swap_remove(0);
+        let mut initialize = self.signer().initialize(&payer).unwrap().swap_remove(0);
         initialize.data[1] ^= 1;
         let accounts = [
             (payer, Account::new(10_000_000_000, 0, &system_program)),
@@ -813,7 +813,7 @@ pub fn sdk_fixture<K: Key + Send + Sync + 'static>(
         "digest": hex(&digest),
         "message": hex(&message),
         "signature": hex(&signature),
-        "initialize": account.initialize(&fee_payer).iter().map(instruction_json).collect::<Vec<_>>(),
+        "initialize": account.initialize(&fee_payer).unwrap().iter().map(instruction_json).collect::<Vec<_>>(),
         "instructions": instructions.iter().map(instruction_json).collect::<Vec<_>>(),
     });
     match held {

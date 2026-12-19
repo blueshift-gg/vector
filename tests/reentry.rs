@@ -116,6 +116,7 @@ fn a_program_the_account_signs_for_cannot_call_back_in_as_it() {
     let other = ed25519(&SigningKey::from_bytes(&[6; 32]));
     let migrate = vector_signer::Account::from_address(vector, other.account.key().clone())
         .migrate(&receiver, other.account.key())
+        .unwrap()
         .remove(0);
     // Verify, Advance, then the Passthrough at 2.
     let run = |instruction: Instruction| {

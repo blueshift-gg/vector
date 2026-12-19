@@ -36,7 +36,9 @@ pub trait Key {
     /// The account's address is that of the verifier and the identity.
     fn identity(&self) -> Vec<u8>;
 
-    /// Length of the identity once its verifier has added to it.
+    /// Length of the identity once its verifier has added to it: at least
+    /// that of [`identity`](Self::identity), and with the header within the
+    /// 10 MiB an account holds.
     fn identity_len(&self) -> usize {
         self.identity().len()
     }
@@ -160,7 +162,10 @@ impl<K: Key> Account<K> {
     /// Accounts: `[payer, vector, system program, verifier]`. Data:
     /// `[VectorInstruction::Initialize, state_len (u16 LE), ...identity]`,
     /// the later ones without the identity.
-    pub fn initialize(&self, payer: &Address) -> Vec<Instruction> {
+    ///
+    /// An error for a key whose [`identity_len`](Key::identity_len) is less
+    /// than its identity's, or more than an account holds.
+    pub fn initialize(&self, payer: &Address) -> Result<Vec<Instruction>, SignError> {
         create(payer, &self.address, &*self.key)
     }
 
@@ -178,7 +183,7 @@ impl<K: Key> Account<K> {
     /// address stays the first key's: once the account is closed, that key
     /// can create it again (see
     /// [`create_close_instruction`](crate::create_close_instruction)).
-    pub fn migrate(&self, payer: &Address, key: &impl Key) -> Vec<Instruction> {
+    pub fn migrate(&self, payer: &Address, key: &impl Key) -> Result<Vec<Instruction>, SignError> {
         let key_hash = Sha256::new()
             .chain_update(key.verifier())
             .chain_update(key.identity())
@@ -198,7 +203,7 @@ impl<K: Key> Account<K> {
             ]
             .concat(),
         };
-        [vec![migrate], create(payer, &self.address, key)].concat()
+        Ok([vec![migrate], create(payer, &self.address, key)?].concat())
     }
 
     /// Sign at `nonce`, the account's, with the update `update` names: `()`
@@ -222,8 +227,16 @@ impl<K: Key> Account<K> {
 /// The System program.
 pub(crate) const SYSTEM_PROGRAM: Address = address!("11111111111111111111111111111111");
 
+/// The most data an account holds: `MAX_PERMITTED_DATA_LENGTH` of
+/// solana-system-interface.
+const MAX_ACCOUNT_LEN: usize = 10 * 1024 * 1024;
+
 /// The instructions that store `key` in the account at `vector`.
-fn create(payer: &Address, vector: &Address, key: &impl Key) -> Vec<Instruction> {
+fn create(
+    payer: &Address,
+    vector: &Address,
+    key: &impl Key,
+) -> Result<Vec<Instruction>, SignError> {
     let identity = key.identity();
     let first = Instruction {
         program_id: ID,
@@ -248,6 +261,12 @@ fn create(payer: &Address, vector: &Address, key: &impl Key) -> Vec<Instruction>
     // that fits; an account grows by `MAX_PERMITTED_DATA_INCREASE` bytes an
     // instruction. Every answer but the last is `EXPAND_LEN` bytes, and a
     // shorter one, nothing included, is the last.
+    if !(identity.len()..=MAX_ACCOUNT_LEN - VectorAccount::HEADER_LEN).contains(&key.identity_len())
+    {
+        return Err(
+            "identity_len is less than the identity's, or more than an account holds".into(),
+        );
+    }
     let whole = VectorAccount::HEADER_LEN + key.identity_len();
     let mut len = VectorAccount::HEADER_LEN + identity.len();
     let mut limit = MAX_PERMITTED_DATA_INCREASE;
@@ -260,7 +279,7 @@ fn create(payer: &Address, vector: &Address, key: &impl Key) -> Vec<Instruction>
             }
             len += answer;
             if answer < EXPAND_LEN {
-                return instructions;
+                return Ok(instructions);
             }
             if len + EXPAND_LEN > limit {
                 break;

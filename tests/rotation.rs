@@ -309,7 +309,7 @@ fn closes(verifier: &Address, identity: &[u8], mut signer: Owner) {
     let (system, system_account) = mollusk_svm::program::keyed_account_for_system_program();
     let payer = outer_signer();
     let created = mollusk.process_and_validate_instruction(
-        &signer.account.initialize(&payer)[0],
+        &signer.account.initialize(&payer).unwrap()[0],
         &[
             (payer, Account::new(1_000_000_000, 0, &system)),
             (vector, Account::default()),

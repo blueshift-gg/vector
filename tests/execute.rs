@@ -385,3 +385,21 @@ fn preflight_is_the_fixtures() {
         }
     }
 }
+
+/// An identity length `create` can't plan `Initialize`s for, less than the
+/// identity's or more than an account holds, is an error, not a panic.
+#[test]
+fn an_identity_len_that_cannot_be_planned_is_an_error() {
+    let payer = outer_signer();
+    for identity_len in [31, 10 * 1024 * 1024] {
+        let key = AnyKey {
+            identity_len,
+            ..AnyKey::new(ED25519, &[1; 32], 64)
+        };
+        let account = vector_signer::Account::new(key.clone());
+        let error = account.initialize(&payer).unwrap_err();
+        assert!(error.to_string().contains("identity_len"), "{error}");
+        let from = vector_signer::Account::new(AnyKey::new(ED25519, &[2; 32], 64));
+        from.migrate(&payer, &key).unwrap_err();
+    }
+}
