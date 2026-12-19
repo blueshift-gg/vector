@@ -238,9 +238,12 @@ struct Authority<'a> {
 /// then: an authority by this program's signature, any other account
 /// by its own on the transaction.
 ///
-/// Afterwards each system PDA is still the System program's, which assigns
-/// one to any program if asked. A vector account needs no such check: only
-/// this program can change its owner.
+/// Afterwards each address it signs as is where it was: a system PDA the
+/// System program's and empty, a vector account this program's, or, closed
+/// by an earlier instruction, the System program's and empty. The System
+/// program assigns a system account to any program, and gives one data, if
+/// asked: an account of another program no `Initialize` creates again, and
+/// one with data the System program never pays from.
 #[inline(never)]
 fn invoke(
     program: &AccountView,
@@ -291,13 +294,14 @@ fn invoke(
         accounts,
         seeds,
     )?;
-    let given_away = accounts.iter().any(|account| {
-        authorities
-            .iter()
-            .any(|authority| authority.system && named(authority, account))
-            && !account.owned_by(&pinocchio_system::ID)
+    let moved = accounts.iter().any(|account| {
+        authorities.iter().any(|authority| {
+            let system = account.owned_by(&pinocchio_system::ID) && account.data_len() == 0;
+            let vector = !authority.system && account.owned_by(&crate::ID);
+            named(authority, account) && !(system || vector)
+        })
     });
-    if given_away {
+    if moved {
         return Err(ProgramError::IllegalOwner);
     }
     Ok(())
