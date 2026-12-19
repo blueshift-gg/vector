@@ -266,6 +266,7 @@ function prepareWith(params: PrepareParams) {
 
   // The digest is an address, with no account there: every `Verify` names
   // it, and the transaction holds it once.
+  const name = new PublicKey(digest);
   // Copies again: what it returns is the caller's to change.
   const assemble = (signatures: Uint8Array[]): TransactionInstruction[] =>
     [
@@ -274,7 +275,7 @@ function prepareWith(params: PrepareParams) {
         (verify, i) =>
           new TransactionInstruction({
             ...verify,
-            keys: [verify.keys[0], readonly(new PublicKey(digest))],
+            keys: [verify.keys[0], readonly(name)],
             data: concatBytes(updates[i], signatures[i]),
           })
       ),
@@ -302,9 +303,11 @@ function prepareWith(params: PrepareParams) {
     }
     return encoded;
   };
+  // Each key reads its own copy: one that changed it would change what the
+  // next signs.
   return {
-    digest,
-    messages: signers.map(({ key }) => key.message(digest)),
+    digest: Uint8Array.from(digest),
+    messages: signers.map(({ key }) => key.message(Uint8Array.from(digest))),
     rotates: signers.map(({ updates }) => updates.length > 0),
     encode,
     assemble,

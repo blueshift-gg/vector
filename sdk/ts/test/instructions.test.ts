@@ -12,6 +12,7 @@ import {
   execute,
   fetchVectorAccount,
   prepare,
+  signed,
   vector,
   verifierKey,
   type Approval,
@@ -206,6 +207,25 @@ test("what prepare returns does not change with what was passed to it", () => {
   // Nor does what it returns share anything with it.
   expected[0].data[0] = 1;
   expect(prepared.finish([new Uint8Array(64)])[0].data[0]).toBe(0);
+});
+
+test("a key that writes over the digest it is given changes no other key's message", () => {
+  const scribbles = verifierKey({
+    ...key(6),
+    message: (digest) => {
+      const message = signed(digest);
+      digest.fill(0);
+      return message;
+    },
+  });
+  const prepared = prepare({
+    signers: [vector(scribbles).at(NONCE), vector(key(7)).at(NONCE)],
+    feePayer: address(1),
+    instructions: [],
+  });
+  expect(prepared.messages).toEqual([signed(prepared.digest), signed(prepared.digest)]);
+  const verifies = prepared.finish([new Uint8Array(64), new Uint8Array(64)]).slice(0, 2);
+  for (const verify of verifies) expect(verify.keys[1].pubkey.toBytes()).toEqual(prepared.digest);
 });
 
 // A key that never changes signs a `Verify` that is the signature alone: its
