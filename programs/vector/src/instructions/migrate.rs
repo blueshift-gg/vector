@@ -36,7 +36,8 @@ use crate::instructions::{store_identity, validate_vector_account};
 /// Account Checks:
 /// - Vector: signer, a vector account, past the slot it was created or last
 ///   migrated in
-/// - Verifier: not checked, since `Initialize` calls it
+/// - Verifier: executable, not the zero address. Not otherwise checked,
+///   since `Initialize` calls it
 pub struct Migrate<'a> {
     vector: &'a mut AccountView,
     verifier: Address,
@@ -52,6 +53,12 @@ impl<'a> TryFrom<(&'a [u8], &'a mut [AccountView])> for Migrate<'a> {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
         validate_vector_account(vector)?;
+        // A verifier that is no program, or the zero address an account of
+        // zeros names (see `Initialize`), leaves the account with no key
+        // that ever completes.
+        if verifier.address() == &Address::default() || !verifier.executable() {
+            return Err(ProgramError::IncorrectProgramId);
+        }
         let Some((state_len, key_hash)) = data
             .split_first_chunk()
             .and_then(|(state_len, rest)| Some((state_len, rest.try_into().ok()?)))

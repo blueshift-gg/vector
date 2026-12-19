@@ -329,6 +329,30 @@ fn a_migration_to_a_key_of_another_length_leaves_the_account() {
     assert_eq!(world.accounts, accounts);
 }
 
+/// The account takes a verifier that can be called: not the zero address,
+/// which an account of zeros names, nor an account that is not a program.
+/// Either would leave it with no key that ever completes.
+#[test]
+fn a_migration_to_no_program_is_refused() {
+    let key = SigningKey::from_bytes(&[1; 32]);
+    let mut world = World::new(&key);
+    let accounts = world.accounts.clone();
+    let new = at_vector(mldsa44(2), world.vector);
+    for verifier in [Address::default(), world.receiver] {
+        let mut migrate = new
+            .account
+            .migrate(&world.payer, new.account.key())
+            .remove(0);
+        migrate.accounts[1].pubkey = verifier;
+        let migrate = world.run(&mut ed25519(&key), &[migrate], &[]);
+        assert_eq!(
+            world.send(&migrate),
+            Failure(2, ProgramError::IncorrectProgramId)
+        );
+        assert_eq!(world.accounts, accounts);
+    }
+}
+
 /// A first nonce is made of the slot, so an account that migrated twice in
 /// one could be back at its first key and a nonce it held before. It waits,
 /// and what the first key signed before it left is refused once it is back.
