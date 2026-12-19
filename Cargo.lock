@@ -5361,7 +5361,7 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "vector-interface"
-version = "0.2.0-rc.1"
+version = "0.2.0-rc.2"
 dependencies = [
  "pinocchio",
  "solana-address 2.9.1",
@@ -5369,7 +5369,7 @@ dependencies = [
 
 [[package]]
 name = "vector-program"
-version = "0.2.0-rc.1"
+version = "0.2.0-rc.2"
 dependencies = [
  "pinocchio",
  "pinocchio-system",
@@ -5381,7 +5381,7 @@ dependencies = [
 
 [[package]]
 name = "vector-signer"
-version = "0.2.0-rc.1"
+version = "0.2.0-rc.2"
 dependencies = [
  "pinocchio",
  "sha2 0.10.9",
@@ -5396,7 +5396,7 @@ dependencies = [
 
 [[package]]
 name = "vector-testing"
-version = "0.2.0-rc.1"
+version = "0.2.0-rc.2"
 dependencies = [
  "mollusk-svm",
  "mollusk-svm-programs-token",
@@ -5415,7 +5415,7 @@ dependencies = [
 
 [[package]]
 name = "vector-tests"
-version = "0.2.0-rc.1"
+version = "0.2.0-rc.2"
 dependencies = [
  "ed25519-dalek",
  "fips204",
