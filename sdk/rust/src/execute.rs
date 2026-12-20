@@ -87,10 +87,10 @@ pub struct Options<'i> {
     pub before: &'i [Instruction],
     /// Instructions after the accounts have acted, that none of them signs.
     pub after: &'i [Instruction],
-    /// The last slot the transaction may land in. By default the current slot
-    /// plus [`VALID_FOR`], which `default_valid_until` reads (the `rpc`
-    /// feature); any other value overrides it. `u64::MAX` never expires: a
-    /// transaction that fails can then be sent again by anyone.
+    /// The last slot the transaction may land in: `valid_until` (the `rpc`
+    /// feature) reads the current slot and adds [`DEFAULT_VALID_SLOTS`], or
+    /// the slots asked. `u64::MAX` never expires: a transaction that fails
+    /// can then be sent again by anyone.
     ///
     /// One that expires unsent costs a key that changes the signature it made
     /// (XMSS: one leaf), whoever withheld it. A key that signs only once must
@@ -98,17 +98,18 @@ pub struct Options<'i> {
     pub valid_until: u64,
 }
 
-/// Slots a transaction stays valid for: about two minutes, longer than the
-/// 150 a blockhash lasts. Its expiry is the current slot plus this.
-pub const VALID_FOR: u64 = 300;
+/// Slots a transaction stays valid for by default: about two minutes, longer
+/// than the 150 a blockhash lasts.
+pub const DEFAULT_VALID_SLOTS: u64 = 300;
 
-/// The default expiry: the current slot, read through `rpc`, plus
-/// [`VALID_FOR`].
+/// An expiry: the current slot, read through `rpc`, plus `slots`
+/// ([`DEFAULT_VALID_SLOTS`] by default). Past `u64::MAX`, it never expires.
 #[cfg(feature = "rpc")]
-pub async fn default_valid_until(
+pub async fn valid_until(
     rpc: &solana_rpc_client::nonblocking::rpc_client::RpcClient,
+    slots: u64,
 ) -> Result<u64, SignError> {
-    Ok(rpc.get_slot().await? + VALID_FOR)
+    Ok(rpc.get_slot().await?.saturating_add(slots))
 }
 
 /// A transaction that waits for its signatures.

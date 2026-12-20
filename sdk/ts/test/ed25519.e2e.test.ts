@@ -5,23 +5,8 @@
  */
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
 import { Connection, Keypair, SystemProgram } from "@solana/web3.js";
-import {
-  VectorError,
-  createWithdrawInstruction,
-  execute,
-  fetchVectorAccount,
-  defaultValidUntil,
-} from "../src/index.js";
-import {
-  RPC_URL,
-  WS_URL,
-  FEE_PAYER_SEED,
-  approve,
-  describeScheme,
-  ed25519Key,
-  lamports,
-  sendTx,
-} from "./helpers.js";
+import { VectorError, createWithdrawInstruction, execute, fetchVectorAccount, validUntil } from "../src/index.js";
+import { RPC_URL, WS_URL, FEE_PAYER_SEED, approve, describeScheme, ed25519Key, lamports, sendTx } from "./helpers.js";
 
 describeScheme("ed25519", ed25519Key(new Uint8Array(32).fill(0x01)));
 
@@ -36,11 +21,7 @@ describe("vector program", () => {
     feePayer = await Keypair.fromSeed(FEE_PAYER_SEED);
     const fund = (toPubkey: typeof vector) =>
       SystemProgram.transfer({ fromPubkey: feePayer.publicKey, toPubkey, lamports: 5_000_000 });
-    await sendTx(
-      connection,
-      [...signer.initialize(feePayer.publicKey), fund(vector), fund(system)],
-      [feePayer]
-    );
+    await sendTx(connection, [...signer.initialize(feePayer.publicKey), fund(vector), fund(system)], [feePayer]);
   });
 
   afterAll(() => {
@@ -52,11 +33,10 @@ describe("vector program", () => {
     const before = await lamports(connection, vector);
     // What execute is not given, read from the chain: the nonce, and the slot it expires after.
     const { nonce } = await fetchVectorAccount(connection, vector);
-    const validUntil = await defaultValidUntil(connection);
     const { instructions } = await execute({
       signers: [approve(signer, nonce)],
       feePayer: feePayer.publicKey,
-      validUntil,
+      validUntil: await validUntil(connection),
       instructions: [
         SystemProgram.transfer({ fromPubkey: system, toPubkey: receiver, lamports: 2_000_000 }),
         createWithdrawInstruction(vector, receiver, 1_000n),

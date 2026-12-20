@@ -8,12 +8,7 @@
  * sysvar and no signer signs them: whoever submits can raise or lower them
  * without new signatures. The fee payer still signs the transaction itself.
  */
-import {
-  PublicKey,
-  TransactionInstruction,
-  TransactionMessage,
-  VersionedTransaction,
-} from "@solana/web3.js";
+import { PublicKey, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 
 /**
  * A V1 transaction's limits. Unlike legacy and v0 transactions, a V1
@@ -51,11 +46,7 @@ export function createV1Transaction(params: {
 }): VersionedTransaction {
   const { feePayer, instructions, recentBlockhash, limits } = params;
   // The most a transaction may request, for a limit that is left out or undefined.
-  const {
-    computeUnitLimit = 1_400_000,
-    loadedAccountsDataSizeLimit = 64 * 1024 * 1024,
-    ...others
-  } = limits ?? {};
+  const { computeUnitLimit = 1_400_000, loadedAccountsDataSizeLimit = 64 * 1024 * 1024, ...others } = limits ?? {};
   const message = new TransactionMessage({
     payerKey: feePayer,
     instructions,

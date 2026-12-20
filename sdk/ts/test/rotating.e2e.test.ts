@@ -36,8 +36,7 @@ const onChain = async (connection: Connection, pda: PublicKey): Promise<Uint8Arr
   (await fetchVectorAccount(connection, pda)).identity;
 
 /** A verifier's custom error code in a failed transaction's message. */
-const custom = (code: XmssError) =>
-  new RegExp(`custom program error: 0x${code.toString(16)}\\b|"Custom":${code}\\b`);
+const custom = (code: XmssError) => new RegExp(`custom program error: 0x${code.toString(16)}\\b|"Custom":${code}\\b`);
 
 describe("vector-rotating", () => {
   let connection: Connection;

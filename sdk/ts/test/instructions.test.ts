@@ -1,12 +1,19 @@
 import { expect, test } from "vitest";
-import { Connection, Keypair, PublicKey, SYSVAR_CLOCK_PUBKEY, SystemProgram, TransactionInstruction } from "@solana/web3.js";
+import {
+  Connection,
+  Keypair,
+  PublicKey,
+  SYSVAR_CLOCK_PUBKEY,
+  SystemProgram,
+  TransactionInstruction,
+} from "@solana/web3.js";
 import { readFileSync } from "fs";
 import {
   NONCE_ACCOUNT_LEN,
   PROGRAM_ID,
   VECTOR_HEADER_LEN,
   VectorError,
-  VALID_FOR,
+  DEFAULT_VALID_SLOTS,
   VectorInstruction,
   cancel,
   createInitializeNonceInstruction,
@@ -15,6 +22,7 @@ import {
   fetchVectorAccount,
   prepare,
   signed,
+  validUntil,
   vector,
   verifierKey,
   type Approval,
@@ -24,8 +32,7 @@ import {
 import { MAX_PASSTHROUGH_SIGNERS, RESERVED } from "../src/execute.js";
 import { MAX_ACCOUNT_LEN, MAX_PERMITTED_DATA_INCREASE } from "../src/key.js";
 
-const read = (path: string) =>
-  JSON.parse(readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"));
+const read = (path: string) => JSON.parse(readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"));
 
 test("the SDK's address, instructions and errors are the IDL's", () => {
   const { program } = read("idl.json");
@@ -95,7 +102,8 @@ test("an instruction keeps the signers that are not vector accounts", async () =
 test("a one-time key signs last, and nothing that does not check out", async () => {
   const asked: string[] = [];
   // A key that rotates names the hash of the next.
-  const signer = (name: string, byte: number, signature: Uint8Array | Error) =>
+  const signer =
+    (name: string, byte: number, signature: Uint8Array | Error) =>
     (nonce: Uint8Array, rotates = false): Approval & { sign: SignBytes } => ({
       ...vector(
         verifierKey<Uint8Array>({
@@ -130,9 +138,9 @@ test("a one-time key signs last, and nothing that does not check out", async () 
   // What only this SDK refuses, or that a fixture can't hold; the rest of
   // what is refused before any key signs is `fixtures/preflight.json`'s.
   await expect(run([once(new Uint8Array())])).rejects.toThrow("A nonce is 32 bytes");
-  await expect(
-    run([{ ...once(), nonceAccount: { address: address(5), nonce: new Uint8Array(32) } }])
-  ).rejects.toThrow("not finished");
+  await expect(run([{ ...once(), nonceAccount: { address: address(5), nonce: new Uint8Array(32) } }])).rejects.toThrow(
+    "not finished"
+  );
   await expect(run([once()], { validUntil: -1 })).rejects.toThrow("u64");
   // A sysvar or a builtin program, asked writable.
   const loader = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
@@ -146,7 +154,11 @@ test("a one-time key signs last, and nothing that does not check out", async () 
   }
   // Over the 12 signatures of a V1 transaction, each address on the curve.
   const signs = (pubkey: PublicKey) =>
-    new TransactionInstruction({ programId: address(9), keys: [{ pubkey, isSigner: true, isWritable: false }], data: new Uint8Array() });
+    new TransactionInstruction({
+      programId: address(9),
+      keys: [{ pubkey, isSigner: true, isWritable: false }],
+      data: new Uint8Array(),
+    });
   const signing = await Promise.all(
     Array.from({ length: 12 }, async () => signs((await Keypair.generate()).publicKey))
   );
@@ -177,7 +189,12 @@ test("a number that does not fit is refused, not cut to one that does", () => {
   }
   // An identity length that never ends the plan of `Initialize`s, or is shorter than the identity.
   for (const identityLength of [Infinity, NaN, 10 * 1024 * 1024, 31]) {
-    const key = verifierKey({ verifier: address(9), identity: new Uint8Array(32), signatureLength: 64, identityLength });
+    const key = verifierKey({
+      verifier: address(9),
+      identity: new Uint8Array(32),
+      signatureLength: 64,
+      identityLength,
+    });
     expect(() => vector(key).initialize(address(1))).toThrow("identityLength");
   }
 });
@@ -195,9 +212,22 @@ test("every transaction has an expiry, and a cancel is an Advance alone", async 
   void (() => execute({ signers: [{ ...signer.at(NONCE), sign }], feePayer, instructions: [] }));
   // @ts-expect-error: no expiry.
   void (() => prepare({ signers: [signer.at(NONCE)], feePayer, instructions: [] }));
-  const cancelled = await cancel({ signers: [{ ...signer.at(NONCE), sign }], feePayer, validUntil: 1000 + VALID_FOR });
+  const cancelled = await cancel({
+    signers: [{ ...signer.at(NONCE), sign }],
+    feePayer,
+    validUntil: 1000 + DEFAULT_VALID_SLOTS,
+  });
   expect(cancelled.instructions).toHaveLength(2);
   expect(cancelled.instructions[1].data[0]).toBe(VectorInstruction.Advance);
+});
+
+test("an expiry is the slot the connection reads plus the slots asked, 300 by default", async () => {
+  const connection = { getSlot: async () => 1000 };
+  expect(DEFAULT_VALID_SLOTS).toBe(300);
+  expect(await validUntil(connection)).toBe(1300n);
+  expect(await validUntil(connection, 10)).toBe(1010n);
+  // Past the most a u64 holds, it never expires.
+  expect(await validUntil(connection, 2n ** 64n)).toBe(2n ** 64n - 1n);
 });
 
 // Run by the Rust SDK too, in `preflight_is_the_fixtures`.
@@ -205,7 +235,16 @@ test("what is refused before any key signs is the fixture's", async () => {
   const fixture = read("fixtures/preflight.json");
   const verifier = new PublicKey(fixture.verifier);
   const hex = (hex = "") => Uint8Array.from(Buffer.from(hex, "hex"));
-  for (const { name, signers, signatureLength, sameAccount, nonce, nonceAccounts = [], error, ...rest } of fixture.cases) {
+  for (const {
+    name,
+    signers,
+    signatureLength,
+    sameAccount,
+    nonce,
+    nonceAccounts = [],
+    error,
+    ...rest
+  } of fixture.cases) {
     const key = (byte: number) =>
       vector(verifierKey({ verifier, identity: new Uint8Array(32).fill(byte), signatureLength }));
     const address = (token: string) => {
@@ -219,12 +258,16 @@ test("what is refused before any key signs is the fixture's", async () => {
         const keys = accounts.flatMap(([token, flags, count = 1]: [string, string, number?]) =>
           Array(count).fill({ pubkey: address(token), isSigner: flags.includes("s"), isWritable: flags.includes("w") })
         );
-        return Array(times).fill(new TransactionInstruction({ programId: address(program), keys, data: Buffer.from(hex(data)) }));
+        return Array(times).fill(
+          new TransactionInstruction({ programId: address(program), keys, data: Buffer.from(hex(data)) })
+        );
       });
     let signed = 0;
     const approvals = Array.from({ length: signers }, (_, i) => ({
       ...key(sameAccount ? 1 : i + 1).at(nonce ? hex(nonce) : NONCE),
-      ...(nonceAccounts[i] && { nonceAccount: { address: address(nonceAccounts[i]), nonce: nonce ? hex(nonce) : NONCE } }),
+      ...(nonceAccounts[i] && {
+        nonceAccount: { address: address(nonceAccounts[i]), nonce: nonce ? hex(nonce) : NONCE },
+      }),
       sign: () => {
         signed++;
         return new Uint8Array(signatureLength);
@@ -251,7 +294,9 @@ test("what prepare returns does not change with what was passed to it", () => {
   const signer = vector(key(7));
   const [feePayer, programId] = [address(1), address(9)];
   const before = [new TransactionInstruction({ programId, keys: [], data: new Uint8Array(4) })];
-  const signers = [{ ...signer.at(NONCE), address: new PublicKey(signer.address), systemAddress: new PublicKey(signer.systemAddress) }];
+  const signers = [
+    { ...signer.at(NONCE), address: new PublicKey(signer.address), systemAddress: new PublicKey(signer.systemAddress) },
+  ];
   const prepared = prepare({ signers, feePayer, instructions: [], before, validUntil: NEVER_EXPIRES });
   const expected = prepared.finish([new Uint8Array(64)]);
   // Changed while the key signs.
@@ -334,9 +379,9 @@ test("a stateless Verify is the signature alone, a stateful one leads with its u
   // One update, at 0, of 2 bytes.
   expect(stateful.data).toEqual(Uint8Array.from([1, 0, 0, 2, 0, 7, 7, ...signature]));
 
-  expect(() =>
-    prepareVerifies(vector(rotating).at(NONCE, Uint8Array.of(7, 7, 7, 7, 7)), feePayer, sign)
-  ).toThrow("past the key's stateLength of 4");
+  expect(() => prepareVerifies(vector(rotating).at(NONCE, Uint8Array.of(7, 7, 7, 7, 7)), feePayer, sign)).toThrow(
+    "past the key's stateLength of 4"
+  );
 });
 
 // Pinned by the Rust test `advance_writes_each_update_within_the_state`.
@@ -386,9 +431,9 @@ test("a stateful Verify carries any number of updates, each within the state, in
     signatureLength: 64,
     updates: (updates) => updates.map(([offset, bytes]) => ({ offset, bytes: Uint8Array.from(bytes) })),
   });
-  expect(() =>
-    prepareVerifies(vector(fixed).at(NONCE, [[0, [7]]]), feePayer, sign)
-  ).toThrow("never changes takes no update");
+  expect(() => prepareVerifies(vector(fixed).at(NONCE, [[0, [7]]]), feePayer, sign)).toThrow(
+    "never changes takes no update"
+  );
 });
 
 /** The `Verify`s of a transaction `approval` signs alone, with `sign`. */

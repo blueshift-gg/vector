@@ -13,7 +13,7 @@ path = "lib.rs"
 
 # Every module is a test.
 [dev-dependencies]
-vector-signer = { workspace = true, features = ["client"] }
+vector-signer = { workspace = true, features = ["client", "rpc"] }
 vector-testing = { workspace = true }
 # The digest as a signer makes it, in `advance.rs`.
 vector-interface = { workspace = true }
@@ -21,6 +21,10 @@ solana-instructions-sysvar = "3.0.0"
 sha2 = "0.10"
 sha3 = "0.10"
 mollusk-svm = "0.16.0"
+# `valid_until` against a mock RPC, in `execute.rs`.
+solana-rpc-client = { version = "4.3.0", default-features = false }
+solana-rpc-client-api = "4.3.0"
+tokio = { version = "1", features = ["rt", "macros"] }
 # For a verifier the tests run themselves, in `initialize.rs`.
 solana-program-runtime = "4.3.0"
 solana-account = "4.3.1"

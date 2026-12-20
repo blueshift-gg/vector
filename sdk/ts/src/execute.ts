@@ -15,7 +15,7 @@
  * not instructions, so no key signs them: whoever sends it sets them, and a
  * program the accounts call can see the compute left.
  */
-import { Connection, PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@solana/web3.js";
+import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@solana/web3.js";
 
 import { PROGRAM_ID, VectorInstruction } from "./account.js";
 import { concatBytes, exactly, fits, isZero, sha256, u16, view } from "./bytes.js";
@@ -23,14 +23,22 @@ import type { Approval, SignBytes, StateUpdate } from "./key.js";
 import { createV1Transaction } from "./transaction.js";
 
 /**
- * Slots a transaction stays valid for: about two minutes, longer than the 150
- * a blockhash lasts. Its expiry is the current slot plus this.
+ * Slots a transaction stays valid for by default: about two minutes, longer
+ * than the 150 a blockhash lasts.
  */
-export const VALID_FOR = 300;
+export const DEFAULT_VALID_SLOTS = 300;
 
-/** The default expiry: the current slot, read through `connection`, plus {@link VALID_FOR}. */
-export const defaultValidUntil = async (connection: Connection) =>
-  BigInt(await connection.getSlot()) + BigInt(VALID_FOR);
+/**
+ * An expiry: the current slot, read through `connection`, plus `slots`. Past
+ * what a u64 holds, it never expires.
+ */
+export const validUntil = async (
+  connection: { getSlot(): Promise<number | bigint> },
+  slots: bigint | number = DEFAULT_VALID_SLOTS
+) => {
+  const until = BigInt(await connection.getSlot()) + BigInt(slots);
+  return until < 2n ** 64n ? until : 2n ** 64n - 1n;
+};
 
 /** Most accounts that sign the instructions: the runtime's limit on signers of one call. */
 export const MAX_PASSTHROUGH_SIGNERS = 16;
@@ -112,9 +120,8 @@ export interface ExecuteParams {
   /** Instructions after the accounts have acted, that none of them signs. */
   after?: TransactionInstruction[];
   /**
-   * The last slot the transaction may land in. By default the current slot
-   * plus {@link VALID_FOR}, which {@link defaultValidUntil} reads; any other
-   * value overrides it. `2n ** 64n - 1n` never expires: a transaction that
+   * The last slot the transaction may land in: {@link validUntil} reads the
+   * current slot and adds {@link DEFAULT_VALID_SLOTS}, or the slots asked. `2n ** 64n - 1n` never expires: a transaction that
    * fails can then be sent again by anyone.
    *
    * One that expires unsent costs a key that changes the signature it made
@@ -228,8 +235,8 @@ function prepareWith(params: PrepareParams) {
     nonceAccount: nonceAccount && { address: own(nonceAccount.address), nonce: Uint8Array.from(nonceAccount.nonce) },
   }));
   const feePayer = own(params.feePayer);
-  const [instructions, before, after] = [params.instructions, params.before ?? [], params.after ?? []].map(
-    (list) => list.map(copy)
+  const [instructions, before, after] = [params.instructions, params.before ?? [], params.after ?? []].map((list) =>
+    list.map(copy)
   );
   if (signers.length === 0) throw new Error("A transaction needs at least one signer");
   if (signers.length > MAX_PASSTHROUGH_SIGNERS) {
@@ -287,11 +294,7 @@ function prepareWith(params: PrepareParams) {
   });
   advance.data[0] = VectorInstruction.Advance;
   view(advance.data).setBigUint64(1, validUntil, true);
-  const rest = [
-    advance,
-    ...(instructions.length > 0 ? [passthrough(signers, instructions)] : []),
-    ...after,
-  ];
+  const rest = [advance, ...(instructions.length > 0 ? [passthrough(signers, instructions)] : []), ...after];
 
   // Each `Verify` before the digest and the signature are known: for a key
   // that changes as it signs, its updates (see `verifyHead`), then the
@@ -355,8 +358,14 @@ function prepareWith(params: PrepareParams) {
       [u16(ix.keys.length), true],
       ...ix.keys.flatMap(({ pubkey }, j): [Uint8Array, boolean][] =>
         verify && j === 1
-          ? [[Uint8Array.of(0), true], [pubkey.toBytes(), false]]
-          : [[Uint8Array.of(flags.get(pubkey.toBase58())!), true], [pubkey.toBytes(), true]]
+          ? [
+              [Uint8Array.of(0), true],
+              [pubkey.toBytes(), false],
+            ]
+          : [
+              [Uint8Array.of(flags.get(pubkey.toBase58())!), true],
+              [pubkey.toBytes(), true],
+            ]
       ),
       [ix.programId.toBytes(), true],
       [u16(ix.data.length), true],
@@ -472,9 +481,7 @@ function verifyHead(stateLength: number, updates: StateUpdate[]): Uint8Array {
     fits(16, offset, "An update's offset");
     fits(16, bytes.length, "An update's length");
     if (offset < end || offset + bytes.length > stateLength) {
-      throw new Error(
-        `updates past the key's stateLength of ${stateLength}, out of order or over each other`
-      );
+      throw new Error(`updates past the key's stateLength of ${stateLength}, out of order or over each other`);
     }
     end = offset + bytes.length;
   }
@@ -562,7 +569,6 @@ const copy = (ix: TransactionInstruction) =>
     keys: ix.keys.map((meta) => ({ ...meta, pubkey: own(meta.pubkey) })),
     data: Uint8Array.from(ix.data) as Buffer,
   });
-
 
 /** How many of `keys` sign, then the index of each. */
 function signerIndices(keys: TransactionInstruction["keys"]): Uint8Array {

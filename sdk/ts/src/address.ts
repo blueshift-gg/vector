@@ -26,12 +26,7 @@ export const findSystemPda = (vector: PublicKey) => findPda(vector.toBytes());
  */
 function findPda(...seeds: Uint8Array[]): [PublicKey, number] {
   for (let bump = 255; bump >= 0; bump--) {
-    const hash = sha256(
-      ...seeds,
-      Uint8Array.of(bump),
-      PROGRAM_ID.toBytes(),
-      utf8.encode("ProgramDerivedAddress")
-    );
+    const hash = sha256(...seeds, Uint8Array.of(bump), PROGRAM_ID.toBytes(), utf8.encode("ProgramDerivedAddress"));
     if (!PublicKey.isOnCurve(hash)) return [new PublicKey(hash), bump];
   }
   throw new Error("No bump gives an address");

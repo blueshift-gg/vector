@@ -7,8 +7,7 @@ export { concatBytes };
 export const sha256 = (...parts: Uint8Array[]): Uint8Array => nobleSha256(concatBytes(...parts));
 
 /** A view of `bytes` for reading and writing little-endian numbers. */
-export const view = (bytes: Uint8Array) =>
-  new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+export const view = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 /** A copy of `bytes`, which came from the caller, if there are `length` of them. */
 export function exactly(length: number, bytes: Uint8Array, what: string): Uint8Array {

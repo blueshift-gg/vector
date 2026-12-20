@@ -23,9 +23,7 @@ const TRANSACTIONS = [
   [FALCON512, XMSS],
 ];
 
-const fixtures = JSON.parse(
-  readFileSync(new URL("../../../fixtures/vectors.json", import.meta.url), "utf8")
-);
+const fixtures = JSON.parse(readFileSync(new URL("../../../fixtures/vectors.json", import.meta.url), "utf8"));
 const bytes = (hex: string) => Uint8Array.from(Buffer.from(hex, "hex"));
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 const json = (ix: TransactionInstruction) => ({
