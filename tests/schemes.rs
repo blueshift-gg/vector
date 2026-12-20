@@ -16,23 +16,22 @@ use vector_signer::{
     create_withdraw_instruction, find_system_pda, find_vector_pda, NonceAccount, VectorAccount,
     VectorError, ID as PROGRAM_ID, MAX_PASSTHROUGH_SIGNERS,
 };
-use vector_testing::AnyKey;
+use vector_testing::{outer_signer, AnyKey};
 
 use crate::common::{
     account_len, advance, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
 };
-use crate::keys::{state_len, ED25519, EIP191, FALCON512, MLDSA44, SECP256K1, WINTERNITZ, XMSS};
+use crate::keys::{state_len, ED25519, EIP191, FALCON512, MLDSA44, SECP256K1, XMSS};
 
 const KEY: [u8; 32] = [7; 32];
 
 /// Every scheme, by the name the fixture gives its verifier.
-pub(crate) const SCHEMES: [(&str, Address); 7] = [
+pub(crate) const SCHEMES: [(&str, Address); 6] = [
     ("ed25519", ED25519),
     ("mldsa44", MLDSA44),
     ("falcon512", FALCON512),
     ("secp256k1", SECP256K1),
     ("eip191", EIP191),
-    ("winternitz", WINTERNITZ),
     ("xmss", XMSS),
 ];
 
@@ -48,8 +47,12 @@ fn signer(verifier: &Address) -> Owner<'static> {
 /// `Initialize` of `KEY` under `verifier`.
 fn initialize(verifier: &Address) -> mollusk_svm::result::InstructionResult {
     let (system_program, system_program_account) = keyed_account_for_system_program();
-    let payer = Address::new_unique();
-    let initialize = signer(verifier).account.initialize(&payer).remove(0);
+    let payer = outer_signer();
+    let initialize = signer(verifier)
+        .account
+        .initialize(&payer)
+        .unwrap()
+        .remove(0);
     mollusk().process_instruction(
         &initialize,
         &[
@@ -126,7 +129,7 @@ fn advance_refuses_an_account_that_is_not_a_vector_account() {
     let mollusk = mollusk();
     let (vector, _) = find_vector_pda(&ED25519, &KEY);
     let (system_program, _) = keyed_account_for_system_program();
-    let (from, to) = (Address::new_unique(), Address::new_unique());
+    let (from, to) = (outer_signer(), Address::new_unique());
     let before = transfer(&from, &to, 1);
     let mut signer = signer(&ED25519);
     let advance = advance(&mut [signer.at(NONCE)], &[]).instructions.remove(1);
@@ -180,6 +183,10 @@ fn the_program_fixture_is_the_programs() {
         ("nonceAccountLen", NonceAccount::LEN),
         ("maxDataIncrease", MAX_PERMITTED_DATA_INCREASE),
         ("maxPassthroughSigners", MAX_PASSTHROUGH_SIGNERS),
+        (
+            "maxAccountLen",
+            solana_system_interface::MAX_PERMITTED_DATA_LENGTH as usize,
+        ),
     ]
     .map(|(name, number)| format!(r#"  "{name}": {number}"#))
     .join(",\n");

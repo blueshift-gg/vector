@@ -17,7 +17,7 @@ use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, find_vector_pda, Options,
     VectorAccount, VectorError,
 };
-use vector_testing::AnyKey;
+use vector_testing::{outer_signer, AnyKey, NEVER_EXPIRES};
 
 use crate::common::{
     at, build_vector_account, passthrough, process_transaction, with_state_len, NONCE,
@@ -37,7 +37,7 @@ impl World {
         let key = SigningKey::from_bytes(&[9; 32]);
         let identity = ed25519_pubkey(&key);
         let vector = ed25519(&key).account.address();
-        let receiver = Address::new_unique();
+        let receiver = outer_signer();
         let accounts = vec![
             (
                 vector,
@@ -67,7 +67,7 @@ impl World {
     /// The instructions before, `[Verify, Advance]` and those after, signed
     /// by `signer` over `NONCE`.
     fn signed_by(&self, mut signer: Owner, options: &Options) -> Vec<Instruction> {
-        let payer = Address::new_unique();
+        let payer = outer_signer();
         let executed = execute(&mut [signer.at(NONCE)], &payer, &[], options);
         executed.unwrap().instructions
     }
@@ -76,7 +76,7 @@ impl World {
     fn signed(&self, after: &[Instruction]) -> Vec<Instruction> {
         let options = Options {
             after,
-            ..Options::default()
+            ..NEVER_EXPIRES
         };
         self.signed_by(ed25519(&self.key), &options)
     }
@@ -111,7 +111,7 @@ fn a_key_signs_the_prefix_and_never_the_bare_message() {
     });
     let options = Options {
         after: &[close],
-        ..Options::default()
+        ..NEVER_EXPIRES
     };
     let bare = world.signed_by(signer, &options);
     process_transaction(
@@ -169,8 +169,8 @@ fn a_signature_is_good_through_its_valid_until_slot() {
     let world = World::new();
     let options = Options {
         after: &[world.close()],
-        valid_until: Some(5),
-        ..Options::default()
+        valid_until: 5,
+        ..NEVER_EXPIRES
     };
     let transaction = world.signed_by(ed25519(&world.key), &options);
 
@@ -212,7 +212,7 @@ fn advance_refuses_a_signer_with_no_verify_before_it() {
     let before = transfer(&world.receiver, &world.receiver, 0);
     let options = Options {
         before: &[before],
-        ..Options::default()
+        ..NEVER_EXPIRES
     };
     let signed = world.signed_by(ed25519(&world.key), &options);
     let [before, _, advance] = signed.try_into().unwrap();
@@ -275,7 +275,7 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
             &world.identity,
         ),
     )];
-    let mut transaction = world.signed_by(signer, &Options::default());
+    let mut transaction = world.signed_by(signer, &NEVER_EXPIRES);
 
     // By its own verifier, which cannot read the key.
     assert!(matches!(
@@ -296,7 +296,7 @@ fn advance_refuses_a_verify_by_another_program_than_the_accounts_verifier() {
         Ok(vec![0; 64])
     });
     signer.account = vector_signer::Account::from_address(vector, signer.account.key().clone());
-    let transaction = world.signed_by(signer, &Options::default());
+    let transaction = world.signed_by(signer, &NEVER_EXPIRES);
     let result = process_transaction(
         &mollusk,
         &transaction,
@@ -449,9 +449,9 @@ fn advance_writes_an_update_of_at_most_state_len() {
         );
         let transaction = execute(
             &mut [signer.at(NONCE)],
-            &Address::new_unique(),
+            &outer_signer(),
             &[],
-            &Options::default(),
+            &NEVER_EXPIRES,
         )
         .unwrap()
         .instructions;
@@ -496,9 +496,9 @@ fn a_stateless_verify_is_the_signature_alone() {
     let account = build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity);
     let transaction = execute(
         &mut [signer.at(NONCE)],
-        &Address::new_unique(),
+        &outer_signer(),
         &[],
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .unwrap()
     .instructions;
@@ -510,9 +510,9 @@ fn a_stateless_verify_is_the_signature_alone() {
     signer.update = vec![7];
     assert!(execute(
         &mut [signer.at(NONCE)],
-        &Address::new_unique(),
+        &outer_signer(),
         &[],
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .is_err());
 }
@@ -540,9 +540,9 @@ fn the_digest_covers_a_verify_but_its_address_and_the_signature() {
     let accounts = [(vector, with_state_len(account, 1)), any_signature];
     let signed = execute(
         &mut [signer.at(NONCE)],
-        &Address::new_unique(),
+        &outer_signer(),
         &[],
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .unwrap()
     .instructions;
@@ -572,6 +572,99 @@ fn the_digest_covers_a_verify_but_its_address_and_the_signature() {
         refused
     );
     assert_eq!(run(|verify| verify.accounts[1].is_writable = true), refused);
+}
+
+/// The runtime makes each program the transaction runs read-only in the
+/// instructions sysvar, whatever an instruction asks, unless the upgradeable
+/// loader is in it. A key that signed over a writable flag on one signed a
+/// sysvar the transaction never has, and is refused; over the flag the
+/// sysvar has, it lands, writable asked or not. Its SDK refuses to build
+/// the first. Here through a verifier that takes any signature, which a call
+/// after the `Advance` names as writable.
+#[test]
+fn advance_refuses_a_digest_over_a_program_the_runtime_makes_read_only() {
+    use solana_instruction::AccountMeta;
+
+    let (mollusk, any_signature) = any_signature();
+    let identity = [5; 8];
+    let mut signer = Owner::new(AnyKey::new(ANY_SIGNATURE, &identity, 8), |_| Ok(vec![1; 8]));
+    let vector = signer.account.address();
+    let account = build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity);
+    let accounts = [(vector, account), any_signature];
+    let after = [Instruction {
+        program_id: ANY_SIGNATURE,
+        accounts: vec![AccountMeta::new_readonly(ANY_SIGNATURE, false)],
+        data: vec![],
+    }];
+    let options = Options {
+        after: &after,
+        ..NEVER_EXPIRES
+    };
+    let mut transaction = execute(&mut [signer.at(NONCE)], &outer_signer(), &[], &options)
+        .unwrap()
+        .instructions;
+    assert_eq!(
+        transaction[0].accounts[1].pubkey,
+        digest(&transaction).into()
+    );
+    let run = |transaction: &[Instruction]| {
+        let result = process_transaction(&mollusk, transaction, &accounts, &[]);
+        (result.program_result, result.resulting_accounts == accounts)
+    };
+
+    transaction[2].accounts[0].is_writable = true;
+    assert_eq!(run(&transaction).0, TransactionProgramResult::Success);
+    transaction[0].accounts[1].pubkey = digest(&transaction).into();
+    assert_eq!(
+        run(&transaction),
+        (
+            TransactionProgramResult::Failure(1, ProgramError::MissingRequiredSignature),
+            true
+        )
+    );
+}
+
+/// The digest a key signs over `transaction`, `[Verify, Advance, ...]` at
+/// [`NONCE`], with each account flagged as its instructions ask: what the SDK
+/// hashes, before the runtime has made any account read-only.
+fn digest(transaction: &[Instruction]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    use solana_instruction::{BorrowedAccountMeta, BorrowedInstruction};
+    use std::collections::HashMap;
+
+    let mut flags = HashMap::from([(outer_signer(), (true, true))]);
+    for meta in transaction.iter().flat_map(|ix| &ix.accounts) {
+        let (is_signer, is_writable) = flags.entry(meta.pubkey).or_default();
+        *is_signer |= meta.is_signer;
+        *is_writable |= meta.is_writable;
+    }
+    let borrowed: Vec<BorrowedInstruction> = (transaction.iter())
+        .map(|ix| BorrowedInstruction {
+            program_id: &ix.program_id,
+            accounts: (ix.accounts.iter())
+                .map(|meta| BorrowedAccountMeta {
+                    pubkey: &meta.pubkey,
+                    is_signer: flags[&meta.pubkey].0,
+                    is_writable: flags[&meta.pubkey].1,
+                })
+                .collect(),
+            data: &ix.data,
+        })
+        .collect();
+    let mut sysvar = solana_instructions_sysvar::construct_instructions_data(&borrowed);
+    let len = sysvar.len();
+    sysvar[len - 2..].copy_from_slice(&1u16.to_le_bytes());
+    let mut parts = [&[][..]; 4];
+    vector_interface::digest_parts(&sysvar, 0..1, &[0], &mut parts).unwrap();
+    let hash = parts
+        .iter()
+        .fold(Sha256::new(), |hash, part| hash.chain_update(part));
+    let hashed: [u8; 32] = hash.finalize().into();
+    Sha256::new()
+        .chain_update(hashed)
+        .chain_update(NONCE)
+        .finalize()
+        .into()
 }
 
 /// A verifier reads a `Verify`'s vector account and digest, and takes any
@@ -636,9 +729,9 @@ fn advance_refuses_an_account_holding_a_commitment() {
     let account = build_vector_account(NONCE, &ANY_SIGNATURE, &identity, 10_000_000, &identity);
     let transaction = execute(
         &mut [signer.at(NONCE)],
-        &Address::new_unique(),
+        &outer_signer(),
         &[],
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .unwrap()
     .instructions;
@@ -690,6 +783,7 @@ impl vector_signer::Key for Updating {
     fn updates(
         &self,
         updates: &Self::Update,
+        _: &[u8],
     ) -> Result<Vec<(u16, Vec<u8>)>, vector_signer::SignError> {
         Ok(updates.clone())
     }
@@ -725,9 +819,9 @@ fn advance_writes_each_update_within_the_state() {
         );
         let transaction = execute(
             &mut [account.at(NONCE, updates).sign_with(|_| Ok(vec![1; 8]))],
-            &Address::new_unique(),
+            &outer_signer(),
             &[],
-            &Options::default(),
+            &NEVER_EXPIRES,
         )?
         .instructions;
         let accounts = [(vector, stored), any_signature.clone()];
@@ -791,9 +885,9 @@ fn advance_refuses_every_change_to_signed_updates() {
         &mut [account
             .at(NONCE, vec![(0, vec![7, 7]), (5, vec![9])])
             .sign_with(|_| Ok(vec![1; 8]))],
-        &Address::new_unique(),
+        &outer_signer(),
         &[],
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .unwrap()
     .instructions;
@@ -904,9 +998,9 @@ fn no_update_writes_past_the_accounts_state() {
         );
         let transaction = execute(
             &mut [account.at(NONCE, updates).sign_with(|_| Ok(vec![1; 8]))],
-            &Address::new_unique(),
+            &outer_signer(),
             &[],
-            &Options::default(),
+            &NEVER_EXPIRES,
         )
         .unwrap()
         .instructions;

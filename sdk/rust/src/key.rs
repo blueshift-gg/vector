@@ -13,7 +13,7 @@ use crate::{find_system_pda, find_vector_pda, VectorAccount, VectorInstruction, 
 /// Whatever stopped a key from signing, or a transaction from being built.
 pub type SignError = Box<dyn Error + Send + Sync>;
 
-/// What a key that signs 32 bytes (Winternitz, XMSS, plain secp256k1) signs
+/// What a key that signs 32 bytes (XMSS, plain secp256k1) signs
 /// for `digest`: the SHA-256 of [`signed`] of it.
 pub fn signed_hash(digest: &[u8; 32]) -> [u8; 32] {
     Sha256::digest(signed(digest)).into()
@@ -26,8 +26,7 @@ pub fn signed_hash(digest: &[u8; 32]) -> [u8; 32] {
 /// key never depends on the scheme.
 pub trait Key {
     /// What names the update a signature writes, for a key that changes as it
-    /// signs: the leaf that signs (XMSS), the next key (Winternitz). `()` for
-    /// a key that never changes.
+    /// signs: the leaf that signs (XMSS). `()` for a key that never changes.
     type Update;
 
     /// The program that checks its signatures.
@@ -37,7 +36,9 @@ pub trait Key {
     /// The account's address is that of the verifier and the identity.
     fn identity(&self) -> Vec<u8>;
 
-    /// Length of the identity once its verifier has added to it.
+    /// Length of the identity once its verifier has added to it: at least
+    /// that of [`identity`](Self::identity), and with the header within the
+    /// 10 MiB an account holds.
     fn identity_len(&self) -> usize {
         self.identity().len()
     }
@@ -51,25 +52,40 @@ pub trait Key {
     /// What a signature named by `update` writes over the start of the
     /// identity, as its verifier checks it. The digest covers it. An error
     /// for an update its verifier refuses: [`prepare`](crate::prepare)
-    /// returns it, before anything is signed.
+    /// returns it, before anything is signed. [`at`](crate::Account::at)
+    /// calls it once, and gives what it returns to [`updates`](Self::updates)
+    /// and [`encode`](Self::encode). It and `updates` are pure in their input:
+    /// the same `update` makes the same bytes. Where the verifier lets the
+    /// signer choose the next state, the signer picks `update` or checks it:
+    /// never take it from whoever coordinates the transaction.
     fn update(&self, update: &Self::Update) -> Result<Vec<u8>, SignError>;
 
     /// The updates a signature named by `update` writes over the state: each
     /// an offset in it and the bytes there, in order, none over another, all
     /// within [`state_len`](Self::state_len). The digest covers them, and the
-    /// verifier checks the state they make. By default the one
-    /// [`update`](Self::update) makes, over the start of the state, or none
-    /// if it is empty.
-    fn updates(&self, update: &Self::Update) -> Result<Vec<(u16, Vec<u8>)>, SignError> {
-        let bytes = self.update(update)?;
+    /// verifier checks the state they make. `bytes` is what
+    /// [`update`](Self::update) returned for it. By default `bytes` over the
+    /// start of the state, or none if it is empty.
+    fn updates(
+        &self,
+        _update: &Self::Update,
+        bytes: &[u8],
+    ) -> Result<Vec<(u16, Vec<u8>)>, SignError> {
         Ok(match bytes.is_empty() {
             true => vec![],
-            false => vec![(0, bytes)],
+            false => vec![(0, bytes.to_vec())],
         })
     }
 
     /// Length of a signature as its `Verify` carries it: the digest covers it.
     fn signature_len(&self) -> usize;
+
+    /// Accounts its verifier reads besides the vector account and the
+    /// digest: its `Verify` lists them after those two, and the digest covers
+    /// them. None by default.
+    fn verify_accounts(&self) -> Vec<AccountMeta> {
+        vec![]
+    }
 
     /// What the private key signs for a transaction's `digest`.
     fn message(&self, digest: &[u8; 32]) -> Vec<u8> {
@@ -91,6 +107,7 @@ pub(crate) trait Signs {
     fn verifier(&self) -> Address;
     fn state_len(&self) -> u16;
     fn signature_len(&self) -> usize;
+    fn verify_accounts(&self) -> Vec<AccountMeta>;
     fn message(&self, digest: &[u8; 32]) -> Vec<u8>;
     fn encode(&self, update: &[u8], signature: Vec<u8>) -> Result<Vec<u8>, SignError>;
 }
@@ -104,6 +121,9 @@ impl<K: Key> Signs for K {
     }
     fn signature_len(&self) -> usize {
         Key::signature_len(self)
+    }
+    fn verify_accounts(&self) -> Vec<AccountMeta> {
+        Key::verify_accounts(self)
     }
     fn message(&self, digest: &[u8; 32]) -> Vec<u8> {
         Key::message(self, digest)
@@ -161,7 +181,10 @@ impl<K: Key> Account<K> {
     /// Accounts: `[payer, vector, system program, verifier]`. Data:
     /// `[VectorInstruction::Initialize, state_len (u16 LE), ...identity]`,
     /// the later ones without the identity.
-    pub fn initialize(&self, payer: &Address) -> Vec<Instruction> {
+    ///
+    /// An error for a key whose [`identity_len`](Key::identity_len) is less
+    /// than its identity's, or more than an account holds.
+    pub fn initialize(&self, payer: &Address) -> Result<Vec<Instruction>, SignError> {
         create(payer, &self.address, &*self.key)
     }
 
@@ -170,12 +193,16 @@ impl<K: Key> Account<K> {
     /// at this address. Run the first through [`execute`](crate::execute), as
     /// the current key. The others go after it
     /// ([`Options::after`](crate::Options)) or in other transactions, sent by
-    /// anyone. Then [`from_address`](Self::from_address) of this address is
-    /// the account.
+    /// anyone. `payer` signs the `Migrate` too, and tops up the rent of an
+    /// identity under 32 bytes, which grows to hold the hash. Then
+    /// [`from_address`](Self::from_address) of this address is the account.
     ///
     /// `key` does not sign here, so make sure that it can, and keep its bytes
-    /// until the last lands: an account whose key is lost is lost.
-    pub fn migrate(&self, payer: &Address, key: &impl Key) -> Vec<Instruction> {
+    /// until the last lands: an account whose key is lost is lost. The
+    /// address stays the first key's: once the account is closed, that key
+    /// can create it again (see
+    /// [`create_close_instruction`](crate::create_close_instruction)).
+    pub fn migrate(&self, payer: &Address, key: &impl Key) -> Result<Vec<Instruction>, SignError> {
         let key_hash = Sha256::new()
             .chain_update(key.verifier())
             .chain_update(key.identity())
@@ -185,6 +212,8 @@ impl<K: Key> Account<K> {
             accounts: vec![
                 AccountMeta::new(self.address, true),
                 AccountMeta::new_readonly(key.verifier(), false),
+                AccountMeta::new(*payer, true),
+                AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
             ],
             data: [
                 &[VectorInstruction::Migrate as u8][..],
@@ -193,7 +222,7 @@ impl<K: Key> Account<K> {
             ]
             .concat(),
         };
-        [vec![migrate], create(payer, &self.address, key)].concat()
+        Ok([vec![migrate], create(payer, &self.address, key)?].concat())
     }
 
     /// Sign at `nonce`, the account's, with the update `update` names: `()`
@@ -202,27 +231,43 @@ impl<K: Key> Account<K> {
     where
         K: Send + Sync + 'static,
     {
+        let bytes = self.key.update(&update);
+        let updates = match &bytes {
+            Ok(bytes) => self.key.updates(&update, bytes),
+            Err(_) => Ok(vec![]),
+        };
         Approval {
             key: self.key.clone(),
             address: self.address,
             system_address: self.system_address,
             nonce,
             nonce_account: None,
-            update: self.key.update(&update),
-            updates: self.key.updates(&update),
+            update: bytes,
+            updates,
         }
     }
 }
 
+/// The System program.
+pub(crate) const SYSTEM_PROGRAM: Address = address!("11111111111111111111111111111111");
+
+/// The most data an account holds: `MAX_PERMITTED_DATA_LENGTH` of
+/// solana-system-interface.
+const MAX_ACCOUNT_LEN: usize = 10 * 1024 * 1024;
+
 /// The instructions that store `key` in the account at `vector`.
-fn create(payer: &Address, vector: &Address, key: &impl Key) -> Vec<Instruction> {
+fn create(
+    payer: &Address,
+    vector: &Address,
+    key: &impl Key,
+) -> Result<Vec<Instruction>, SignError> {
     let identity = key.identity();
     let first = Instruction {
         program_id: ID,
         accounts: vec![
             AccountMeta::new(*payer, true),
             AccountMeta::new(*vector, false),
-            AccountMeta::new_readonly(address!("11111111111111111111111111111111"), false),
+            AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
             AccountMeta::new_readonly(key.verifier(), false),
         ],
         data: [
@@ -235,19 +280,34 @@ fn create(payer: &Address, vector: &Address, key: &impl Key) -> Vec<Instruction>
     let mut later = first.clone();
     later.data.truncate(3);
 
-    // `Initialize` appends what the verifier returns, a whole `EXPAND_LEN` at
-    // a time, while the account can still grow by one, and an account grows
-    // by `MAX_PERMITTED_DATA_INCREASE` bytes an instruction.
+    // Each `Initialize` asks the verifier at least once, then again while the
+    // account can still grow by a whole `EXPAND_LEN`, and appends an answer
+    // that fits; an account grows by `MAX_PERMITTED_DATA_INCREASE` bytes an
+    // instruction. Every answer but the last is `EXPAND_LEN` bytes, and a
+    // shorter one, nothing included, is the last.
+    if !(identity.len()..=MAX_ACCOUNT_LEN - VectorAccount::HEADER_LEN).contains(&key.identity_len())
+    {
+        return Err(
+            "identity_len is less than the identity's, or more than an account holds".into(),
+        );
+    }
     let whole = VectorAccount::HEADER_LEN + key.identity_len();
     let mut len = VectorAccount::HEADER_LEN + identity.len();
     let mut limit = MAX_PERMITTED_DATA_INCREASE;
     let mut instructions = vec![first];
     loop {
-        while len + EXPAND_LEN <= limit {
-            if len == whole {
-                return instructions;
+        loop {
+            let answer = EXPAND_LEN.min(whole - len);
+            if len + answer > limit {
+                break;
             }
-            len = whole.min(len + EXPAND_LEN);
+            len += answer;
+            if answer < EXPAND_LEN {
+                return Ok(instructions);
+            }
+            if len + EXPAND_LEN > limit {
+                break;
+            }
         }
         limit = len + MAX_PERMITTED_DATA_INCREASE;
         instructions.push(later.clone());

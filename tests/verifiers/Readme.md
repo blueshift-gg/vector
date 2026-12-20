@@ -11,5 +11,4 @@ copied here as `<name>.so`.
 | `falcon512.so` | [vector-falcon512](https://github.com/blueshift-gg/vector-falcon512) |
 | `secp256k1.so` | [vector-secp256k1](https://github.com/blueshift-gg/vector-secp256k1) |
 | `eip191.so` | [vector-eip191](https://github.com/blueshift-gg/vector-eip191) |
-| `winternitz.so` | [vector-winternitz](https://github.com/blueshift-gg/vector-winternitz) |
 | `xmss.so` | [vector-xmss](https://github.com/blueshift-gg/vector-xmss) |

@@ -41,6 +41,7 @@ pub use close_nonce::CloseNonce;
 /// `Advance` and `Passthrough` read the instructions sysvar, which describes
 /// the transaction's top-level instructions. Called from inside another
 /// instruction, they would be reading their caller's place in the list.
+/// `InitializeNonce` takes its nonce account's signature only from a keypair.
 #[inline(always)]
 fn top_level_only() -> Result<(), ProgramError> {
     #[cfg(target_os = "solana")]
@@ -158,51 +159,29 @@ fn complete(
     verifier: &Address,
     limit: usize,
 ) -> ProgramResult {
-    // Appends what the verifier's `Expand` returns to the identity so far,
-    // as long as the account can still take a whole answer.
+    // Asks the verifier's `Expand` at least once a call, so it checks the
+    // account's `state_len` in every one, the first included, and again
+    // while the account can still take a whole answer. Every answer but the
+    // last is `EXPAND_LEN` bytes, and none is longer.
 
     let address = *vector.address();
-    let expand = InstructionView {
+    let instruction = InstructionView {
         program_id: verifier,
         accounts: &[InstructionAccount::readonly(&address)],
         data: &[],
     };
     let complete = loop {
-        let len = vector.data_len();
-        if len + EXPAND_LEN > limit {
+        if expand(&instruction, vector, limit)? {
+            break true;
+        }
+        if vector.data_len() + EXPAND_LEN > limit {
             break false;
         }
-        invoke(&expand, &[&*vector])?;
-        let Some(more) = get_return_data() else {
-            break true;
-        };
-        // Return data belongs to the last program that set it, which could
-        // be one the verifier called. Only the verifier's own is taken.
-        if more.program_id() != verifier {
-            return Err(ProgramError::IncorrectProgramId);
-        }
-        vector.resize(len + more.as_slice().len())?;
-        // SAFETY: Scoped mutable borrow of the vector account data, after
-        // the resize. No other borrow of account data is alive: `more` is
-        // the return data, not account data.
-        unsafe { vector.borrow_unchecked_mut()[len..].copy_from_slice(more.as_slice()) };
     };
 
-    // Tops up the rent. Each call leaves the account with the rent for its
-    // length now: the next call may be another payer's, in another
-    // transaction.
-
-    let rent = Rent::get()?.try_minimum_balance(vector.data_len())?;
-    if vector.lamports() < rent {
-        Transfer {
-            from: payer,
-            to: vector,
-            // Note: The subtraction cannot underflow, since the account
-            // holds less than the rent.
-            lamports: rent - vector.lamports(),
-        }
-        .invoke()?;
-    }
+    // Each call leaves the account with the rent for its length now: the
+    // next call may be another payer's, in another transaction.
+    top_up(payer, vector)?;
 
     // Writes the first nonce and the slot, once the identity is complete.
 
@@ -215,6 +194,55 @@ fn complete(
         account.set_created(Clock::get()?.slot);
     }
 
+    Ok(())
+}
+
+/// Asks the verifier's `Expand` once, and appends its answer if it fits:
+/// whether that was the last. One that does not fit is asked for again by the
+/// next call, as the verifier answers from the account's length. The answer
+/// is up to 1 KiB, so it lives in a frame of its own, apart from `complete`'s.
+#[inline(never)]
+fn expand(
+    instruction: &InstructionView,
+    vector: &mut AccountView,
+    limit: usize,
+) -> Result<bool, ProgramError> {
+    let len = vector.data_len();
+    invoke(instruction, &[&*vector])?;
+    let Some(more) = get_return_data() else {
+        return Ok(true);
+    };
+    // Return data belongs to the last program that set it, which could be
+    // one the verifier called. Only the verifier's own is taken.
+    if more.program_id() != instruction.program_id {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    let more = more.as_slice();
+    if len + more.len() > limit {
+        return Ok(false);
+    }
+    vector.resize(len + more.len())?;
+    // SAFETY: Scoped mutable borrow of the vector account data, after the
+    // resize. No other borrow of account data is alive: `more` is the return
+    // data, not account data.
+    unsafe { vector.borrow_unchecked_mut()[len..].copy_from_slice(more) };
+    Ok(more.len() < EXPAND_LEN)
+}
+
+/// Tops up the rent of the vector account for its length now, from `payer`.
+#[inline(always)]
+fn top_up(payer: &AccountView, vector: &mut AccountView) -> ProgramResult {
+    let rent = Rent::get()?.try_minimum_balance(vector.data_len())?;
+    if vector.lamports() < rent {
+        Transfer {
+            from: payer,
+            to: vector,
+            // Note: The subtraction cannot underflow, since the account
+            // holds less than the rent.
+            lamports: rent - vector.lamports(),
+        }
+        .invoke()?;
+    }
     Ok(())
 }
 

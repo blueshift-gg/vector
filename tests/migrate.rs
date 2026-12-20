@@ -25,13 +25,13 @@ use vector_signer::{
     create_close_instruction, create_withdraw_instruction, execute, signed, signed_hash, Options,
     VectorAccount, VectorError,
 };
-use vector_testing::AnyKey;
+use vector_testing::{outer_signer, AnyKey, NEVER_EXPIRES};
 
 use crate::common::{at, build_vector_account, process_transaction, stored, with_state_len, NONCE};
 use crate::keys::{
     any_key, ed25519, ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity,
-    secp256k1_compressed_pubkey, signature_len, winternitz, xmss, ED25519, EIP191, FALCON512,
-    MLDSA44, MLDSA44_IDENTITY_LEN, MLDSA44_PUBLIC_KEY_LEN, SECP256K1, WINTERNITZ, XMSS,
+    secp256k1_compressed_pubkey, signature_len, xmss, ED25519, EIP191, FALCON512, MLDSA44,
+    MLDSA44_IDENTITY_LEN, MLDSA44_PUBLIC_KEY_LEN, SECP256K1, XMSS,
 };
 use crate::schemes::SCHEMES;
 
@@ -53,8 +53,8 @@ fn mldsa44(seed: u8) -> Owner<'static> {
     })
 }
 
-/// A new key of `verifier`, from `seed`, and what signs with it. A
-/// Winternitz or XMSS key signs once here.
+/// A new key of `verifier`, from `seed`, and what signs with it. An XMSS
+/// key signs once here.
 fn owner(verifier: Address, seed: u8) -> Owner<'static> {
     let mut state = u64::from(seed);
     match verifier {
@@ -90,17 +90,6 @@ fn owner(verifier: Address, seed: u8) -> Owner<'static> {
                 let (signature, recovery) =
                     key.sign_prehash_recoverable(&eip191_envelope_hash(digest))?;
                 Ok([&signature.to_bytes()[..], &[recovery.to_byte()]].concat())
-            })
-        }
-        WINTERNITZ => {
-            let key = solana_winternitz::hazmat::SecretKey::generate(fill(&mut state)).unwrap();
-            let next = solana_winternitz::hazmat::SecretKey::generate(fill(&mut state)).unwrap();
-            let public = key.verifying_key().to_bytes();
-            winternitz(&public, &next.verifying_key().to_bytes(), move |digest| {
-                Ok(key
-                    .sign_at(0, digest, fill(&mut state))?
-                    .as_bytes()
-                    .to_vec())
             })
         }
         XMSS => {
@@ -140,7 +129,7 @@ impl World {
     fn of(owner: &Owner, lamports: u64) -> Self {
         let mut mollusk = at(5);
         mollusk.compute_budget.compute_unit_limit = 1_400_000;
-        let [payer, receiver] = [(); 2].map(|()| Address::new_unique());
+        let [payer, receiver] = [outer_signer(), Address::new_unique()];
         let key = owner.account.key();
         let vector = owner.account.address();
         let account = with_state_len(
@@ -197,7 +186,7 @@ impl World {
     ) -> Vec<Instruction> {
         let options = Options {
             after,
-            ..Options::default()
+            ..NEVER_EXPIRES
         };
         execute(
             &mut [signer.at(self.nonce())],
@@ -211,7 +200,7 @@ impl World {
 
     /// `from` migrates the account to `to`, all in one transaction.
     fn migrate(&self, from: &mut Owner, to: &Owner) -> Vec<Instruction> {
-        let migrate = to.account.migrate(&self.payer, to.account.key());
+        let migrate = to.account.migrate(&self.payer, to.account.key()).unwrap();
         self.run(from, &migrate[..1], &migrate[1..])
     }
 
@@ -276,7 +265,10 @@ fn an_account_under_migration_acts_for_no_one_and_anyone_finishes_it() {
     let mut new = at_vector(mldsa44(2), world.vector);
     let (by_old, by_new) = (world.withdraw(&mut old), world.withdraw(&mut new));
 
-    let calls = new.account.migrate(&world.payer, new.account.key());
+    let calls = new
+        .account
+        .migrate(&world.payer, new.account.key())
+        .unwrap();
     let first = world.run(&mut old, &calls[..1], &[]);
     assert_eq!(world.send(&first), Success);
     for later in &calls[1..] {
@@ -303,6 +295,7 @@ fn a_migration_without_the_current_keys_signature_is_refused() {
     let mut unsigned = new
         .account
         .migrate(&world.payer, new.account.key())
+        .unwrap()
         .remove(0);
     unsigned.accounts[0].is_signer = false;
     assert_eq!(
@@ -338,6 +331,56 @@ fn a_migration_to_a_key_of_another_length_leaves_the_account() {
         );
     }
     assert_eq!(world.accounts, accounts);
+}
+
+/// The account takes a verifier that can be called: not the zero address,
+/// which an account of zeros names, nor an account that is not a program.
+/// Either would leave it with no key that ever completes.
+#[test]
+fn a_migration_to_no_program_is_refused() {
+    let key = SigningKey::from_bytes(&[1; 32]);
+    let mut world = World::new(&key);
+    let accounts = world.accounts.clone();
+    let new = at_vector(mldsa44(2), world.vector);
+    for verifier in [Address::default(), world.receiver] {
+        let mut migrate = new
+            .account
+            .migrate(&world.payer, new.account.key())
+            .unwrap()
+            .remove(0);
+        migrate.accounts[1].pubkey = verifier;
+        let migrate = world.run(&mut ed25519(&key), &[migrate], &[]);
+        assert_eq!(
+            world.send(&migrate),
+            Failure(2, ProgramError::IncorrectProgramId)
+        );
+        assert_eq!(world.accounts, accounts);
+    }
+}
+
+/// An EIP-191 identity is 20 bytes, less than the 32-byte hash `Migrate`
+/// stores in its place. The account was funded to its rent exactly, and
+/// `Migrate` tops up the rent for its new length from the payer, so it
+/// lands alone, and the `Initialize` later.
+#[test]
+fn a_short_identity_funded_at_its_rent_migrates_alone() {
+    let mut old = owner(EIP191, 1);
+    let rent = (at(5).sysvars.rent).minimum_balance(HEADER + old.account.key().identity.len());
+    let mut world = World::of(&old, rent);
+    let new = at_vector(owner(ED25519, 2), world.vector);
+    let calls = new
+        .account
+        .migrate(&world.payer, new.account.key())
+        .unwrap();
+    let migrate = world.run(&mut old, &calls[..1], &[]);
+    assert_eq!(world.send(&migrate), Success);
+    let account = world.account();
+    assert_eq!(account.data.len(), HEADER + 32);
+    assert_eq!(
+        account.lamports,
+        (world.mollusk.sysvars.rent).minimum_balance(HEADER + 32)
+    );
+    assert_eq!(world.send(&calls[1..]), Success);
 }
 
 /// A first nonce is made of the slot, so an account that migrated twice in
@@ -383,13 +426,16 @@ fn an_account_back_at_its_first_key_takes_nothing_signed_before() {
 /// Anyone can send the `Initialize` that finishes a migration, so it takes
 /// only the key the account is committed to: another key, another verifier
 /// or another `state_len` is refused, and the account keeps its commitment.
-/// The committed key then lands.
+/// The committed key then lands, and sent again changes nothing.
 #[test]
 fn a_committed_account_takes_only_the_key_it_is_committed_to() {
     let key = SigningKey::from_bytes(&[1; 32]);
     let mut world = World::new(&key);
     let mut new = at_vector(owner(ED25519, 2), world.vector);
-    let calls = new.account.migrate(&world.payer, new.account.key());
+    let calls = new
+        .account
+        .migrate(&world.payer, new.account.key())
+        .unwrap();
     let [_, initialize] = &calls[..] else {
         panic!("an Ed25519 key takes one Initialize");
     };
@@ -413,6 +459,9 @@ fn a_committed_account_takes_only_the_key_it_is_committed_to() {
     }
 
     assert_eq!(world.send(std::slice::from_ref(initialize)), Success);
+    let complete = world.accounts.clone();
+    assert_eq!(world.send(std::slice::from_ref(initialize)), Success);
+    assert_eq!(world.accounts, complete);
     let withdraw = world.withdraw(&mut new);
     world.accounts[0].1.lamports += 1;
     assert_eq!(world.send(&withdraw), Success);
@@ -431,7 +480,10 @@ fn a_committed_account_acts_for_no_one() {
     let mut old = ed25519(&key);
     let new = at_vector(owner(ED25519, 2), world.vector);
     let elsewhere = at_vector(owner(EIP191, 3), world.vector);
-    let calls = new.account.migrate(&world.payer, new.account.key());
+    let calls = new
+        .account
+        .migrate(&world.payer, new.account.key())
+        .unwrap();
     let migrate = world.run(&mut old, &calls[..1], &[]);
 
     // Signed at the account's nonce, before the `Migrate` lands.
@@ -440,7 +492,8 @@ fn a_committed_account_acts_for_no_one() {
     let close = world.run(&mut old, &[close], &[]);
     let again = elsewhere
         .account
-        .migrate(&world.payer, elsewhere.account.key());
+        .migrate(&world.payer, elsewhere.account.key())
+        .unwrap();
     let again = world.run(&mut old, &again[..1], &[]);
 
     assert_eq!(world.send(&migrate), Success);
@@ -468,7 +521,10 @@ fn a_migration_truncates_the_account_to_its_commitment() {
     assert!(world.account().data.len() > HEADER + 1_312);
     let new = at_vector(owner(ED25519, 2), world.vector);
     let key = new.account.key().identity.clone();
-    let calls = new.account.migrate(&world.payer, new.account.key());
+    let calls = new
+        .account
+        .migrate(&world.payer, new.account.key())
+        .unwrap();
 
     let migrate = world.run(&mut old, &calls[..1], &[]);
     assert_eq!(world.send(&migrate), Success);
@@ -504,7 +560,10 @@ fn every_key_migrates_to_every_key() {
             let mut old = owner(from_verifier, 1 + i as u8);
             let mut world = World::of(&old, 1_000_000_000);
             let mut new = at_vector(owner(to_verifier, 10 + j as u8), world.vector);
-            let calls = new.account.migrate(&world.payer, new.account.key());
+            let calls = new
+                .account
+                .migrate(&world.payer, new.account.key())
+                .unwrap();
 
             let migrate = world.run(&mut old, &calls[..1], &[]);
             assert_eq!(world.send(&migrate), Success, "{from} to {to}");

@@ -30,6 +30,17 @@ use crate::{
 /// program owns. The system PDA is for what only a system account can do,
 /// such as `Transfer`, and it stays the System program's: see [`invoke`].
 ///
+/// A program it calls with a vector account signing gets the account's
+/// signature, but cannot call back into this program: the runtime refuses a
+/// call into a program already running. Only what this instruction calls
+/// directly reaches `Withdraw`, `Close`, `CloseNonce` and `Migrate`.
+///
+/// Each account keeps the flags the transaction gives it: one writable in
+/// any instruction of the transaction is writable in each one here, as it
+/// is in the transaction's own instructions. Signer status is per address,
+/// as for any signer: a duplicate of a signing account signs at every
+/// position.
+///
 /// It checks no signature. It requires the transaction's first `Advance` to
 /// come earlier and list every signer: `Advance` verified a signature from
 /// each account it lists, over the whole transaction, this instruction
@@ -238,9 +249,13 @@ struct Authority<'a> {
 /// then: an authority by this program's signature, any other account
 /// by its own on the transaction.
 ///
-/// Afterwards each system PDA is still the System program's, which assigns
-/// one to any program if asked. A vector account needs no such check: only
-/// this program can change its owner.
+/// Afterwards each address it signs as is what it may be: a system PDA the
+/// System program's and empty, and a vector account a vector account, with
+/// its header, or, closed, the System program's and empty. The System
+/// program assigns a system account to any program, and gives one data, if
+/// asked: an account of another program, or of this one without a header,
+/// that no `Initialize` creates again, and one with data the System program
+/// never pays from.
 #[inline(never)]
 fn invoke(
     program: &AccountView,
@@ -291,13 +306,22 @@ fn invoke(
         accounts,
         seeds,
     )?;
-    let given_away = accounts.iter().any(|account| {
-        authorities
-            .iter()
-            .any(|authority| authority.system && named(authority, account))
-            && !account.owned_by(&pinocchio_system::ID)
+    let moved = accounts.iter().any(|account| {
+        let system = account.owned_by(&pinocchio_system::ID) && account.data_len() == 0;
+        // Only this program writes its accounts' data: one it never wrote is
+        // zeros, with no verifier.
+        let vector = account.owned_by(&crate::ID) && {
+            // SAFETY: Scoped immutable borrow, after the call. No other borrow
+            // of account data is alive.
+            let data = unsafe { account.borrow_unchecked() };
+            VectorAccount::load_unchecked(data)
+                .is_ok_and(|header| header.verifier != Address::default())
+        };
+        authorities.iter().any(|authority| {
+            named(authority, account) && !(system || (vector && !authority.system))
+        })
     });
-    if given_away {
+    if moved {
         return Err(ProgramError::IllegalOwner);
     }
     Ok(())

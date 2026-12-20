@@ -95,11 +95,27 @@ impl Key for AnyKey {
     }
 }
 
+/// Options of a transaction that never expires, with nothing before or after.
+pub const NEVER_EXPIRES: Options = Options {
+    before: &[],
+    after: &[],
+    valid_until: u64::MAX,
+};
+
+/// A new address on the curve, which a key signs a transaction for: the fee
+/// payer's, or a signer's outside the Passthrough. `execute` refuses one off
+/// it.
+pub fn outer_signer() -> Address {
+    std::iter::repeat_with(Address::new_unique)
+        .find(Address::is_on_curve)
+        .unwrap()
+}
+
 /// The `Passthrough` that runs `instructions` as the accounts of `signers`, to
 /// change before they sign it: pass it as one of [`Options::after`].
 pub fn passthrough(signers: &mut [Signing], instructions: &[Instruction]) -> Instruction {
-    let payer = Address::new_unique();
-    let executed = execute(signers, &payer, instructions, &Options::default()).unwrap();
+    let payer = outer_signer();
+    let executed = execute(signers, &payer, instructions, &NEVER_EXPIRES).unwrap();
     executed.instructions.into_iter().last().unwrap()
 }
 
@@ -122,12 +138,12 @@ pub fn unsigned(
         state_len: update.len().try_into().unwrap(),
         ..AnyKey::new(*verifier, identity, signature_len)
     };
-    let payer = Address::new_unique();
+    let payer = outer_signer();
     prepare(
         &[Vector::new(key).at(nonce, update.to_vec())],
         &payer,
         instructions,
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .unwrap()
 }
@@ -157,7 +173,7 @@ impl Key for UpdatesKey {
     fn update(&self, _: &Self::Update) -> Result<Vec<u8>, SignError> {
         Ok(vec![])
     }
-    fn updates(&self, updates: &Self::Update) -> Result<Vec<(u16, Vec<u8>)>, SignError> {
+    fn updates(&self, updates: &Self::Update, _: &[u8]) -> Result<Vec<(u16, Vec<u8>)>, SignError> {
         Ok(updates.clone())
     }
     fn signature_len(&self) -> usize {
@@ -186,12 +202,12 @@ pub fn unsigned_updates(
             ..AnyKey::new(*verifier, identity, signature_len)
         },
     };
-    let payer = Address::new_unique();
+    let payer = outer_signer();
     prepare(
         &[Vector::new(key).at(nonce, updates.to_vec())],
         &payer,
         instructions,
-        &Options::default(),
+        &NEVER_EXPIRES,
     )
     .unwrap()
 }
@@ -215,7 +231,7 @@ pub fn load_vector(mollusk: &mut Mollusk) {
 /// The verifier of a signer's account, its `state_len` (u16 LE), and the
 /// key it is created with.
 fn created_with<K: Key>(signer: &Vector<K>) -> (Address, [u8; 2], Vec<u8>) {
-    let initialize = &signer.initialize(&Address::default())[0];
+    let initialize = &signer.initialize(&Address::default()).unwrap()[0];
     let (state_len, key) = initialize.data[1..].split_first_chunk().unwrap();
     (initialize.accounts[3].pubkey, *state_len, key.to_vec())
 }
@@ -231,7 +247,7 @@ fn created<K: Key>(mut mollusk: Mollusk, signer: &Vector<K>) -> (Account, u64) {
     mollusk.compute_budget.compute_unit_limit = 1_400_000;
     let (verifier, ..) = created_with(signer);
     let (system_program, system_program_account) = keyed_account_for_system_program();
-    let payer = Address::new_unique();
+    let payer = outer_signer();
     let mut accounts = vec![
         (payer, Account::new(10_000_000_000, 0, &system_program)),
         (signer.address(), Account::default()),
@@ -241,7 +257,7 @@ fn created<K: Key>(mut mollusk: Mollusk, signer: &Vector<K>) -> (Account, u64) {
     // Each in a transaction of its own: all of them may cost more than one
     // transaction gets.
     let mut units = 0;
-    for initialize in signer.initialize(&payer) {
+    for initialize in signer.initialize(&payer).unwrap() {
         let result =
             mollusk.process_and_validate_instruction(&initialize, &accounts, &[Check::success()]);
         units += result.compute_units_consumed;
@@ -269,7 +285,7 @@ pub fn process_transaction<'a>(
     checks: &[Check],
 ) -> TransactionResult {
     let instructions: Vec<Instruction> = instructions.into_iter().cloned().collect();
-    let payer = Address::new_unique();
+    let payer = outer_signer();
     let mut accounts = accounts.to_vec();
     let given = accounts.len();
     for instruction in instructions.iter().filter(|ix| ix.program_id != PROGRAM_ID) {
@@ -398,9 +414,9 @@ where
     fn execute(&mut self, instructions: &[Instruction], after: &[Instruction]) -> Executed {
         let options = Options {
             after,
-            ..Options::default()
+            ..NEVER_EXPIRES
         };
-        let payer = Address::new_unique();
+        let payer = outer_signer();
         let approval = (self.signer().at(NONCE, self.update.clone())).sign_with(&mut self.sign);
         execute(&mut [approval], &payer, instructions, &options).unwrap()
     }
@@ -424,8 +440,8 @@ where
         let mut mollusk = (self.mollusk)();
         mollusk.compute_budget.compute_unit_limit = 1_400_000;
         let (system_program, system_program_account) = keyed_account_for_system_program();
-        let payer = Address::new_unique();
-        let mut initialize = self.signer().initialize(&payer).swap_remove(0);
+        let payer = outer_signer();
+        let mut initialize = self.signer().initialize(&payer).unwrap().swap_remove(0);
         initialize.data[1] ^= 1;
         let accounts = [
             (payer, Account::new(10_000_000_000, 0, &system_program)),
@@ -774,7 +790,7 @@ pub fn sdk_fixture<K: Key + Send + Sync + 'static>(
     let fee_payer = Address::new_from_array([2; 32]);
     let account = Vector::new(key(&public_key));
     let approval = account.at(NONCE, update);
-    let prepared = prepare(&[approval], &fee_payer, &[], &Options::default()).unwrap();
+    let prepared = prepare(&[approval], &fee_payer, &[], &NEVER_EXPIRES).unwrap();
     let (digest, message) = (prepared.digest, prepared.messages[0].clone());
     let signature = sign(&message).unwrap();
     let instructions = prepared.finish(&[&signature]).unwrap();
@@ -804,7 +820,7 @@ pub fn sdk_fixture<K: Key + Send + Sync + 'static>(
         "digest": hex(&digest),
         "message": hex(&message),
         "signature": hex(&signature),
-        "initialize": account.initialize(&fee_payer).iter().map(instruction_json).collect::<Vec<_>>(),
+        "initialize": account.initialize(&fee_payer).unwrap().iter().map(instruction_json).collect::<Vec<_>>(),
         "instructions": instructions.iter().map(instruction_json).collect::<Vec<_>>(),
     });
     match held {

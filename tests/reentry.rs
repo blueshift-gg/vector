@@ -1,9 +1,10 @@
 //! A `Passthrough` gives the account's signature to the programs it calls,
 //! and one of them could pass it back to Vector: to close the account, empty
-//! it, or give it another key. The runtime refuses any call into a program
-//! already running, unless it calls itself, so only what a `Passthrough`
-//! calls directly, as the transaction signed, reaches Vector. Vector relies
-//! on that: if the runtime ever stopped refusing, this test fails.
+//! it, close a nonce account, or give it another key. The runtime refuses any
+//! call into a program already running, unless it calls itself, so only what
+//! a `Passthrough` calls directly, as the transaction signed, reaches Vector.
+//! Vector relies on that: if the runtime ever stopped refusing, this test
+//! fails.
 
 use ed25519_dalek::SigningKey;
 use mollusk_svm::{
@@ -17,7 +18,11 @@ use solana_address::Address;
 use solana_instruction::{error::InstructionError, AccountMeta, Instruction};
 use solana_program_runtime::solana_sbpf::program::BuiltinFunctionDefinition;
 use solana_system_interface::instruction::transfer;
-use vector_signer::{create_close_instruction, create_withdraw_instruction, execute, Options};
+use vector_signer::{
+    create_close_instruction, create_close_nonce_instruction, create_withdraw_instruction, execute,
+    ID as PROGRAM_ID,
+};
+use vector_testing::{outer_signer, NEVER_EXPIRES};
 
 use crate::common::{account_len, at, build_vector_account, process_transaction, NONCE};
 use crate::keys::{ed25519, ed25519_pubkey, ED25519};
@@ -72,7 +77,9 @@ fn a_program_the_account_signs_for_cannot_call_back_in_as_it() {
         ed25519(&key).account.address(),
         ed25519(&key).account.system_address(),
     );
-    let receiver = Address::new_unique();
+    // It pays for the `Migrate`, which it signs.
+    let receiver = outer_signer();
+    let nonce = Address::new_unique();
     let mut mollusk = at(1);
     mollusk.program_cache.add_builtin(Builtin {
         program_id: RELAY,
@@ -88,6 +95,16 @@ fn a_program_the_account_signs_for_cannot_call_back_in_as_it() {
         ),
         (system, Account::new(7_000_000, 0, &system_program)),
         (receiver, Account::new(1_000_000, 0, &system_program)),
+        (
+            nonce,
+            Account {
+                lamports: 1_000_000,
+                data: [&[0; 32][..], vector.as_ref(), &0u64.to_le_bytes()].concat(),
+                owner: PROGRAM_ID,
+                executable: false,
+                rent_epoch: 0,
+            },
+        ),
         (system_program, system_program_account),
         (
             RELAY,
@@ -99,14 +116,15 @@ fn a_program_the_account_signs_for_cannot_call_back_in_as_it() {
     let other = ed25519(&SigningKey::from_bytes(&[6; 32]));
     let migrate = vector_signer::Account::from_address(vector, other.account.key().clone())
         .migrate(&receiver, other.account.key())
+        .unwrap()
         .remove(0);
     // Verify, Advance, then the Passthrough at 2.
     let run = |instruction: Instruction| {
         let executed = execute(
             &mut [ed25519(&key).at(NONCE)],
-            &Address::new_unique(),
+            &outer_signer(),
             &[instruction],
-            &Options::default(),
+            &NEVER_EXPIRES,
         )
         .unwrap();
         process_transaction(&mollusk, &executed.instructions, &accounts, &[])
@@ -120,6 +138,7 @@ fn a_program_the_account_signs_for_cannot_call_back_in_as_it() {
     for called in [
         create_close_instruction(&vector, &receiver),
         create_withdraw_instruction(&vector, &receiver, 1),
+        create_close_nonce_instruction(&vector, &nonce, &receiver),
         migrate,
     ] {
         let direct = run(called.clone());

@@ -33,6 +33,12 @@ export function createInitializeNonceInstruction(
 /**
  * Build a `close`: every lamport of the vector account goes to `closeTo`, and
  * it is removed. Run it through `execute`, as the account.
+ *
+ * The address derives from the key the account was created with, so after a
+ * close whoever holds that key can create it again, migrated or not, and take
+ * what still names it. Before closing, empty the system account, close the
+ * nonce accounts and revoke every authority that names either address: most
+ * of all when the account migrated away from a key that leaked.
  */
 export function createCloseInstruction(
   vector: PublicKey,

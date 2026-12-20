@@ -12,13 +12,17 @@
 //!
 //! The program builds with no default features: only what it shares with its
 //! clients. The `client` feature, on by default, adds signers and
-//! transactions.
+//! transactions. The `rpc` feature adds [`fetch_vector_account`] and
+//! [`fetch_nonce_account`], which read the program's accounts through
+//! solana-rpc-client.
 #![cfg_attr(not(feature = "client"), no_std)]
 
 mod error;
 mod state;
 
 pub use error::VectorError;
+#[cfg(feature = "rpc")]
+pub use state::{fetch_nonce_account, fetch_vector_account};
 pub use state::{NonceAccount, VectorAccount, VECTOR_SEED};
 
 #[cfg(feature = "idl")]
@@ -153,6 +157,8 @@ pub enum VectorInstruction {
             docs = "The program that checks the new key's signatures",
             display(label = "New verifier")
         )),
+        codama(account(name = "payer", signer, writable, default_value = payer, display(label = "Payer"))),
+        codama(account(name = "system_program", default_value = program("system"), display(skip = always))),
         codama(argument("state_len", number(u16))),
         codama(argument("key_hash", fixed_size(bytes, 32), docs = "SHA256(verifier || key)")),
         codama(display(
@@ -175,7 +181,6 @@ mod execute;
 mod instructions;
 #[cfg(feature = "client")]
 mod key;
-
 /// What a key signs: `"vector:" || digest`.
 #[cfg(feature = "client")]
 pub use vector_interface::signed;

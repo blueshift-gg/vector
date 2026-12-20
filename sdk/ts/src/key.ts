@@ -1,5 +1,5 @@
 /** A key of one verifier, its account, and its approval of a transaction. */
-import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
+import { PublicKey, SystemProgram, TransactionInstruction, type AccountMeta } from "@solana/web3.js";
 
 import { PROGRAM_ID, VECTOR_HEADER_LEN, VectorInstruction } from "./account.js";
 import { findSystemPda, findVectorPda } from "./address.js";
@@ -26,8 +26,7 @@ export type SignBytes = (bytes: Uint8Array) => Uint8Array | Promise<Uint8Array>;
  * the code that uses it never depends on the scheme.
  *
  * `U` names the update a signature writes, for a key that changes as it
- * signs: the leaf that signs (XMSS), the next key (Winternitz). Nothing for a
- * key that never changes.
+ * signs: the leaf that signs (XMSS). Nothing for a key that never changes.
  */
 /** One update of a state: `bytes` over it from `offset`. */
 export interface StateUpdate {
@@ -40,7 +39,11 @@ export interface Key<U = void> {
   readonly verifier: PublicKey;
   /** What the account is created with: the key, as its verifier reads it. */
   readonly identity: Uint8Array;
-  /** Length of the identity once its verifier has added to it. */
+  /**
+   * Length of the identity once its verifier has added to it: at least that
+   * of {@link Key.identity}, and with the header within the 10 MiB an account
+   * holds.
+   */
   readonly identityLength: number;
   /**
    * The length of the account's state, the start of the identity, as its
@@ -50,19 +53,30 @@ export interface Key<U = void> {
   /** Length of a signature as its `Verify` carries it: the digest covers it. */
   readonly signatureLength: number;
   /**
+   * Accounts its verifier reads besides the vector account and the digest:
+   * its `Verify` lists them after those two, and the digest covers them.
+   * None if absent.
+   */
+  readonly verifyAccounts?: readonly AccountMeta[];
+  /**
    * What a signature named by `update` writes over the start of the identity,
    * as its verifier checks it. The digest covers it. Throws for an update its
-   * verifier refuses: `at` calls it, before anything is signed.
+   * verifier refuses: `at` calls it once, before anything is signed, and
+   * gives what it returns to {@link Key.updates} and {@link Key.encode}. It
+   * and `updates` are pure in their input: the same `update` makes the same
+   * bytes. Where the verifier lets the signer choose the next state, the
+   * signer picks `update` or checks it: never take it from whoever coordinates
+   * the transaction.
    */
   update(update: U): Uint8Array;
   /**
    * The updates a signature named by `update` writes over the state: each an
    * offset in it and the bytes there, in order, none over another, all within
    * {@link Key.stateLength}. The digest covers them, and the verifier checks
-   * the state they make. Without it, the one {@link Key.update} makes, over
-   * the start of the state, or none if it is empty.
+   * the state they make. `bytes` is what {@link Key.update} returned for it.
+   * Without it, `bytes` over the start of the state, or none if it is empty.
    */
-  updates?(update: U): StateUpdate[];
+  updates?(update: U, bytes: Uint8Array): StateUpdate[];
   /** What the private key signs for a transaction's `digest`. */
   message(digest: Uint8Array): Uint8Array;
   /**
@@ -82,10 +96,11 @@ export function verifierKey<U = void>(key: {
   verifier: PublicKey;
   identity: Uint8Array;
   signatureLength: number;
+  verifyAccounts?: readonly AccountMeta[];
   identityLength?: number;
   stateLength?: number;
   update?: (update: U) => Uint8Array;
-  updates?: (update: U) => StateUpdate[];
+  updates?: (update: U, bytes: Uint8Array) => StateUpdate[];
   message?: (digest: Uint8Array) => Uint8Array;
   encode?: (update: Uint8Array, signature: Uint8Array) => Uint8Array;
 }): Key<U> {
@@ -97,6 +112,7 @@ export function verifierKey<U = void>(key: {
     stateLength: Number(fits(16, key.stateLength ?? 0, "stateLength")),
     update: key.update ?? (() => new Uint8Array()),
     ...(key.updates && { updates: key.updates }),
+    ...(key.verifyAccounts && { verifyAccounts: key.verifyAccounts }),
     message: key.message ?? signed,
     encode: key.encode ?? ((_, signature) => signature),
   };
@@ -143,11 +159,15 @@ export interface Account<U = void> {
    * Move the account to `key`: a `Migrate`, which names it by its hash and
    * which the account signs, then {@link Account.initialize} of `key` at this
    * address. Run the first through `execute`, as the current key. The others
-   * go in its `after` or in other transactions, sent by anyone. Then
-   * `vector(key, address)` is the account.
+   * go in its `after` or in other transactions, sent by anyone. `payer` signs
+   * the `Migrate` too, and tops up the rent of an identity under 32 bytes,
+   * which grows to hold the hash. Then `vector(key, address)` is the
+   * account.
    *
    * `key` does not sign here, so make sure that it can, and keep its bytes
-   * until the last lands: an account whose key is lost is lost.
+   * until the last lands: an account whose key is lost is lost. The address
+   * stays the first key's: once the account is closed, that key can create it
+   * again (see `createCloseInstruction`).
    */
   migrate(payer: PublicKey, key: Key<any>): TransactionInstruction[];
   /**
@@ -175,6 +195,8 @@ export function vector<U = void>(key: Key<U>, address?: PublicKey): Account<U> {
         keys: [
           { pubkey: vector, isSigner: true, isWritable: true },
           { pubkey: to.verifier, isSigner: false, isWritable: false },
+          { pubkey: payer, isSigner: true, isWritable: true },
+          { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
         ],
         data: concatBytes(
           Uint8Array.of(VectorInstruction.Migrate),
@@ -193,7 +215,7 @@ export function vector<U = void>(key: Key<U>, address?: PublicKey): Account<U> {
         nonce,
         update: bytes,
         updates: key.updates
-          ? key.updates(update[0] as U)
+          ? key.updates(update[0] as U, bytes)
           : bytes.length > 0
             ? [{ offset: 0, bytes }]
             : [],
@@ -207,6 +229,9 @@ const EXPAND_LEN = 1024;
 
 /** The most an account grows in one instruction. */
 export const MAX_PERMITTED_DATA_INCREASE = 10240;
+
+/** The most data an account holds: `MAX_PERMITTED_DATA_LENGTH` of solana-system-interface. */
+export const MAX_ACCOUNT_LEN = 10 * 1024 * 1024;
 
 /** The instructions that store `key` in the account at `vector`. */
 function create(payer: PublicKey, vector: PublicKey, key: Key<any>): TransactionInstruction[] {
@@ -226,17 +251,30 @@ function create(payer: PublicKey, vector: PublicKey, key: Key<any>): Transaction
   });
   const later = new TransactionInstruction({ ...first, data: first.data.subarray(0, 3) });
 
-  // `Initialize` appends what the verifier returns, a whole `EXPAND_LEN`
-  // at a time, while the account can still grow by one, and an account
-  // grows by `MAX_PERMITTED_DATA_INCREASE` bytes an instruction.
-  const whole = VECTOR_HEADER_LEN + key.identityLength;
+  // Each `Initialize` asks the verifier at least once, then again while the
+  // account can still grow by a whole `EXPAND_LEN`, and appends an answer
+  // that fits; an account grows by `MAX_PERMITTED_DATA_INCREASE` bytes an
+  // instruction. Every answer but the last is `EXPAND_LEN` bytes, and a
+  // shorter one, nothing included, is the last.
+  const { identityLength } = key;
+  if (
+    !Number.isSafeInteger(identityLength) ||
+    identityLength < key.identity.length ||
+    identityLength > MAX_ACCOUNT_LEN - VECTOR_HEADER_LEN
+  ) {
+    throw new Error("identityLength is less than the identity's, or more than an account holds");
+  }
+  const whole = VECTOR_HEADER_LEN + identityLength;
   let len = VECTOR_HEADER_LEN + key.identity.length;
   let limit = MAX_PERMITTED_DATA_INCREASE;
   const instructions = [first];
   for (;;) {
-    while (len + EXPAND_LEN <= limit) {
-      if (len === whole) return instructions;
-      len = Math.min(whole, len + EXPAND_LEN);
+    for (;;) {
+      const answer = Math.min(EXPAND_LEN, whole - len);
+      if (len + answer > limit) break;
+      len += answer;
+      if (answer < EXPAND_LEN) return instructions;
+      if (len + EXPAND_LEN > limit) break;
     }
     limit = len + MAX_PERMITTED_DATA_INCREASE;
     instructions.push(later);

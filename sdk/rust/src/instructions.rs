@@ -31,6 +31,12 @@ pub fn create_initialize_nonce_instruction(
 /// Build a `close`: every lamport of the vector account goes to `close_to`,
 /// and it is removed. Run it through [`execute`](crate::execute), as the
 /// account.
+///
+/// The address derives from the key the account was created with, so after
+/// a close whoever holds that key can create it again, migrated or not, and
+/// take what still names it. Before closing, empty the system account, close
+/// the nonce accounts and revoke every authority that names either address:
+/// most of all when the account migrated away from a key that leaked.
 pub fn create_close_instruction(vector: &Address, close_to: &Address) -> Instruction {
     Instruction {
         program_id: ID,

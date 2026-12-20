@@ -25,21 +25,22 @@ use crate::{
 ///
 /// An account grows [`MAX_PERMITTED_DATA_INCREASE`] bytes an instruction. A
 /// longer identity takes this instruction again, until the verifier returns
-/// nothing. Until then the account's nonce is zero, so
-/// nothing acts for it (see [`VectorAccount::is_initialized`]).
+/// its last answer: nothing, or less than `EXPAND_LEN` bytes. Until then the
+/// account's nonce is zero, so nothing acts for it (see
+/// [`VectorAccount::is_initialized`]).
 ///
 /// It gives an account that `Migrate` named another key that key, the one
 /// whose `SHA256(verifier || key)` it holds, and completes it in the same way.
 ///
 /// Idempotent: the calls that register a key land whoever sent some first, and
-/// one on a complete account changes nothing. Another verifier or another key
-/// than the account was created with is refused.
+/// one on a complete account changes nothing. Until it is complete, another
+/// verifier, `state_len` or key than the account holds is refused.
 ///
 /// > Create the account at the address derived from the verifier and the
 /// >   key, holding the key. Or take one whose identity is not complete
 /// > Append what the verifier returns, while the account can still grow
 /// > Top up the rent for the account's length
-/// > Once the verifier returns nothing, write the first nonce,
+/// > Once the verifier returns its last answer, write the first nonce,
 /// >   `SHA256(seed || latest slot hash)`, and the slot
 ///
 /// Accounts:
@@ -54,12 +55,14 @@ use crate::{
 /// - state_len: u16 LE, the length of the account's state: the start of the
 ///   key, which `Advance` writes (see [`vector_interface`]). The verifier's
 ///   `Expand` refuses another than its scheme's. On a later call, the same
-/// - key: as the verifier reads it. On a later call, none or the same key
+/// - key: as the verifier reads it, at most `MAX_PERMITTED_DATA_INCREASE`
+///   bytes with the header, which is all the call that creates the account
+///   can grow it. On a later call, none or the same key
 ///
 /// Account Checks:
 /// - Vector: at the address derived from the verifier and the key, or
-///   holding this verifier and `state_len` and, if a key is given, created
-///   with it, or committed to it. A complete one is left as it is
+///   holding this verifier and `state_len` and, if a key is given, that key
+///   or a commitment to it. A complete one is left as it is
 /// - Verifier: not the zero address
 /// - Payer, SystemProgram: not checked, since the CPIs fail on wrong ones
 pub struct Initialize<'a> {
@@ -113,7 +116,7 @@ impl<'a> Initialize<'a> {
         if self.vector.owned_by(&crate::ID) {
             // Validates the vector account. It exists, so it is continued only
             // with the verifier and `state_len` it holds, and with no key or
-            // the one it was created with.
+            // the one it holds.
 
             // SAFETY: Scoped immutable borrow of the vector account data. No
             // other borrow of account data is alive.
@@ -124,7 +127,6 @@ impl<'a> Initialize<'a> {
             if waiting.state_len() != self.state_len {
                 return Err(ProgramError::InvalidInstructionData);
             }
-            let key = hashv(&[self.verifier.as_ref(), self.key]);
             if waiting.has_commitment() {
                 // Migrated: the identity is a commitment to the one key it
                 // takes, its hash.
@@ -133,7 +135,7 @@ impl<'a> Initialize<'a> {
                 // SAFETY: Scoped immutable borrow of the vector account data.
                 // No other borrow of account data is alive.
                 let named = unsafe { &self.vector.borrow_unchecked()[VectorAccount::HEADER_LEN..] };
-                if named != key {
+                if named != hashv(&[self.verifier.as_ref(), self.key]) {
                     return Err(ProgramError::InvalidInstructionData);
                 }
                 store_identity(self.vector, &self.verifier, self.state_len, self.key, false)?;
@@ -144,14 +146,21 @@ impl<'a> Initialize<'a> {
                     MAX_PERMITTED_DATA_INCREASE,
                 );
             }
-            if !self.key.is_empty() && key != waiting.seed {
-                return Err(ProgramError::InvalidInstructionData);
-            }
 
             // A complete account is left as it is: the instruction is
-            // idempotent.
+            // idempotent. Its key is not compared, since an update may have
+            // changed its start since.
             if waiting.is_initialized() {
                 return Ok(());
+            }
+            // The key it holds: the one it was created with, or since its
+            // migration, the one it was committed to.
+            //
+            // SAFETY: Scoped immutable borrow of the vector account data. No
+            // other borrow of account data is alive.
+            let held = unsafe { vector_interface::key_and_added(self.vector.borrow_unchecked()) };
+            if !self.key.is_empty() && held.map(|(key, _)| key) != Some(self.key) {
+                return Err(ProgramError::InvalidInstructionData);
             }
         } else {
             // Creates the vector account.
@@ -165,6 +174,12 @@ impl<'a> Initialize<'a> {
     /// Creates the account holding the key, at the address derived from
     /// `SHA256(verifier || key)`. The address commits to both.
     fn create(&mut self) -> ProgramResult {
+        // The account grows from nothing to its header and the key in this
+        // call: a longer key never fits.
+        if self.key.len() > MAX_PERMITTED_DATA_INCREASE - VectorAccount::HEADER_LEN {
+            return Err(ProgramError::InvalidInstructionData);
+        }
+
         let seed = hashv(&[self.verifier.as_ref(), self.key]);
         let (address, bump) = Address::find_program_address(&[VECTOR_SEED, &seed], &crate::ID);
         if self.vector.address() != &address {

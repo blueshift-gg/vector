@@ -12,6 +12,10 @@
 //! A `Verify` names the digest and carries a signature over it, so neither
 //! can be in what is hashed ([`vector_interface::digest_parts`]). The
 //! digest becomes the next nonce of every signer.
+//!
+//! A V1 transaction's limits (compute, heap, loaded data, priority fee) are
+//! not instructions, so no key signs them: whoever sends it sets them, and a
+//! program the accounts call can see the compute left.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -20,30 +24,91 @@ use solana_address::{address, Address};
 use solana_hash::Hash;
 use solana_instruction::{AccountMeta, BorrowedAccountMeta, BorrowedInstruction, Instruction};
 use solana_instructions_sysvar::construct_instructions_data;
-use solana_message::v1::{Message, TransactionConfig, MAX_TRANSACTION_SIZE, SIGNATURE_SIZE};
+use solana_message::v1::{
+    Message, TransactionConfig, MAX_ADDRESSES, MAX_HEAP_SIZE, MAX_INSTRUCTIONS, MAX_SIGNATURES,
+    MAX_TRANSACTION_SIZE, SIGNATURE_SIZE,
+};
 
 use vector_interface::{digest_parts, split_verify};
 
 use crate::{
-    key::Signs, Approval, SignError, Signing, VectorInstruction, ID, MAX_PASSTHROUGH_SIGNERS,
+    key::{Signs, SYSTEM_PROGRAM},
+    Approval, SignError, Signing, VectorInstruction, ID, MAX_PASSTHROUGH_SIGNERS,
 };
 
 const INSTRUCTIONS_SYSVAR: Address = address!("Sysvar1nstructions1111111111111111111111111");
+const BPF_LOADER_UPGRADEABLE: Address = address!("BPFLoaderUpgradeab1e11111111111111111111111");
+
+/// The accounts the runtime never write-locks: the sysvars and builtin
+/// programs of `RESERVED_ACCOUNTS` in agave-reserved-account-keys 4.3.2, every
+/// one of them active: `fixtures/reserved.json`, which the tests check.
+const RESERVED: [Address; 31] = [
+    address!("AddressLookupTab1e1111111111111111111111111"),
+    address!("BPFLoader2111111111111111111111111111111111"),
+    address!("BPFLoader1111111111111111111111111111111111"),
+    BPF_LOADER_UPGRADEABLE,
+    address!("ComputeBudget111111111111111111111111111111"),
+    address!("Config1111111111111111111111111111111111111"),
+    address!("Ed25519SigVerify111111111111111111111111111"),
+    address!("Feature111111111111111111111111111111111111"),
+    address!("LoaderV411111111111111111111111111111111111"),
+    address!("KeccakSecp256k11111111111111111111111111111"),
+    address!("Secp256r1SigVerify1111111111111111111111111"),
+    address!("StakeConfig11111111111111111111111111111111"),
+    address!("Stake11111111111111111111111111111111111111"),
+    SYSTEM_PROGRAM,
+    address!("Vote111111111111111111111111111111111111111"),
+    address!("ZkE1Gama1Proof11111111111111111111111111111"),
+    address!("ZkTokenProof1111111111111111111111111111111"),
+    address!("SysvarC1ock11111111111111111111111111111111"),
+    address!("SysvarEpochRewards1111111111111111111111111"),
+    address!("SysvarEpochSchedu1e111111111111111111111111"),
+    address!("SysvarFees111111111111111111111111111111111"),
+    INSTRUCTIONS_SYSVAR,
+    address!("SysvarLastRestartS1ot1111111111111111111111"),
+    address!("SysvarRecentB1ockHashes11111111111111111111"),
+    address!("SysvarRent111111111111111111111111111111111"),
+    address!("SysvarRewards111111111111111111111111111111"),
+    address!("SysvarS1otHashes111111111111111111111111111"),
+    address!("SysvarS1otHistory11111111111111111111111111"),
+    address!("SysvarStakeHistory1111111111111111111111111"),
+    address!("NativeLoader1111111111111111111111111111111"),
+    address!("Sysvar1111111111111111111111111111111111111"),
+];
 
 /// Most accounts of one instruction that `Passthrough` runs: what pinocchio
 /// lays out on the stack (`MAX_STATIC_CPI_ACCOUNTS`).
 const MAX_ACCOUNTS: usize = pinocchio::cpi::MAX_STATIC_CPI_ACCOUNTS;
 
 /// What else a transaction holds. All of it is signed.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Options<'i> {
     /// Instructions before the signatures, that no vector account signs.
     pub before: &'i [Instruction],
     /// Instructions after the accounts have acted, that none of them signs.
     pub after: &'i [Instruction],
-    /// The last slot the transaction may land in. `None` never expires: a
+    /// The last slot the transaction may land in. By default the current slot
+    /// plus [`VALID_FOR`], which `default_valid_until` reads (the `rpc`
+    /// feature); any other value overrides it. `u64::MAX` never expires: a
     /// transaction that fails can then be sent again by anyone.
-    pub valid_until: Option<u64>,
+    ///
+    /// One that expires unsent costs a key that changes the signature it made
+    /// (XMSS: one leaf), whoever withheld it. A key that signs only once must
+    /// not use a finite expiry.
+    pub valid_until: u64,
+}
+
+/// Slots a transaction stays valid for: about two minutes, longer than the
+/// 150 a blockhash lasts. Its expiry is the current slot plus this.
+pub const VALID_FOR: u64 = 300;
+
+/// The default expiry: the current slot, read through `rpc`, plus
+/// [`VALID_FOR`].
+#[cfg(feature = "rpc")]
+pub async fn default_valid_until(
+    rpc: &solana_rpc_client::nonblocking::rpc_client::RpcClient,
+) -> Result<u64, SignError> {
+    Ok(rpc.get_slot().await? + VALID_FOR)
 }
 
 /// A transaction that waits for its signatures.
@@ -129,8 +194,12 @@ pub struct Executed {
 /// which cancels what was signed at them.
 ///
 /// Nothing is signed unless all of it checks out, and each signature is
-/// checked as it comes. Keys that rotate sign last: a one-time key is not
-/// spent on a transaction that another signer then refuses.
+/// checked as it comes. Keys that rotate sign last, so a one-time key is not
+/// spent on a transaction that a key that never changes then refuses.
+/// Another one-time key here, or a signer of the transaction itself, signs
+/// after it: one that refuses, never answers, or answers with a signature
+/// that does not check out, still spends it (XMSS: one leaf). Sign with a
+/// key that changes only beside co-signers you trust to finish.
 pub fn execute(
     signers: &mut [Signing],
     fee_payer: &Address,
@@ -152,6 +221,16 @@ pub fn execute(
         instructions: prepared.assemble(signatures),
         digest,
     })
+}
+
+/// [`execute`] with nothing to run: it only moves the signers' nonces, so
+/// whatever was signed at them can no longer land.
+pub fn cancel(
+    signers: &mut [Signing],
+    fee_payer: &Address,
+    options: &Options,
+) -> Result<Executed, SignError> {
+    execute(signers, fee_payer, &[], options)
 }
 
 /// [`execute`] without the signing, for keys that are not all here. Everyone
@@ -182,7 +261,11 @@ fn prepare_all(
     if signers.len() > MAX_PASSTHROUGH_SIGNERS {
         return Err(format!("over {MAX_PASSTHROUGH_SIGNERS} accounts sign").into());
     }
-    for (i, approval) in signers.iter().enumerate() {
+    // Each account once: a vector signs a transaction once, and a nonce account
+    // moves one vector's nonce, so the `Advance` refuses one listed for two or
+    // as another signer's vector.
+    let mut listed = vec![];
+    for approval in signers {
         let address = approval.address;
         if let Err(error) = &approval.update {
             return Err(format!("{address}: {error}").into());
@@ -191,14 +274,46 @@ fn prepare_all(
             return Err(format!("{address}: {error}").into());
         }
         verify_head(approval).map_err(|error| format!("{address}: {error}"))?;
-        if signers[..i].iter().any(|s| s.address == address) {
-            return Err(format!("{address} is listed twice: it signs a transaction once").into());
+        for account in std::iter::once(address).chain(approval.nonce_account.map(|(a, _)| a)) {
+            if listed.contains(&account) {
+                return Err(
+                    format!("{account} is listed twice: it signs a transaction once").into(),
+                );
+            }
+            listed.push(account);
         }
         let over = approval
             .nonce_account
             .map_or(approval.nonce, |(_, nonce)| nonce);
         if approval.nonce == [0; 32] || over == [0; 32] {
             return Err(format!("{address} has no nonce: an account is not finished").into());
+        }
+    }
+
+    // No key signs a transaction for an address off the curve: the fee
+    // payer, a signer of `before` or `after`, or one of `instructions` that is
+    // not an acting vector's. A vector or system address signs only in the
+    // `Passthrough`.
+    let acting = |address: &Address| {
+        signers
+            .iter()
+            .any(|a| &a.address == address || &a.system_address == address)
+    };
+    let outer = signing(options.before).chain(signing(options.after));
+    for address in std::iter::once(fee_payer).chain(outer.clone()) {
+        if acting(address) {
+            return Err(format!(
+                "{address} is a vector account's: it signs only what the accounts run, in the Passthrough"
+            )
+            .into());
+        }
+    }
+    let inner = signing(instructions).filter(|address| !acting(address));
+    for address in std::iter::once(fee_payer).chain(outer).chain(inner) {
+        if !address.is_on_curve() {
+            return Err(
+                format!("{address} is off the curve: no key signs a transaction for it").into(),
+            );
         }
     }
 
@@ -215,7 +330,7 @@ fn prepare_all(
         );
     }
     accounts.push(AccountMeta::new_readonly(INSTRUCTIONS_SYSVAR, false));
-    let valid_until = options.valid_until.unwrap_or(u64::MAX);
+    let valid_until = options.valid_until;
     let mut after = vec![Instruction {
         program_id: ID,
         accounts,
@@ -242,10 +357,14 @@ fn prepare_all(
         .zip(&heads)
         .map(|(approval, head)| Instruction {
             program_id: approval.key.verifier(),
-            accounts: vec![
-                AccountMeta::new_readonly(approval.address, false),
-                AccountMeta::new_readonly(Address::default(), false),
-            ],
+            accounts: [
+                vec![
+                    AccountMeta::new_readonly(approval.address, false),
+                    AccountMeta::new_readonly(Address::default(), false),
+                ],
+                approval.key.verify_accounts(),
+            ]
+            .concat(),
             data: [&head[..], &vec![0; approval.key.signature_len()]].concat(),
         })
         .collect();
@@ -260,6 +379,31 @@ fn prepare_all(
         .chain(&verifies)
         .chain(&after)
         .collect();
+    // The runtime makes each program the transaction runs read-only, whatever
+    // an instruction asks, unless the upgradeable loader is in it: the digest
+    // would cover a flag the sysvar never has. It makes the sysvars and
+    // builtins read-only too.
+    let programs: Vec<&Address> = instructions.iter().map(|ix| &ix.program_id).collect();
+    let metas = || instructions.iter().flat_map(|ix| &ix.accounts);
+    let loaded = programs.contains(&&BPF_LOADER_UPGRADEABLE)
+        || metas().any(|meta| meta.pubkey == BPF_LOADER_UPGRADEABLE);
+    for address in metas()
+        .filter(|meta| meta.is_writable)
+        .map(|meta| meta.pubkey)
+    {
+        if RESERVED.contains(&address) {
+            return Err(format!(
+                "{address} is a sysvar or a builtin program: it is never writable"
+            )
+            .into());
+        }
+        if !loaded && programs.contains(&&address) {
+            return Err(format!(
+                "{address} is a program the transaction runs, without the upgradeable loader: it is never writable"
+            )
+            .into());
+        }
+    }
     let mut flags = HashMap::from([(*fee_payer, (true, true))]);
     for meta in instructions.iter().flat_map(|ix| &ix.accounts) {
         let (is_signer, is_writable) = flags.entry(meta.pubkey).or_default();
@@ -290,7 +434,10 @@ fn prepare_all(
     // The sysvar is the number of instructions and where each starts (u16
     // each), the instructions, and the index of the running one (u16): the
     // `Advance`.
-    let mut sysvar = construct_instructions_data(&borrowed);
+    // Each account is 33 bytes here and 1 in the transaction: a transaction
+    // that fits can still start an instruction past what a u16 holds.
+    let mut sysvar = construct_instructions_data(&borrowed)
+        .map_err(|_| "an instruction starts past 64 KiB of the instructions sysvar")?;
     let len = sysvar.len();
     sysvar[len - 2..].copy_from_slice(&(index as u16).to_le_bytes());
     let mut parts = vec![&[][..]; 1 + 3 * verifies.len()];
@@ -421,7 +568,7 @@ fn passthrough(
         if ix.accounts.len() > MAX_ACCOUNTS {
             return Err(format!("an instruction has over {MAX_ACCOUNTS} accounts").into());
         }
-        let len = u16::try_from(ix.data.len()).map_err(|_| "an instruction has over 64 KB")?;
+        let len = u16::try_from(ix.data.len()).map_err(|_| "an instruction has over 64 KiB")?;
         accounts.push(AccountMeta::new_readonly(ix.program_id, false));
         accounts.extend(ix.accounts.iter().cloned().map(|mut meta| {
             // The program gives the accounts their signature as it calls.
@@ -442,16 +589,44 @@ fn passthrough(
     })
 }
 
+/// The addresses `ixs` ask to sign.
+fn signing(ixs: &[Instruction]) -> impl Iterator<Item = &Address> + Clone {
+    ixs.iter()
+        .flat_map(|ix| &ix.accounts)
+        .filter(|meta| meta.is_signer)
+        .map(|meta| &meta.pubkey)
+}
+
 /// Size of `instructions` paid by `fee_payer` as a V1 transaction, with every
 /// limit set and every signature in it: the version byte, the message, then
-/// 64 bytes a signature.
+/// 64 bytes a signature. An error for one over a V1 transaction's other
+/// limits: its signers, instructions and addresses.
 fn v1_size(fee_payer: &Address, instructions: &[Instruction]) -> Result<usize, SignError> {
     let limits = TransactionConfig::empty()
         .with_priority_fee(u64::MAX)
         .with_compute_unit_limit(u32::MAX)
         .with_loaded_accounts_data_size_limit(u32::MAX)
-        .with_heap_size(u32::MAX);
+        .with_heap_size(MAX_HEAP_SIZE);
     let message =
         Message::try_compile_with_config(fee_payer, instructions, Hash::default(), limits)?;
+    // A V1 transaction's other limits, which the runtime checks as it reads
+    // one.
+    for (what, count, most) in [
+        (
+            "signatures",
+            usize::from(message.header.num_required_signatures),
+            MAX_SIGNATURES,
+        ),
+        ("instructions", message.instructions.len(), MAX_INSTRUCTIONS),
+        ("addresses", message.account_keys.len(), MAX_ADDRESSES),
+    ] {
+        if count > usize::from(most) {
+            return Err(format!(
+                "the transaction has {count} {what}, over the {most} of a V1 transaction"
+            )
+            .into());
+        }
+    }
+    message.validate()?;
     Ok(1 + message.size() + SIGNATURE_SIZE * usize::from(message.header.num_required_signatures))
 }

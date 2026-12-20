@@ -9,11 +9,14 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::{error::InstructionError, Instruction};
 use solana_program_error::ProgramError;
-use solana_system_interface::instruction::{assign, transfer};
-use vector_signer::{create_withdraw_instruction, execute, Options, VectorError};
+use solana_system_interface::instruction::{allocate, assign, create_account, transfer};
+use vector_signer::{
+    create_close_instruction, create_withdraw_instruction, execute, Options, VectorError,
+};
+use vector_testing::{outer_signer, NEVER_EXPIRES};
 
 use crate::common::{
-    account_len, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
+    account_len, at, build_vector_account, mollusk, passthrough, process_transaction, NONCE,
 };
 use crate::keys::{ed25519, ed25519_pubkey, ED25519};
 
@@ -31,7 +34,7 @@ impl World {
         let identity = ed25519_pubkey(&key);
         let signer = ed25519(&key);
         let (vector, system) = (signer.account.address(), signer.account.system_address());
-        let receiver = Address::new_unique();
+        let receiver = outer_signer();
         let rent = mollusk()
             .sysvars
             .rent
@@ -72,12 +75,13 @@ impl World {
         let options = Options {
             before,
             after,
-            valid_until: None,
+            ..NEVER_EXPIRES
         };
         let mut signer = ed25519(&self.key);
         let signers = &mut [signer.at(NONCE)];
-        let executed = execute(signers, &Address::new_unique(), &[], &options).unwrap();
-        let result = process_transaction(&mollusk(), &executed.instructions, &self.accounts, &[]);
+        let executed = execute(signers, &outer_signer(), &[], &options).unwrap();
+        // In slot 1: past the slot the account was created in, so it can close.
+        let result = process_transaction(&at(1), &executed.instructions, &self.accounts, &[]);
         if result.program_result == TransactionProgramResult::Success {
             println!(
                 "ed25519 advance + passthrough at {advance_index}: {} CUs",
@@ -134,36 +138,86 @@ fn system_passthrough_signs_as_the_system_pda() {
     assert_eq!(World::lamports(&accounts, &other), 1_000_000);
 }
 
-/// The system PDA stays the System program's. The System program assigns it
-/// to any program if asked, this one included, so `Passthrough` refuses it
-/// afterwards. The vector account is Vector's, so the runtime refuses the
-/// System program's change of its owner. Each leaves both where they were.
+/// What the passthrough signs as stays where it was: the system PDA the
+/// System program's and empty, the vector account Vector's, or once closed
+/// the System program's and empty. The System program assigns a system
+/// account to any program, and gives one data, if asked; `Passthrough`
+/// refuses either afterwards, since neither could be undone: an account of
+/// another program no `Initialize` creates again, and one with data the System
+/// program never pays from. The runtime refuses the System program's change of
+/// the owner of an account that is still Vector's. Each leaves everything
+/// where it was.
 #[test]
-fn passthrough_keeps_the_system_pda_the_system_programs() {
+fn passthrough_keeps_what_it_signs_as_where_it_was() {
     let world = World::new();
     let thief = Address::new_unique();
-    for (account, owner, refused) in [
+    let close = create_close_instruction(&world.vector, &world.receiver);
+    // Keeps the closed account alive past the transaction.
+    let fund = transfer(&world.system, &world.vector, 1_000_000);
+    for (instructions, refused) in [
         (
-            world.system,
-            thief,
+            vec![assign(&world.system, &thief)],
             TransactionProgramResult::Failure(2, ProgramError::IllegalOwner),
         ),
         (
-            world.system,
-            vector_signer::ID,
+            vec![assign(&world.system, &vector_signer::ID)],
             TransactionProgramResult::Failure(2, ProgramError::IllegalOwner),
         ),
         (
-            world.vector,
-            thief,
+            vec![allocate(&world.system, 8)],
+            TransactionProgramResult::Failure(2, ProgramError::IllegalOwner),
+        ),
+        (
+            vec![assign(&world.vector, &thief)],
             TransactionProgramResult::UnknownError(2, InstructionError::ModifiedProgramId),
         ),
+        (
+            vec![close.clone(), fund.clone(), assign(&world.vector, &thief)],
+            TransactionProgramResult::Failure(2, ProgramError::IllegalOwner),
+        ),
+        (
+            vec![close.clone(), fund.clone(), allocate(&world.vector, 8)],
+            TransactionProgramResult::Failure(2, ProgramError::IllegalOwner),
+        ),
+        // Closed, then this program's again, with no header.
+        (
+            vec![
+                close.clone(),
+                fund.clone(),
+                assign(&world.vector, &vector_signer::ID),
+            ],
+            TransactionProgramResult::Failure(2, ProgramError::IllegalOwner),
+        ),
+        (
+            vec![
+                close.clone(),
+                create_account(
+                    &world.system,
+                    &world.vector,
+                    1_000_000,
+                    72,
+                    &vector_signer::ID,
+                ),
+            ],
+            TransactionProgramResult::Failure(2, ProgramError::IllegalOwner),
+        ),
     ] {
-        let given = world.passthrough(&[assign(&account, &owner)]);
+        let given = world.passthrough(&instructions);
         let (result, accounts) = world.run(vec![given], 0);
-        assert_eq!(result, refused);
+        assert_eq!(result, refused, "{instructions:?}");
         assert_eq!(accounts, world.accounts);
     }
+
+    // Closed and funded, it stays the System program's: `Initialize` can
+    // create it again.
+    let (result, accounts) = world.run(vec![world.passthrough(&[close, fund])], 0);
+    assert_eq!(result, TransactionProgramResult::Success);
+    let (_, vector) = accounts
+        .iter()
+        .find(|(key, _)| key == &world.vector)
+        .unwrap();
+    assert_eq!(vector.owner, solana_system_interface::program::ID);
+    assert!(vector.data.is_empty());
 }
 
 /// An account signs an instruction only where the signed transaction marks

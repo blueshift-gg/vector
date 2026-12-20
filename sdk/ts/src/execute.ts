@@ -10,13 +10,27 @@
  *
  * A `Verify` names the digest and carries a signature over it, so neither
  * can be in what is hashed. The digest becomes the next nonce of every signer.
+ *
+ * A V1 transaction's limits (compute, heap, loaded data, priority fee) are
+ * not instructions, so no key signs them: whoever sends it sets them, and a
+ * program the accounts call can see the compute left.
  */
-import { PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@solana/web3.js";
+import { Connection, PublicKey, SYSVAR_INSTRUCTIONS_PUBKEY, TransactionInstruction } from "@solana/web3.js";
 
 import { PROGRAM_ID, VectorInstruction } from "./account.js";
 import { concatBytes, exactly, fits, isZero, sha256, u16, view } from "./bytes.js";
 import type { Approval, SignBytes, StateUpdate } from "./key.js";
 import { createV1Transaction } from "./transaction.js";
+
+/**
+ * Slots a transaction stays valid for: about two minutes, longer than the 150
+ * a blockhash lasts. Its expiry is the current slot plus this.
+ */
+export const VALID_FOR = 300;
+
+/** The default expiry: the current slot, read through `connection`, plus {@link VALID_FOR}. */
+export const defaultValidUntil = async (connection: Connection) =>
+  BigInt(await connection.getSlot()) + BigInt(VALID_FOR);
 
 /** Most accounts that sign the instructions: the runtime's limit on signers of one call. */
 export const MAX_PASSTHROUGH_SIGNERS = 16;
@@ -24,8 +38,58 @@ export const MAX_PASSTHROUGH_SIGNERS = 16;
 /** Most bytes of a V1 transaction. */
 const MAX_TRANSACTION_SIZE = 4096;
 
+/** Most signatures of a V1 transaction. */
+const MAX_V1_SIGNATURES = 12;
+
+/** Most instructions of a V1 transaction. */
+const MAX_V1_INSTRUCTIONS = 64;
+
+/** Most addresses of a V1 transaction. */
+const MAX_V1_ADDRESSES = 64;
+
 /** Most accounts of one instruction that the accounts run. */
 const MAX_ACCOUNTS = 64;
+
+const BPF_LOADER_UPGRADEABLE = "BPFLoaderUpgradeab1e11111111111111111111111";
+
+/**
+ * The accounts the runtime never write-locks: the sysvars and builtin
+ * programs of `RESERVED_ACCOUNTS` in agave-reserved-account-keys 4.3.2, every
+ * one of them active: `fixtures/reserved.json`, which the Rust tests check.
+ */
+export const RESERVED = new Set([
+  "AddressLookupTab1e1111111111111111111111111",
+  "BPFLoader2111111111111111111111111111111111",
+  "BPFLoader1111111111111111111111111111111111",
+  BPF_LOADER_UPGRADEABLE,
+  "ComputeBudget111111111111111111111111111111",
+  "Config1111111111111111111111111111111111111",
+  "Ed25519SigVerify111111111111111111111111111",
+  "Feature111111111111111111111111111111111111",
+  "LoaderV411111111111111111111111111111111111",
+  "KeccakSecp256k11111111111111111111111111111",
+  "Secp256r1SigVerify1111111111111111111111111",
+  "StakeConfig11111111111111111111111111111111",
+  "Stake11111111111111111111111111111111111111",
+  "11111111111111111111111111111111",
+  "Vote111111111111111111111111111111111111111",
+  "ZkE1Gama1Proof11111111111111111111111111111",
+  "ZkTokenProof1111111111111111111111111111111",
+  "SysvarC1ock11111111111111111111111111111111",
+  "SysvarEpochRewards1111111111111111111111111",
+  "SysvarEpochSchedu1e111111111111111111111111",
+  "SysvarFees111111111111111111111111111111111",
+  "Sysvar1nstructions1111111111111111111111111",
+  "SysvarLastRestartS1ot1111111111111111111111",
+  "SysvarRecentB1ockHashes11111111111111111111",
+  "SysvarRent111111111111111111111111111111111",
+  "SysvarRewards111111111111111111111111111111",
+  "SysvarS1otHashes111111111111111111111111111",
+  "SysvarS1otHistory11111111111111111111111111",
+  "SysvarStakeHistory1111111111111111111111111",
+  "NativeLoader1111111111111111111111111111111",
+  "Sysvar1111111111111111111111111111111111111",
+]);
 
 /**
  * An approval with what signs it, what {@link execute} takes: `sign` is the
@@ -48,10 +112,16 @@ export interface ExecuteParams {
   /** Instructions after the accounts have acted, that none of them signs. */
   after?: TransactionInstruction[];
   /**
-   * The last slot the transaction may land in. Without one it never expires:
-   * a transaction that fails can then be sent again by anyone.
+   * The last slot the transaction may land in. By default the current slot
+   * plus {@link VALID_FOR}, which {@link defaultValidUntil} reads; any other
+   * value overrides it. `2n ** 64n - 1n` never expires: a transaction that
+   * fails can then be sent again by anyone.
+   *
+   * One that expires unsent costs a key that changes the signature it made
+   * (XMSS: one leaf), whoever withheld it. A key that signs only once must not
+   * use a finite expiry.
    */
-  validUntil?: bigint | number;
+  validUntil: bigint | number;
 }
 
 /** A transaction that waits for its signatures. */
@@ -89,9 +159,13 @@ export interface Executed {
  * address, as a signer. With no instructions this only moves the nonces,
  * which cancels what was signed at them.
  *
- * Nothing is signed unless all of it checks out. Keys that rotate sign last:
- * a one-time key is not spent on a transaction that another signer then
- * refuses.
+ * Nothing is signed unless all of it checks out. Keys that rotate sign last,
+ * so a one-time key is not spent on a transaction that a key that never
+ * changes then refuses. Another one-time key here, or a signer of the
+ * transaction itself, signs after it: one that refuses, never answers, or
+ * answers with a signature that does not check out, still spends it (XMSS:
+ * one leaf). Sign with a key that changes only beside co-signers you trust to
+ * finish.
  */
 export async function execute(params: ExecuteParams): Promise<Executed> {
   const signs = params.signers.map(({ sign }) => sign);
@@ -107,6 +181,12 @@ export async function execute(params: ExecuteParams): Promise<Executed> {
   }
   return { instructions: prepared.assemble(signatures), digest: prepared.digest };
 }
+
+/**
+ * {@link execute} with nothing to run: it only moves the signers' nonces, so
+ * whatever was signed at them can no longer land.
+ */
+export const cancel = (params: Omit<ExecuteParams, "instructions">) => execute({ ...params, instructions: [] });
 
 /**
  * {@link execute} without the signing, for keys that are not all here.
@@ -136,17 +216,18 @@ function prepareWith(params: PrepareParams) {
       verifier: key.verifier,
       stateLength: key.stateLength,
       signatureLength: key.signatureLength,
+      verifyAccounts: (key.verifyAccounts ?? []).map((meta) => ({ ...meta, pubkey: own(meta.pubkey) })),
       message: key.message.bind(key),
       encode: key.encode.bind(key),
     },
-    address,
-    systemAddress,
+    address: own(address),
+    systemAddress: own(systemAddress),
     nonce: Uint8Array.from(nonce),
     update: Uint8Array.from(update),
     updates: updates.map(({ offset, bytes }) => ({ offset, bytes: Uint8Array.from(bytes) })),
-    nonceAccount: nonceAccount && { address: nonceAccount.address, nonce: Uint8Array.from(nonceAccount.nonce) },
+    nonceAccount: nonceAccount && { address: own(nonceAccount.address), nonce: Uint8Array.from(nonceAccount.nonce) },
   }));
-  const { feePayer } = params;
+  const feePayer = own(params.feePayer);
   const [instructions, before, after] = [params.instructions, params.before ?? [], params.after ?? []].map(
     (list) => list.map(copy)
   );
@@ -154,18 +235,43 @@ function prepareWith(params: PrepareParams) {
   if (signers.length > MAX_PASSTHROUGH_SIGNERS) {
     throw new Error(`Over ${MAX_PASSTHROUGH_SIGNERS} accounts sign`);
   }
+  // Each account once: a vector signs a transaction once, and a nonce account
+  // moves one vector's nonce, so the `Advance` refuses one listed for two or
+  // as another signer's vector.
   const listed = new Set<string>();
   for (const { address: vector, nonce, nonceAccount } of signers) {
     const address = vector.toBase58();
-    if (listed.has(address)) throw new Error(`${address} is listed twice: it signs a transaction once`);
-    listed.add(address);
+    for (const account of [address, ...(nonceAccount ? [nonceAccount.address.toBase58()] : [])]) {
+      if (listed.has(account)) throw new Error(`${account} is listed twice: it signs a transaction once`);
+      listed.add(account);
+    }
     for (const value of [nonce, nonceAccount?.nonce ?? nonce]) {
       if (isZero(exactly(32, value, "A nonce"))) {
         throw new Error(`${address} has no nonce: an account is not finished`);
       }
     }
   }
-  const validUntil = fits(64, params.validUntil ?? 2n ** 64n - 1n, "validUntil");
+  // No key signs a transaction for an address off the curve: the fee payer,
+  // a signer of `before` or `after`, or one of `instructions` that is not an
+  // acting vector's. A vector or system address signs only in the `Passthrough`.
+  const accounts = new Set(signers.flatMap(({ address, systemAddress }) => [address, systemAddress].map(String)));
+  const signing = (ixs: TransactionInstruction[]) =>
+    ixs.flatMap((ix) => ix.keys.filter((key) => key.isSigner).map(({ pubkey }) => pubkey));
+  const outer = [feePayer, ...signing([...before, ...after])];
+  for (const pubkey of outer) {
+    if (accounts.has(pubkey.toBase58())) {
+      throw new Error(
+        `${pubkey.toBase58()} is a vector account's: it signs only what the accounts run, in the Passthrough`
+      );
+    }
+  }
+  const inner = signing(instructions).filter((pubkey) => !accounts.has(pubkey.toBase58()));
+  for (const pubkey of [...outer, ...inner]) {
+    if (!PublicKey.isOnCurve(pubkey.toBytes())) {
+      throw new Error(`${pubkey.toBase58()} is off the curve: no key signs a transaction for it`);
+    }
+  }
+  const validUntil = fits(64, params.validUntil, "validUntil");
 
   // The advance: each vector account and its nonce account, if it signs over
   // one, and then the sysvar. Its data is the expiry, `u64::MAX` for none.
@@ -203,7 +309,7 @@ function prepareWith(params: PrepareParams) {
     ({ key, address }, i) =>
       new TransactionInstruction({
         programId: key.verifier,
-        keys: [readonly(address), readonly(PublicKey.default)],
+        keys: [readonly(address), readonly(PublicKey.default), ...key.verifyAccounts],
         data: concatBytes(updates[i], new Uint8Array(key.signatureLength)),
       })
   );
@@ -214,6 +320,26 @@ function prepareWith(params: PrepareParams) {
   const all = [...before, ...verifies, ...rest];
   const first = before.length;
   const index = first + signers.length;
+  // The runtime makes each program the transaction runs read-only, whatever
+  // an instruction asks, unless the upgradeable loader is in it: the digest
+  // would cover a flag the sysvar never has. It makes the sysvars and
+  // builtins read-only too.
+  const programs = new Set(all.map((ix) => ix.programId.toBase58()));
+  const metas = all.flatMap((ix) => ix.keys);
+  const loaded = [...programs, ...metas.map(({ pubkey }) => pubkey.toBase58())].some(
+    (address) => address === BPF_LOADER_UPGRADEABLE
+  );
+  for (const { pubkey, isWritable } of metas) {
+    const address = pubkey.toBase58();
+    if (isWritable && RESERVED.has(address)) {
+      throw new Error(`${address} is a sysvar or a builtin program: it is never writable`);
+    }
+    if (isWritable && !loaded && programs.has(address)) {
+      throw new Error(
+        `${address} is a program the transaction runs, without the upgradeable loader: it is never writable`
+      );
+    }
+  }
   const flags = new Map([[feePayer.toBase58(), 3]]);
   for (const { pubkey, isSigner, isWritable } of all.flatMap((ix) => ix.keys)) {
     const key = pubkey.toBase58();
@@ -243,6 +369,9 @@ function prepareWith(params: PrepareParams) {
   let offset = 2 + 2 * all.length;
   const offsets = parts.map((instruction) => {
     const start = offset;
+    // Each account is 33 bytes here and 1 in the transaction: a transaction
+    // that fits can still start an instruction past what a u16 holds.
+    if (start > 0xffff) throw new Error("an instruction starts past 64 KiB of the instructions sysvar");
     offset += instruction.reduce((len, [bytes]) => len + bytes.length, 0);
     return u16(start);
   });
@@ -262,6 +391,7 @@ function prepareWith(params: PrepareParams) {
 
   // The digest is an address, with no account there: every `Verify` names
   // it, and the transaction holds it once.
+  const name = new PublicKey(digest);
   // Copies again: what it returns is the caller's to change.
   const assemble = (signatures: Uint8Array[]): TransactionInstruction[] =>
     [
@@ -270,19 +400,34 @@ function prepareWith(params: PrepareParams) {
         (verify, i) =>
           new TransactionInstruction({
             ...verify,
-            keys: [verify.keys[0], readonly(new PublicKey(digest))],
+            keys: [verify.keys[0], readonly(name), ...verify.keys.slice(2)],
             data: concatBytes(updates[i], signatures[i]),
           })
       ),
       ...rest,
     ].map(copy);
+  // A V1 transaction's limits, which the runtime checks as it reads one.
+  const over = (what: string, count: number, most: number) =>
+    new Error(`the transaction has ${count} ${what}, over the ${most} of a V1 transaction`);
+  const measured = assemble(verifies.map((verify, i) => verify.data.subarray(updates[i].length)));
+  if (measured.length > MAX_V1_INSTRUCTIONS) {
+    throw over("instructions", measured.length, MAX_V1_INSTRUCTIONS);
+  }
   // Measured with every limit set, so whatever limits it is sent with fit.
-  const size = createV1Transaction({
+  const v1 = createV1Transaction({
     feePayer,
-    instructions: assemble(verifies.map((verify, i) => verify.data.subarray(updates[i].length))),
+    instructions: measured,
     recentBlockhash: PublicKey.default.toBase58(),
     limits: { heapSize: 256 * 1024, priorityFeeLamports: 1n },
-  }).serialize().length;
+  });
+  const { header, staticAccountKeys } = v1.message;
+  for (const [what, count, most] of [
+    ["signatures", header.numRequiredSignatures, MAX_V1_SIGNATURES],
+    ["addresses", staticAccountKeys.length, MAX_V1_ADDRESSES],
+  ] as const) {
+    if (count > most) throw over(what, count, most);
+  }
+  const size = v1.serialize().length;
   if (size > MAX_TRANSACTION_SIZE) {
     throw new Error(`the transaction is ${size} bytes, over the ${MAX_TRANSACTION_SIZE} of a V1 transaction`);
   }
@@ -298,9 +443,11 @@ function prepareWith(params: PrepareParams) {
     }
     return encoded;
   };
+  // Each key reads its own copy: one that changed it would change what the
+  // next signs.
   return {
-    digest,
-    messages: signers.map(({ key }) => key.message(digest)),
+    digest: Uint8Array.from(digest),
+    messages: signers.map(({ key }) => key.message(Uint8Array.from(digest))),
     rotates: signers.map(({ updates }) => updates.length > 0),
     encode,
     assemble,
@@ -368,7 +515,7 @@ function passthrough(
   if (instructions.length > 255) throw new Error("Over 255 instructions");
   for (const ix of instructions) {
     if (ix.keys.length > MAX_ACCOUNTS) throw new Error(`An instruction has over ${MAX_ACCOUNTS} accounts`);
-    if (ix.data.length > 0xffff) throw new Error("An instruction has over 64 KB");
+    if (ix.data.length > 0xffff) throw new Error("An instruction has over 64 KiB");
   }
 
   const actors = new Set(acting.map(({ as }) => as));
@@ -405,11 +552,14 @@ function passthrough(
 
 const readonly = (pubkey: PublicKey) => ({ pubkey, isSigner: false, isWritable: false });
 
+/** A copy of `key`: a `PublicKey`'s bytes can change under it. */
+const own = (key: PublicKey) => new PublicKey(key.toBytes());
+
 /** `ix`, with its own accounts and data. */
 const copy = (ix: TransactionInstruction) =>
   new TransactionInstruction({
-    programId: ix.programId,
-    keys: ix.keys.map((meta) => ({ ...meta })),
+    programId: own(ix.programId),
+    keys: ix.keys.map((meta) => ({ ...meta, pubkey: own(meta.pubkey) })),
     data: Uint8Array.from(ix.data) as Buffer,
   });
 

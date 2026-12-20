@@ -1,6 +1,6 @@
 //! `fixtures/vectors.json`: two `Advance`s that every scheme signs one of, the
 //! first signer over a nonce account, with a `Passthrough`, an expiry and the
-//! `Verify` of each signer, as reference signers made it. All seven do not fit
+//! `Verify` of each signer, as reference signers made it. All six do not fit
 //! one V1 transaction. The TypeScript tests
 //! rebuild the same bytes from the same file, so the two SDKs cannot drift
 //! apart or from the program.
@@ -12,8 +12,8 @@
 use crate::common::{at, build_vector_account, mollusk, stored, with_state_len, RENT};
 use crate::keys::{
     any_key, ed25519_pubkey, eip191_envelope_hash, eip191_eth_address, falcon512_identity,
-    secp256k1_compressed_pubkey, state_len, winternitz_identity, xmss_identity, ED25519, EIP191,
-    FALCON512, FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, WINTERNITZ, XMSS,
+    secp256k1_compressed_pubkey, state_len, xmss_identity, ED25519, EIP191, FALCON512,
+    FALCON512_SIGNATURE_LEN, MLDSA44, MLDSA44_IDENTITY_LEN, SECP256K1, XMSS,
 };
 use crate::rotation::fill;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -31,12 +31,11 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_program_error::ProgramError;
-use solana_winternitz::hazmat;
 use vector_signer::{
     create_withdraw_instruction, find_system_pda, find_vector_pda, prepare, signed,
     Account as Vector, Approval, Options, Prepared, VectorAccount, ID as PROGRAM_ID,
 };
-use vector_testing::AnyKey;
+use vector_testing::{AnyKey, NEVER_EXPIRES};
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.json");
 /// The Falcon-512 key the fixture signs with. `pqcrypto-falcon` draws keys and
@@ -48,11 +47,9 @@ const FALCON512_KEY: &str = concat!(
     "/../fixtures/vectors-falcon512.json"
 );
 const VALID_UNTIL: u64 = 1_234_567;
-const SCHEMES: [Address; 7] = [
-    ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, WINTERNITZ, XMSS,
-];
+const SCHEMES: [Address; 6] = [ED25519, EIP191, SECP256K1, FALCON512, MLDSA44, XMSS];
 /// The schemes of each transaction, by their place in [`SCHEMES`].
-const TRANSACTIONS: [&[usize]; 2] = [&[0, 1, 2, 4], &[3, 5, 6]];
+const TRANSACTIONS: [&[usize]; 2] = [&[0, 1, 2, 4], &[3, 5]];
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -123,7 +120,7 @@ struct Setup {
 impl Setup {
     fn new() -> Self {
         Self {
-            fee_payer: Address::new_from_array([0x0f; 32]),
+            fee_payer: Address::new_from_array([0x10; 32]),
             nonce_account: Address::new_from_array([0x0e; 32]),
             nonce_account_nonce: [0xee; 32],
         }
@@ -137,8 +134,8 @@ impl Setup {
         approvals[0].nonce_account = Some((self.nonce_account, self.nonce_account_nonce));
         let withdraw = create_withdraw_instruction(&vector, &self.fee_payer, 1_000);
         let options = Options {
-            valid_until: Some(VALID_UNTIL),
-            ..Options::default()
+            valid_until: VALID_UNTIL,
+            ..NEVER_EXPIRES
         };
         prepare(&approvals, &self.fee_payer, &[withdraw], &options).unwrap()
     }
@@ -155,7 +152,7 @@ impl Setup {
         let alone = |signer: &Signer| {
             let options = Options {
                 after: std::slice::from_ref(passthrough),
-                ..Options::default()
+                ..NEVER_EXPIRES
             };
             let prepared = prepare(&[signer.at()], &self.fee_payer, &[], &options);
             prepared.unwrap().digest
@@ -202,27 +199,23 @@ fn regenerate_vectors() {
     let (falcon_pk, falcon_sk) = falcon512_key();
     let (mldsa_pk, mldsa_sk) = ml_dsa_44::KG::keygen_from_seed(&[4; 32]);
     let mut state = 11;
-    let winternitz = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
-    let winternitz_next = hazmat::SecretKey::generate(fill(&mut state)).unwrap();
     let xmss = solana_xmss::hazmat::SecretKey::generate(fill(&mut state)).unwrap();
 
     let mldsa_pk = mldsa_pk.into_bytes();
-    let identities: [Vec<u8>; 7] = [
+    let identities: [Vec<u8>; 6] = [
         ed25519_pubkey(&ed25519).to_vec(),
         eip191_eth_address(&eip191).to_vec(),
         secp256k1_compressed_pubkey(&secp256k1).to_vec(),
         falcon512_identity(falcon_pk.as_bytes().try_into().unwrap()).to_vec(),
         mldsa_pk.to_vec(),
-        winternitz_identity(&winternitz.verifying_key().to_bytes()).to_vec(),
         xmss_identity(&xmss.verifying_key().to_bytes(), 0).to_vec(),
     ];
-    let updates: [Vec<u8>; 7] = [
+    let updates: [Vec<u8>; 6] = [
         vec![],
         vec![],
         vec![],
         vec![],
         vec![],
-        winternitz_identity(&winternitz_next.verifying_key().to_bytes()).to_vec(),
         // XMSS keeps its key: leaf 5 signs, so leaf 6 is the lowest next.
         6u32.to_le_bytes().to_vec(),
     ];
@@ -268,15 +261,6 @@ fn regenerate_vectors() {
             .try_sign_with_seed(&[5; 32], &signed(digest), &[])
             .unwrap()
             .to_vec(),
-        // The key, then the signature.
-        5 => [
-            &winternitz.verifying_key().to_bytes()[..],
-            winternitz
-                .sign_at(0, &vector_signer::signed_hash(digest), fill(&mut state))
-                .unwrap()
-                .as_bytes(),
-        ]
-        .concat(),
         // At a leaf past 0, so the update is not all zeros.
         _ => xmss
             .sign_at(5, &vector_signer::signed_hash(digest), fill(&mut state))

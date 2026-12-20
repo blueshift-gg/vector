@@ -6,7 +6,7 @@
     "kind": "programNode",
     "name": "vector",
     "publicKey": "vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV",
-    "version": "0.2.0-rc.1",
+    "version": "0.2.0-rc.2",
     "accounts": [
       {
         "kind": "accountNode",
@@ -773,6 +773,33 @@
             "display": {
               "kind": "instructionAccountDisplayNode",
               "label": "New verifier"
+            }
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "payer",
+            "isWritable": true,
+            "isSigner": true,
+            "defaultValue": {
+              "kind": "payerValueNode"
+            },
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "label": "Payer"
+            }
+          },
+          {
+            "kind": "instructionAccountNode",
+            "name": "systemProgram",
+            "isWritable": false,
+            "isSigner": false,
+            "defaultValue": {
+              "kind": "publicKeyValueNode",
+              "publicKey": "11111111111111111111111111111111"
+            },
+            "display": {
+              "kind": "instructionAccountDisplayNode",
+              "skip": "always"
             }
           }
         ],

@@ -15,6 +15,7 @@ use mollusk_svm::{
 };
 use sha2::{Digest, Sha256};
 use solana_account::Account;
+use solana_account_info::MAX_PERMITTED_DATA_INCREASE;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
@@ -42,6 +43,7 @@ const FUNDS: u64 = 10_000_000_000;
 fn initialize(payer: &Address, verifier: Address, key: &[u8]) -> Instruction {
     vector_signer::Account::new(AnyKey::new(verifier, key, 0))
         .initialize(payer)
+        .unwrap()
         .remove(0)
 }
 
@@ -203,7 +205,9 @@ fn initialize_refuses_a_payer_that_does_not_sign() {
 
 /// A complete account takes no more. Its own key again, or a later call's
 /// nothing, leaves it as it is, so a registration someone else finished
-/// still lands; another key is refused.
+/// still lands. Its key is not compared, as an update may have changed its
+/// start: another key changes nothing either. Another `state_len` is
+/// refused.
 #[test]
 fn initialize_leaves_a_complete_account_as_it_is() {
     let mut world = World::new(0);
@@ -213,16 +217,13 @@ fn initialize_leaves_a_complete_account_as_it_is() {
     for change in [
         |_: &mut Instruction| (),
         |i: &mut Instruction| i.data.truncate(3),
+        |i: &mut Instruction| *i.data.last_mut().unwrap() ^= 1,
     ] {
         let mut again = world.initialize.clone();
         change(&mut again);
         assert_eq!(world.send(&again), ProgramResult::Success);
         assert_eq!(world.accounts, complete);
     }
-    world.refuses(
-        |initialize| *initialize.data.last_mut().unwrap() ^= 1,
-        ProgramError::InvalidInstructionData,
-    );
     world.refuses(
         |initialize| initialize.data[1] ^= 1,
         ProgramError::InvalidInstructionData,
@@ -239,6 +240,42 @@ fn initialize_refuses_a_state_len_the_verifier_does_not_take() {
         |initialize| initialize.data[1] ^= 1,
         ProgramError::InvalidAccountData,
     );
+
+    // Also for a key so long that no whole answer of `Expand` fits after it
+    // in the call that creates the account: it is asked all the same, and
+    // with nothing to add the account is complete in that one call.
+    let long = [7; 9_500];
+    world.initialize = initialize(&world.accounts[PAYER].0, SCHEME, &long);
+    world.accounts[VECTOR].0 = find_vector_pda(&SCHEME, &long).0;
+    world.refuses(
+        |initialize| initialize.data[1] ^= 1,
+        ProgramError::InvalidAccountData,
+    );
+    let initialize = world.initialize.clone();
+    assert_eq!(world.send(&initialize), ProgramResult::Success);
+    assert!(VectorAccount::load(&world.accounts[VECTOR].1.data).is_ok());
+}
+
+/// The call that creates the account grows it at most
+/// `MAX_PERMITTED_DATA_INCREASE` bytes, header included: a longer key could
+/// never be created, and is refused before anything is.
+#[test]
+fn initialize_refuses_a_key_the_creating_call_cannot_hold() {
+    let longest = MAX_PERMITTED_DATA_INCREASE - VectorAccount::HEADER_LEN;
+    for (len, expected) in [
+        (longest, ProgramResult::Success),
+        (
+            longest + 1,
+            ProgramResult::Failure(ProgramError::InvalidInstructionData),
+        ),
+    ] {
+        let mut world = World::new(0);
+        let key = vec![7; len];
+        world.initialize = initialize(&world.accounts[PAYER].0, SCHEME, &key);
+        world.accounts[VECTOR].0 = find_vector_pda(&SCHEME, &key).0;
+        let initialize = world.initialize.clone();
+        assert_eq!(world.send(&initialize), expected);
+    }
 }
 
 /// Anyone can assign an account of zeros to the program, or own a nonce
@@ -320,6 +357,41 @@ fn initialize_refuses_return_data_its_verifier_did_not_set() {
             assert_ne!(account.data[..32], [0; 32]);
         }
     }
+}
+
+/// A made-up verifier, run by the test, that answers every `Expand` with
+/// the same 32 bytes.
+const REPEATER: Address = Address::new_from_array([0xf1; 32]);
+
+solana_program_runtime::declare_process_instruction!(Repeater, 1, |invoke_context| {
+    invoke_context
+        .transaction_context
+        .set_return_data(REPEATER, vec![0xbb; 32])?;
+    Ok(())
+});
+
+/// Every answer of `Expand` but the last is `EXPAND_LEN` bytes, so a shorter
+/// one is the last: the identity ends there, and the verifier is not asked
+/// again.
+#[test]
+fn a_short_answer_ends_the_identity() {
+    let mut world = World::new(0);
+    world.mollusk.program_cache.add_builtin(Builtin {
+        program_id: REPEATER,
+        name: "repeater",
+        register_fn: Repeater::register,
+    });
+    world.initialize = initialize(&world.accounts[PAYER].0, REPEATER, &KEY);
+    world.accounts[VECTOR].0 = world.initialize.accounts[1].pubkey;
+    world.accounts[3] = create_keyed_account_for_builtin_program(&REPEATER, "repeater");
+    let initialize = world.initialize.clone();
+    assert_eq!(world.send(&initialize), ProgramResult::Success);
+    let account = &world.accounts[VECTOR].1;
+    assert_eq!(
+        account.data[VectorAccount::HEADER_LEN..],
+        [&KEY[..], &[0xbb; 32]].concat()
+    );
+    assert!(VectorAccount::load(&account.data).is_ok());
 }
 
 /// An account whose identity is still being written has no nonce, so it is

@@ -7,6 +7,11 @@ use crate::instructions::{close_account, validate_vector_account};
 /// Close a vector account, sending all of its lamports to the receiver.
 /// Nothing else removes one: `Withdraw` leaves it its rent.
 ///
+/// Its system PDA stays as it is, lamports included, and so do its nonce
+/// accounts and whatever else names the address, for whoever controls it
+/// next: after a `Migrate`, whoever holds the key the account was created
+/// with, which can `Initialize` it again. Empty and close them first.
+///
 /// It runs inside a `Passthrough`, which is what makes the vector a signer.
 ///
 /// Accounts:

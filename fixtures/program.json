@@ -2,5 +2,6 @@
   "headerLen": 112,
   "nonceAccountLen": 72,
   "maxDataIncrease": 10240,
-  "maxPassthroughSigners": 16
+  "maxPassthroughSigners": 16,
+  "maxAccountLen": 10485760
 }

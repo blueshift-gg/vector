@@ -1,6 +1,6 @@
 {
   "name": "@blueshift-gg/vector",
-  "version": "0.2.0-rc.1",
+  "version": "0.2.0-rc.2",
   "description": "TypeScript SDK for Vector: Solana accounts controlled by the keys of any verifier, which each verifier's own package makes",
   "license": "MIT",
   "repository": {
@@ -34,7 +34,6 @@
     "@solana/web3.js": "^3.2.1"
   },
   "devDependencies": {
-    "@blueshift-gg/solana-winternitz": "^0.3.0",
     "@blueshift-gg/solana-xmss": "^0.1.0",
     "@noble/curves": "^1.8.0",
     "@noble/post-quantum": "^0.6.1"

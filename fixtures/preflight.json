@@ -1,6 +1,6 @@
 {
-  "about": "What both SDKs refuse before any key signs. Each case is `signers` approvals of keys of `verifier` with signatures of `signatureLength` bytes, signer i holding the 32-byte identity of i + 1 (all 1 when `sameAccount`), at a nonce of 0xff bytes unless `nonce`, paid by `feePayer`, with nothing to run. A case with an `error` is refused with a message that contains it, ignoring case, and no key signs.",
-  "feePayer": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+  "about": "What both SDKs refuse before any key signs. Each case is `signers` approvals of keys of `verifier` with signatures of `signatureLength` bytes, key i holding the 32-byte identity of i + 1 (all 1 when `sameAccount`), at a nonce of 0xff bytes unless `nonce`, over the nonce account of `nonceAccounts` at that nonce where one is given, paid by `feePayer` unless the case's, running `instructions` with `before` and `after` around them. An instruction is a `program`, its `accounts` (an address, `s` if it signs and `w` if it is writable, and how many times, once unless given), its `data` in hex, and how many `times` it is there. An address is base58, `feePayer`, or `vector i` or `system i`: the addresses of key i, whether or not it signs. A case with an `error` is refused with a message that contains it, ignoring case, and no key signs.",
+  "feePayer": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
   "verifier": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
   "cases": [
     { "name": "16 signers, the most", "signers": 16, "signatureLength": 64 },
@@ -20,6 +20,188 @@
       "signatureLength": 64,
       "nonce": "0000000000000000000000000000000000000000000000000000000000000000",
       "error": "no nonce"
+    },
+    {
+      "name": "a program the transaction runs, writable",
+      "signers": 1,
+      "signatureLength": 64,
+      "after": [
+        {
+          "program": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+          "accounts": [["cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN", "w"]]
+        }
+      ],
+      "error": "never writable"
+    },
+    {
+      "name": "a program, writable with the upgradeable loader",
+      "signers": 1,
+      "signatureLength": 64,
+      "after": [
+        {
+          "program": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+          "accounts": [
+            ["cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN", "w"],
+            ["BPFLoaderUpgradeab1e11111111111111111111111", ""]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a nonce account for two signers",
+      "signers": 2,
+      "signatureLength": 64,
+      "nonceAccounts": ["feePayer", "feePayer"],
+      "error": "listed twice"
+    },
+    {
+      "name": "a nonce account that is another signer's vector",
+      "signers": 2,
+      "signatureLength": 64,
+      "nonceAccounts": ["vector 1", null],
+      "error": "listed twice"
+    },
+    {
+      "name": "a vector address pays",
+      "signers": 1,
+      "signatureLength": 64,
+      "feePayer": "vector 0",
+      "error": "Passthrough"
+    },
+    {
+      "name": "a vector address signs before",
+      "signers": 1,
+      "signatureLength": 64,
+      "before": [{ "program": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN", "accounts": [["vector 0", "s"]] }],
+      "error": "Passthrough"
+    },
+    {
+      "name": "a vector address signs after",
+      "signers": 1,
+      "signatureLength": 64,
+      "after": [{ "program": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN", "accounts": [["vector 0", "s"]] }],
+      "error": "Passthrough"
+    },
+    {
+      "name": "a system address pays",
+      "signers": 1,
+      "signatureLength": 64,
+      "feePayer": "system 0",
+      "error": "Passthrough"
+    },
+    {
+      "name": "a system address signs before",
+      "signers": 1,
+      "signatureLength": 64,
+      "before": [{ "program": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN", "accounts": [["system 0", "s"]] }],
+      "error": "Passthrough"
+    },
+    {
+      "name": "a system address signs after",
+      "signers": 1,
+      "signatureLength": 64,
+      "after": [{ "program": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN", "accounts": [["system 0", "s"]] }],
+      "error": "Passthrough"
+    },
+    {
+      "name": "another PDA pays",
+      "signers": 1,
+      "signatureLength": 64,
+      "feePayer": "5mVodffCtjtoGuqpprr3BwGzu7nfCZ8NosQK9PsNY9xD",
+      "error": "off the curve"
+    },
+    {
+      "name": "another PDA signs before",
+      "signers": 1,
+      "signatureLength": 64,
+      "before": [
+        {
+          "program": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+          "accounts": [["5mVodffCtjtoGuqpprr3BwGzu7nfCZ8NosQK9PsNY9xD", "s"]]
+        }
+      ],
+      "error": "off the curve"
+    },
+    {
+      "name": "another PDA signs after",
+      "signers": 1,
+      "signatureLength": 64,
+      "after": [
+        {
+          "program": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+          "accounts": [["5mVodffCtjtoGuqpprr3BwGzu7nfCZ8NosQK9PsNY9xD", "s"]]
+        }
+      ],
+      "error": "off the curve"
+    },
+    {
+      "name": "a vector that is not acting signs what the accounts run",
+      "signers": 1,
+      "signatureLength": 64,
+      "instructions": [
+        {
+          "program": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+          "accounts": [
+            ["vector 0", "s"],
+            ["vector 1", "s"]
+          ]
+        }
+      ],
+      "error": "off the curve"
+    },
+    {
+      "name": "another PDA signs what the accounts run",
+      "signers": 1,
+      "signatureLength": 64,
+      "instructions": [
+        {
+          "program": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+          "accounts": [
+            ["vector 0", "s"],
+            ["5mVodffCtjtoGuqpprr3BwGzu7nfCZ8NosQK9PsNY9xD", "s"]
+          ]
+        }
+      ],
+      "error": "off the curve"
+    },
+    {
+      "name": "what the accounts run, no account signing",
+      "signers": 1,
+      "signatureLength": 64,
+      "instructions": [{ "program": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN" }],
+      "error": "as a signer"
+    },
+    {
+      "name": "65 instructions",
+      "signers": 1,
+      "signatureLength": 64,
+      "after": [{ "program": "feePayer", "times": 63 }],
+      "error": "instructions, over the 64 of a V1 transaction"
+    },
+    {
+      "name": "an instruction past a u16 of the sysvar",
+      "signers": 1,
+      "signatureLength": 64,
+      "after": [{ "program": "feePayer", "accounts": [["feePayer", "", 64]], "times": 32 }],
+      "error": "past 64 KiB"
+    },
+    {
+      "name": "nine transfers of 250 accounts fit a V1 transaction but start an instruction past a u16 of the sysvar",
+      "signers": 1,
+      "signatureLength": 64,
+      "after": [
+        {
+          "program": "11111111111111111111111111111111",
+          "accounts": [
+            ["feePayer", "sw"],
+            ["feePayer", "w"],
+            ["feePayer", "", 248]
+          ],
+          "data": "020000000000000000000000",
+          "times": 9
+        }
+      ],
+      "error": "past 64 KiB"
     }
   ]
 }

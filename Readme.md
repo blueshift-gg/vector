@@ -8,7 +8,7 @@
 - **Nothing onchain beforehand.** The transaction stays private until it is submitted.
 
 > [!WARNING]
-> Vector 2.0 is not deployed and no audit of it is complete. The addresses of secp256k1, EIP-191 and Winternitz are placeholders.
+> Vector 2.0 is not deployed and no audit of it is complete. The addresses of secp256k1 and EIP-191 are placeholders.
 
 ## How it works
 
@@ -40,14 +40,14 @@ sequenceDiagram
 
 A Solana transaction lands whole or not at all, so if `Advance` succeeded, the `Verify` before it did too. The digest becomes the account's next nonce, so the signature can't be used again.
 
-A key that changes as it signs has a state: the start of its identity, `state_len` bytes, set when the account is created and checked by its verifier. Its `Verify` carries updates of the state, any number: each an offset in the state, a length and the bytes there, within `state_len`, in order and none over another. For Winternitz, one update, the hash of the next key; for XMSS, the next leaf. Its verifier checks the state they make, the digest covers them, and `Advance` writes them over the account's. A key that never changes has a `state_len` of 0, and its `Verify` is the signature alone. The rest of the identity (a recovery key, say) never changes.
+A key that changes as it signs has a state: the start of its identity, `state_len` bytes, set when the account is created and checked by its verifier. Its `Verify` carries updates of the state, any number: each an offset in the state, a length and the bytes there, within `state_len`, in order and none over another. For XMSS, one update, the next leaf. Its verifier checks the state they make, the digest covers them, and `Advance` writes them over the account's. A key that never changes has a `state_len` of 0, and its `Verify` is the signature alone. The rest of the identity (a recovery key, say) never changes.
 
 ## Use it
 
 Three calls: name a key, create its account, act as it. This sends SOL from an account that an Ethereum wallet controls:
 
 ```ts
-import { createWithdrawInstruction, execute, fetchVectorAccount, vector } from "@blueshift-gg/vector";
+import { createWithdrawInstruction, defaultValidUntil, execute, fetchVectorAccount, vector } from "@blueshift-gg/vector";
 import { eip191 } from "@blueshift-gg/vector-eip191";
 
 // A public key. No private key comes in.
@@ -57,41 +57,45 @@ const account = vector(eip191(ethAddress));
 await send(account.initialize(feePayer));
 
 // Any instructions, with the account as their signer, signed by whatever
-// holds the key: a wallet, a device, a server.
+// holds the key: a wallet, a device, a server. It signs at the account's
+// nonce, and lands within VALID_FOR slots.
 const { nonce } = await fetchVectorAccount(connection, account.address);
+const validUntil = await defaultValidUntil(connection);
 const { instructions, digest } = await execute({
   signers: [{ ...account.at(nonce), sign: (message) => wallet.personalSign(message) }],
   feePayer,
   instructions: [createWithdrawInstruction(account.address, receiver, 1_000_000n)],
-  validUntil: slot + 150,
+  validUntil,
 });
 await send(instructions);
 ```
 
-The same in Rust, with an Ed25519 key:
+The same in Rust, with an Ed25519 key (`fetch_vector_account` and `default_valid_until` are behind the `rpc` feature):
 
 ```rust
-use vector_signer::{create_withdraw_instruction, execute, Account, Options};
+use vector_signer::{create_withdraw_instruction, default_valid_until, execute, fetch_vector_account, Account, Options};
 
 let account = Account::new(vector_ed25519::Ed25519::new(public_key));
 let withdraw = create_withdraw_instruction(&account.address(), &receiver, 1_000_000);
 
+let nonce = fetch_vector_account(&rpc, &account.address()).await?.nonce;
+let valid_until = default_valid_until(&rpc).await?;
 let executed = execute(
     &mut [account.at(nonce, ()).sign_with(|message| Ok(key.sign(message).to_bytes().to_vec()))],
     &fee_payer,
     &[withdraw],
-    &Options { valid_until: Some(slot + 150), ..Options::default() },
+    &Options { before: &[], after: &[], valid_until },
 )?;
 ```
 
 The code doesn't change with the key:
 
 - **Swap the key, keep the code.** A `Key` is a verifier's address and a public key. Every verifier's SDK makes one, and so can you, for a verifier of your own (`verifierKey` / `impl Key`). The private key only signs the bytes it is given.
-- **A key that changes as it signs** names its update when it signs: `account.at(nonce, { leaf })` for XMSS, `account.at(nonce, { nextKey })` for Winternitz.
+- **A key that changes as it signs** names its update when it signs: `account.at(nonce, { leaf })` for XMSS.
 - **Any program's instructions.** Build them with the account's address as the signer and pass them in. For a System transfer, use its system address (`account.systemAddress` / `account.system_address()`).
 - **Several signers** are several entries in `signers`, of any schemes. They all sign the one transaction.
-- **Always set `validUntil`.** Without one, a transaction that failed can be sent again by anyone who saw it. One-time keys (Winternitz, XMSS) are the exception: read their Readmes first.
-- **Cancel a signature** by moving the nonce: an `execute` with no instructions, sent alone.
+- **Every transaction expires.** `validUntil` is required. Its default, `defaultValidUntil` / `default_valid_until`, is the current slot plus `VALID_FOR` (300 slots, about two minutes); any other value overrides it. A transaction that never expires (`2n ** 64n - 1n`, `u64::MAX`) and fails can be sent again by anyone who saw it. One that expires unsent still costs a key that changes as it signs the signature it made (XMSS: one leaf).
+- **Cancel a signature** by moving the nonce: `cancel`, an `execute` with no instructions, sent alone.
 - **It never sends, and never sees a private key.** You get instructions back, to send in any transaction in that order. Once it lands, `digest` is the account's nonce, so the next transaction can be signed at it before then.
 - **Nothing is signed until everything checks out:** the keys, the nonces, a signer listed twice, the limits, the size of the transaction. A signature of the wrong length stops the signing. A one-time key signs last, and is never spent on a transaction that can't be built.
 - **Keys on separate machines** use the two halves of `execute`. Everyone calls `prepare` with the same arguments, and each key signs its entry of `messages`; whoever has all the signatures calls `finish`.
@@ -110,6 +114,7 @@ const [first, ...after] = account.migrate(feePayer, mldsa44(publicKey));
 const { instructions } = await execute({
   signers: [{ ...account.at(nonce), sign }],
   feePayer,
+  validUntil,
   instructions: [first],
   after,
 });
@@ -139,7 +144,6 @@ Each one lives in a repository of its own, with its program, its SDK and its tes
 | [**EIP-191**](https://github.com/blueshift-gg/vector-eip191), any Ethereum wallet | 20 B | 65 B | 26.8K | `2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3` (placeholder) |
 | [**secp256k1**](https://github.com/blueshift-gg/vector-secp256k1), plain ECDSA | 33 B | 64 B | 71.3K | `7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV` (placeholder) |
 | [**Falcon-512**](https://github.com/blueshift-gg/vector-falcon512), post-quantum | 897 B | 666 B | 165–175K | `Fa1con512JSkR6QYzxz7Sm3GVs6ETLwoSyexMSrMcHMb` |
-| [**Winternitz**](https://github.com/blueshift-gg/vector-winternitz), post-quantum, one signature per key | 41 B | 849 B | 36.9K | `9hvXnkBzR3WgFzx5BhVR4NDhKwHRtFR2EK1UjcdJorv` (placeholder) |
 | [**XMSS**](https://github.com/blueshift-gg/vector-xmss), post-quantum, 256 signatures per key | 41 B | 1,037 B | 38.3K | `xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt` |
 | [**MAYO-2**](https://github.com/blueshift-gg/vector-mayo2), post-quantum, the smallest post-quantum signature here | 2,928 B | 239 B | 429K | `mayo2bhketWEHZRAEsRv6WuVfdqWMkkKxJNBbxLnvw1` |
 

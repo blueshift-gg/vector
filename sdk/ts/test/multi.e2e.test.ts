@@ -32,6 +32,7 @@ import {
   lamports,
   secp256k1Key,
   sendTx,
+  NEVER_EXPIRES,
 } from "./helpers.js";
 
 // Keys of their own, so these accounts are not the other files'.
@@ -104,6 +105,7 @@ describe("vector-multi", () => {
         approve(CAROL, before[2]),
       ],
       feePayer: feePayer.publicKey,
+      validUntil: NEVER_EXPIRES,
       instructions: [
         createWithdrawInstruction(alice, feePayer.publicKey, 1_000n),
         createWithdrawInstruction(bob, feePayer.publicKey, 2_000n),
@@ -129,6 +131,7 @@ describe("vector-multi", () => {
     const { instructions } = await execute({
       signers: [approve(ALICE, await nonceOf(alice))],
       feePayer: feePayer.publicKey,
+      validUntil: NEVER_EXPIRES,
       instructions: [
         createCloseNonceInstruction(alice, nonceAccount.publicKey, feePayer.publicKey),
       ],
@@ -155,6 +158,7 @@ describe("vector-multi", () => {
         approve(DAVE, before),
       ],
       feePayer: feePayer.publicKey,
+      validUntil: NEVER_EXPIRES,
       instructions: [],
     });
 

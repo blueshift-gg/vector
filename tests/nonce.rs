@@ -1,6 +1,6 @@
 //! Nonce accounts: more nonces for one vector, each its own chain, so the
-//! vector's transactions land in any order and its key still signs. Moving
-//! the vector's own nonce cancels them all.
+//! transactions of a key that never changes land in any order and its key
+//! still signs. Moving the vector's own nonce cancels them all.
 
 use crate::keys::Owner;
 use ed25519_dalek::SigningKey;
@@ -177,6 +177,28 @@ fn initialize_nonce_makes_a_created_account_a_nonce_account() {
         at(5).process_instruction(&init, &stranger).program_result,
         failure(ProgramError::InvalidAccountOwner)
     );
+}
+
+/// `InitializeNonce` runs only at the top: inside a `Passthrough`, an
+/// address the vector signs as could be the one that signs for the nonce
+/// account.
+#[test]
+fn initialize_nonce_is_refused_inside_a_passthrough() {
+    let world = World::new();
+    // On the curve: a transaction's signer.
+    let nonce = Address::new_from_array(ed25519_pubkey(&SigningKey::from_bytes(&[7; 32])));
+    let mut accounts = world.accounts.clone();
+    accounts.push((nonce, Account::new(RENT, NonceAccount::LEN, &PROGRAM_ID)));
+    // The SDK runs a `Passthrough` only for a vector that signs in it.
+    let init = passthrough(
+        &mut [world.signer().at(NONCE)],
+        &[
+            create_withdraw_instruction(&world.vector, &world.receiver, 0),
+            create_initialize_nonce_instruction(&nonce, &world.vector),
+        ],
+    );
+    let transaction = world.sign(None, &[init]).instructions;
+    world.refused(&transaction, &accounts, 2, VectorError::NotTopLevel.into());
 }
 
 /// A nonce account neither signs nor closes in the slot it was created in,
@@ -403,6 +425,33 @@ fn advance_refuses_a_vector_listed_twice() {
     }
 }
 
+/// A nonce account moves one vector's nonce: listed under another signer
+/// too, the `Advance` refuses it as that signer's, so one nonce never moves
+/// for two signatures. The SDK refuses to build it: each signs alone here,
+/// and one `Advance` then lists both.
+#[test]
+fn advance_refuses_a_nonce_account_listed_under_two_signers() {
+    let world = World::new();
+    let [zero, _] = world.nonces;
+    let other = SigningKey::from_bytes(&[6; 32]);
+    let identity = ed25519_pubkey(&other);
+    let mut accounts = world.accounts.clone();
+    accounts.push((
+        ed25519(&other).account.address(),
+        build_vector_account(NONCE, &ED25519, &identity, FUNDS, &identity),
+    ));
+    let sign = |mut signer: Owner<'static>| {
+        let mut approval = signer.at(NONCE);
+        approval.approval.nonce_account = Some((zero, FIRST));
+        advance(&mut [approval], &[]).instructions
+    };
+    let [first, second] = [world.signer(), ed25519(&other)].map(sign);
+    let mut transaction = vec![first[0].clone(), second[0].clone(), first[1].clone()];
+    let listed = second[1].accounts.split_last().unwrap().1;
+    transaction[2].accounts.splice(0..0, listed.iter().cloned());
+    world.refused(&transaction, &accounts, 2, VectorError::ForeignNonce.into());
+}
+
 /// Moving the vector's own nonce, with one entry, cancels every signature
 /// outstanding over it and over every nonce account of the vector.
 #[test]
@@ -604,8 +653,9 @@ fn one_account_in_two_positions_is_refused_or_harmless() {
 
     // Advance with the vector as its own nonce account: it counts as a second
     // signer, which has no `Verify`. With one, it is listed twice (see
-    // `advance_refuses_a_vector_listed_twice`).
-    let mut advance = world.sign(Some((vector, NONCE)), &[]).instructions;
+    // `advance_refuses_a_vector_listed_twice`). The SDK refuses to build it.
+    let mut advance = world.sign(Some((zero, FIRST)), &[]).instructions;
+    advance[1].accounts[1] = AccountMeta::new(vector, false);
     world.refused(
         &advance,
         &world.accounts,
