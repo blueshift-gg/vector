@@ -1,0 +1,17 @@
+{
+  "name": "Vector",
+  "logo": "",
+  "description": "Offline Solana transaction signing without durable nonces",
+  "project_url": "https://github.com/blueshift-gg/vector",
+  "contacts": [],
+  "policy": "",
+  "preferred_languages": [
+    "en"
+  ],
+  "source_code": "https://github.com/blueshift-gg/vector",
+  "source_release": "v0.2.0-rc.2",
+  "source_revision": "600d4518bf83ea09729b464fda43374e9c248c33",
+  "auditors": [],
+  "sdk": "https://github.com/blueshift-gg/vector/tree/master/sdk",
+  "version": "0.2.0-rc.2"
+}
