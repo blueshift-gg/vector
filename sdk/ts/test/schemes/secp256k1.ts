@@ -7,7 +7,7 @@ import { signedHash, verifierKey, type Key } from "../../src/key.js";
 export const SECP256K1_SIGNATURE_LEN = 64;
 
 /** The plain secp256k1 ECDSA verifier. */
-export const SECP256K1 = new PublicKey("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
+export const SECP256K1 = new PublicKey("k256PDSUyxCoQ2EVrta4HmzGU2gdz9VqxeTXqdSNgTi");
 
 /**
  * A 33-byte compressed public key. Its private key signs the 32-byte message

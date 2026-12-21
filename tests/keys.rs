@@ -54,8 +54,8 @@ pub const MLDSA44: Address = Address::from_str_const("MLDSA44TaUaTDm3hyxNPM5JTq4
 pub const FALCON512: Address =
     Address::from_str_const("Fa1con512JSkR6QYzxz7Sm3GVs6ETLwoSyexMSrMcHMb");
 pub const SECP256K1: Address =
-    Address::from_str_const("7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV");
-pub const EIP191: Address = Address::from_str_const("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3");
+    Address::from_str_const("k256PDSUyxCoQ2EVrta4HmzGU2gdz9VqxeTXqdSNgTi");
+pub const EIP191: Address = Address::from_str_const("eip191G8MwVXPBkUc9dcMZUtJRcx3iq52xcre29b7fi");
 pub const XMSS: Address = Address::from_str_const("xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt");
 
 /// What an ML-DSA-44 account is created with, and what it holds once its

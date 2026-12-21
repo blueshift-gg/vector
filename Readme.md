@@ -8,7 +8,7 @@
 - **Nothing onchain beforehand.** The transaction stays private until it is submitted.
 
 > [!WARNING]
-> Vector 2.0 is not deployed and no audit of it is complete. The addresses of secp256k1 and EIP-191 are placeholders.
+> Vector 2.0 is not deployed and no audit of it is complete.
 
 ## How it works
 
@@ -131,7 +131,7 @@ const migrated = vector(mldsa44(publicKey), account.address);
 
 ## Verifiers
 
-Each one lives in a repository of its own, with its program, its SDK and its tests. Vector itself is `vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV`.
+Each one lives in a repository of its own, with its program, its SDK and its tests. Vector itself is `vector6ET6FCE7SuVSX4sySruk7LmVKbgrHKfGZMeny`.
 
 | In audit | Key | Signature | Compute units | Program ID |
 |---|---|---|---|---|
@@ -140,8 +140,8 @@ Each one lives in a repository of its own, with its program, its SDK and its tes
 
 | Unaudited | Key | Signature | Compute units | Program ID |
 |---|---|---|---|---|
-| [**EIP-191**](https://github.com/blueshift-gg/vector-eip191), any Ethereum wallet | 20 B | 65 B | 26.8K | `2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3` (placeholder) |
-| [**secp256k1**](https://github.com/blueshift-gg/vector-secp256k1), plain ECDSA | 33 B | 64 B | 71.3K | `7BiUuJ89VjbsRCVW7gUxCCXvFm76cEVjyBXLDnqBMkcV` (placeholder) |
+| [**EIP-191**](https://github.com/blueshift-gg/vector-eip191), any Ethereum wallet | 20 B | 65 B | 26.8K | `eip191G8MwVXPBkUc9dcMZUtJRcx3iq52xcre29b7fi` |
+| [**secp256k1**](https://github.com/blueshift-gg/vector-secp256k1), plain ECDSA | 33 B | 64 B | 71.3K | `k256PDSUyxCoQ2EVrta4HmzGU2gdz9VqxeTXqdSNgTi` |
 | [**Falcon-512**](https://github.com/blueshift-gg/vector-falcon512), post-quantum | 897 B | 666 B | 165–175K | `Fa1con512JSkR6QYzxz7Sm3GVs6ETLwoSyexMSrMcHMb` |
 | [**XMSS**](https://github.com/blueshift-gg/vector-xmss), post-quantum, 256 signatures per key | 41 B | 1,037 B | 38.3K | `xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt` |
 | [**MAYO-2**](https://github.com/blueshift-gg/vector-mayo2), post-quantum, the smallest post-quantum signature here | 2,928 B | 239 B | 429K | `mayo2bhketWEHZRAEsRv6WuVfdqWMkkKxJNBbxLnvw1` |

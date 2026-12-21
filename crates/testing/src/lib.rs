@@ -656,7 +656,7 @@ where
 
         let (token_program, token_program_account) = keyed_account();
         let (eoa, eoa_account) = (
-            Address::new_unique(),
+            outer_signer(),
             Account::new(10_000_000_000, 0, &Address::default()),
         );
 
@@ -787,7 +787,7 @@ pub fn sdk_fixture<K: Key + Send + Sync + 'static>(
         }
         None => generate(),
     };
-    let fee_payer = Address::new_from_array([2; 32]);
+    let fee_payer = Address::new_from_array([3; 32]);
     let account = Vector::new(key(&public_key));
     let approval = account.at(NONCE, update);
     let prepared = prepare(&[approval], &fee_payer, &[], &NEVER_EXPIRES).unwrap();
