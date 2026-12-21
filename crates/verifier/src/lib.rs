@@ -79,7 +79,7 @@ use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 use solana_address::declare_id;
 
 // The Vector program.
-declare_id!("vectorcLBXJ2TuoKuUygkEi6FWqvBnbHDEDWoYamfjV");
+declare_id!("vector6ET6FCE7SuVSX4sySruk7LmVKbgrHKfGZMeny");
 
 /// What every signature starts with. A key signs `vector:` and then the
 /// digest, never the digest alone, so a signature made for some other

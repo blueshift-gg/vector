@@ -7,7 +7,7 @@ import { verifierKey, type Key } from "../../src/key.js";
 export const EIP191_SIGNATURE_LEN = 65;
 
 /** The EIP-191 verifier: Ethereum wallets. */
-export const EIP191 = new PublicKey("2qdiekznRVFMRWSYFkSsc3uB66fPg4z8jbvj9ScTVXg3");
+export const EIP191 = new PublicKey("eip191G8MwVXPBkUc9dcMZUtJRcx3iq52xcre29b7fi");
 
 /**
  * A 20-byte Ethereum address. Its signature is a wallet's `personal_sign` of
