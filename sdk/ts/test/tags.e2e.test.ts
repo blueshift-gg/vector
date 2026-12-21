@@ -1,9 +1,9 @@
 /**
- * Tags: a wallet's secret alone finds every account the wallet gave a key,
- * through a migration, and no other. See `src/tag.ts`.
+ * Tags: a wallet's address alone finds every account listed under it, through
+ * a migration, and nothing it did not sign. See `src/tag.ts`.
  */
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
-import { Connection, Keypair } from "@solana/web3.js";
+import { Connection, Keypair, LAMPORTS_PER_SOL, SystemProgram } from "@solana/web3.js";
 import { createTagInstruction, execute, fetchTagged, fetchVectorAccount, tag, vector } from "../src/index.js";
 import { MLDSA44 } from "./schemes/mldsa44.js";
 import {
@@ -18,59 +18,72 @@ import {
   type Signer,
 } from "./helpers.js";
 
-/** The wallet's secret, and its keys 0, 1 and 2. */
-const SECRET = new Uint8Array(32).fill(0x7a);
-const KEYS = [ed25519Key(new Uint8Array(32).fill(0x71)), ed25519Key(new Uint8Array(32).fill(0x72))];
+const [A, B, C] = [0x71, 0x72, 0x74].map((seed) => ed25519Key(new Uint8Array(32).fill(seed)));
 const NEXT = mldsa44Key(new Uint8Array(32).fill(0x73));
 
 describe("tags", () => {
   let connection: Connection;
-  let feePayer: Keypair;
+  let wallet: Keypair;
+  let stranger: Keypair;
 
   beforeAll(async () => {
     connection = new Connection(RPC_URL, { commitment: "confirmed", wsEndpoint: WS_URL });
-    feePayer = await Keypair.fromSeed(FEE_PAYER_SEED);
+    wallet = await Keypair.fromSeed(FEE_PAYER_SEED);
+    stranger = await Keypair.generate();
+    await connection.confirmTransaction(await connection.requestAirdrop(stranger.publicKey, LAMPORTS_PER_SOL));
   });
 
   afterAll(() => {
     (connection as any)._rpcWebSocket?.close();
   });
 
-  test("a wallet's secret finds every account it gave a key, through a migration", async () => {
-    const payer = feePayer.publicKey;
-    // Keys 0 and 1 make two accounts, each tagged in the transaction that creates it.
-    for (const [index, key] of KEYS.entries()) {
-      await sendTx(
-        connection,
-        [...key.initialize(payer), createTagInstruction(payer, tag(SECRET, index), key.address)],
-        [feePayer]
-      );
-    }
-    // The first migrates to key 2, tagged in the transaction that migrates it.
-    const [first] = KEYS;
-    const next: Signer = { ...vector(NEXT.key, first.address), sign: NEXT.sign };
-    const [migrate, ...after] = first.migrate(payer, next.key);
+  /** Create `account`, paid for and listed by `payer`. */
+  const create = (account: Signer, payer: Keypair) =>
+    sendTx(
+      connection,
+      [...account.initialize(payer.publicKey), createTagInstruction(payer.publicKey, account.address)],
+      [payer]
+    );
+
+  test("a wallet finds the accounts it created, at their addresses after a migration", async () => {
+    await create(A, wallet);
+    await create(B, wallet);
+    // A migrates: its address, and its tag, stay.
+    const next: Signer = { ...vector(NEXT.key, A.address), sign: NEXT.sign };
+    const [migrate, ...after] = A.migrate(wallet.publicKey, next.key);
     const { instructions } = await execute({
-      signers: [approve(first, (await fetchVectorAccount(connection, first.address)).nonce)],
-      feePayer: payer,
+      signers: [approve(A, (await fetchVectorAccount(connection, A.address)).nonce)],
+      feePayer: wallet.publicKey,
       validUntil: NEVER_EXPIRES,
-      before: [createTagInstruction(payer, tag(SECRET, 2), first.address)],
       instructions: [migrate],
       after,
     });
-    await sendTx(connection, instructions, [feePayer]);
+    await sendTx(connection, instructions, [wallet]);
 
-    const found = await fetchTagged(connection, SECRET);
-    expect(found.map(({ index, vector }) => [index, vector.toBase58()])).toEqual([
-      [0, KEYS[0].address.toBase58()],
-      [1, KEYS[1].address.toBase58()],
-      [2, KEYS[0].address.toBase58()],
-    ]);
-    // The account says which of its keys it holds now: key 2.
-    expect((await fetchVectorAccount(connection, first.address)).verifier.equals(MLDSA44)).toBe(true);
+    const found = await fetchTagged(connection, wallet.publicKey);
+    expect(found.map(String)).toEqual([A.address, B.address].map(String));
+    expect((await fetchVectorAccount(connection, A.address)).verifier.equals(MLDSA44)).toBe(true);
   });
 
-  test("another secret finds none of them", async () => {
-    expect(await fetchTagged(connection, new Uint8Array(32).fill(0x7b))).toEqual([]);
+  test("nobody but the wallet lists an account under it", async () => {
+    // A stranger creates C and names the wallet's tag, without its signature.
+    const forged = SystemProgram.transfer({
+      fromPubkey: stranger.publicKey,
+      toPubkey: stranger.publicKey,
+      lamports: 0,
+    });
+    forged.keys.push(
+      { pubkey: tag(wallet.publicKey), isSigner: false, isWritable: false },
+      { pubkey: C.address, isSigner: false, isWritable: false }
+    );
+    await sendTx(connection, [...C.initialize(stranger.publicKey), forged], [stranger]);
+    expect((await fetchTagged(connection, wallet.publicKey)).map(String)).toEqual([A.address, B.address].map(String));
+    expect(await fetchTagged(connection, stranger.publicKey)).toEqual([]);
+
+    // The wallet lists C itself, any time later.
+    await sendTx(connection, [createTagInstruction(wallet.publicKey, C.address)], [wallet]);
+    expect((await fetchTagged(connection, wallet.publicKey)).map(String)).toEqual(
+      [A.address, B.address, C.address].map(String)
+    );
   });
 });

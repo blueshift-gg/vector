@@ -1,71 +1,61 @@
 /**
- * Tags: how a wallet finds, from its secret alone, every vector account it
- * gave a key.
+ * Tags: every vector account of a wallet, from the wallet's address alone.
  *
- * The transaction that gives an account the wallet's key number `index`, the
- * first `initialize` of a new account or a `migrate`, carries
- * {@link createTagInstruction} for `tag(secret, index)`. Every RPC indexes the
- * addresses a transaction names, and nobody but the wallet names its tags, so
- * {@link fetchTagged} reads back exactly the wallet's accounts and the key each
- * was given. A migration keeps the address, so an account is found under every
- * key it ever had. Without the secret, a tag is an address like any other.
+ * A transaction carries {@link createTagInstruction}, signed by the wallet, to
+ * list an account under it: when it creates the account, or later, for an
+ * account it takes over. A migration keeps the address, so an account stays
+ * listed whatever key it holds. Every RPC indexes the addresses a transaction
+ * names, so {@link fetchTagged} is one query for the wallet's tag. Only the
+ * wallet's signature lists an account under it: anyone can name its tag, and
+ * whatever else names it is ignored.
  */
 import { Connection, PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 
-import { exactly, sha256, view } from "./bytes.js";
+import { sha256 } from "./bytes.js";
 
-/** Unused tags in a row after which {@link fetchTagged} stops: as many as a wallet may skip. */
-export const TAG_GAP = 20;
-
-/** The tag of the wallet's key number `index`: an address no account is at. */
-export function tag(secret: Uint8Array, index: number): PublicKey {
-  const le = new Uint8Array(4);
-  view(le).setUint32(0, index, true);
-  return new PublicKey(sha256(new TextEncoder().encode("vector:tag"), exactly(32, secret, "A tag secret"), le));
-}
+/** The tag of `owner`: an address no account is at, that its tag instructions name. */
+export const tag = (owner: PublicKey) => new PublicKey(sha256(new TextEncoder().encode("vector:tag"), owner.toBytes()));
 
 /**
- * An instruction that moves nothing and names `tag`, then `vector`: a transfer
- * of 0 lamports from `payer` to itself. 150 compute units, in any transaction.
+ * List `vector` under `owner`, who signs: a transfer of 0 lamports from
+ * `owner` to itself, naming its tag, then `vector`. 150 compute units, in any
+ * transaction.
  */
-export function createTagInstruction(payer: PublicKey, tag: PublicKey, vector: PublicKey): TransactionInstruction {
-  const transfer = SystemProgram.transfer({ fromPubkey: payer, toPubkey: payer, lamports: 0 });
+export function createTagInstruction(owner: PublicKey, vector: PublicKey): TransactionInstruction {
+  const transfer = SystemProgram.transfer({ fromPubkey: owner, toPubkey: owner, lamports: 0 });
   transfer.keys.push(
-    { pubkey: tag, isSigner: false, isWritable: false },
+    { pubkey: tag(owner), isSigner: false, isWritable: false },
     { pubkey: vector, isSigner: false, isWritable: false }
   );
   return transfer;
 }
 
 /**
- * Every account the wallet of `secret` gave a key, with that key's index, in
- * the order of the keys: an account that migrated is there once per key. One
- * that closed is too: {@link fetchVectorAccount} tells which still are.
+ * Every account listed under `owner`, oldest first. One that migrated is
+ * there, at the address it keeps; one that closed is too:
+ * {@link fetchVectorAccount} reads what each holds now.
  */
-export async function fetchTagged(
-  connection: Connection,
-  secret: Uint8Array
-): Promise<{ index: number; vector: PublicKey }[]> {
-  const found: { index: number; vector: PublicKey }[] = [];
-  for (let index = 0, unused = 0; unused < TAG_GAP; index++) {
-    const t = tag(secret, index);
-    const signatures = await connection.getSignaturesForAddress(t);
-    unused = signatures.length ? 0 : unused + 1;
-    const vectors = new Set<string>();
-    for (const { signature, err } of signatures.reverse()) {
-      if (err) continue;
-      const tx = await connection.getTransaction(signature, { maxSupportedTransactionVersion: 1 });
-      if (!tx) continue;
-      const { staticAccountKeys, compiledInstructions } = tx.transaction.message;
-      const loaded = tx.meta?.loadedAddresses;
-      const keys = [...staticAccountKeys, ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])];
-      for (const { programIdIndex, accountKeyIndexes: named } of compiledInstructions) {
-        // The tag instruction names the payer twice, then the tag, then the account.
-        if (!keys[programIdIndex].equals(SystemProgram.programId) || named.length !== 4) continue;
-        if (keys[named[2]].equals(t)) vectors.add(keys[named[3]].toBase58());
-      }
-    }
-    for (const vector of vectors) found.push({ index, vector: new PublicKey(vector) });
+export async function fetchTagged(connection: Connection, owner: PublicKey): Promise<PublicKey[]> {
+  const t = tag(owner);
+  const signatures: string[] = [];
+  for (let page = await connection.getSignaturesForAddress(t); page.length;) {
+    signatures.push(...page.filter(({ err }) => !err).map(({ signature }) => signature));
+    page = await connection.getSignaturesForAddress(t, { before: page[page.length - 1].signature });
   }
-  return found;
+  const listed = new Set<string>();
+  // A transaction that landed moved lamports from the owner: the owner signed it.
+  const txs = await connection.getTransactions(signatures.reverse(), { maxSupportedTransactionVersion: 1 });
+  for (const tx of txs) {
+    if (!tx) continue;
+    const { staticAccountKeys, compiledInstructions } = tx.transaction.message;
+    const loaded = tx.meta?.loadedAddresses;
+    const keys = [...staticAccountKeys, ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])];
+    for (const { programIdIndex, accountKeyIndexes: named } of compiledInstructions) {
+      // A tag instruction: the owner twice, then its tag, then the account.
+      if (!keys[programIdIndex].equals(SystemProgram.programId) || named.length !== 4) continue;
+      const [from, to, tagged, vector] = named.map((i) => keys[i]);
+      if (from.equals(owner) && to.equals(owner) && tagged.equals(t)) listed.add(vector.toBase58());
+    }
+  }
+  return [...listed].map((vector) => new PublicKey(vector));
 }

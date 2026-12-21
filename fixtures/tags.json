@@ -1,11 +1,6 @@
 {
-  "secret": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
-  "tags": [
-    "EWD4ouPKXPP91WmL6SoPNSdVDDKfzsooJReYHDZ4Pbcw",
-    "Do21iSxqKc5yscXKgruXkGe9oQkfdKmatfNsoQsN4jK",
-    "3aS7z2WtkvzdRLc4U5w5ZerDokpkSE7coydwvWME1AJZ"
-  ],
-  "payer": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+  "owner": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+  "tag": "9Zt5mJkS1AhLaHyimcbVNwX5E1N5Sf9hHmE2DM5Z91Sq",
   "vector": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
   "instruction": {
     "programId": "11111111111111111111111111111111",
@@ -21,7 +16,7 @@
         "isWritable": true
       },
       {
-        "pubkey": "EWD4ouPKXPP91WmL6SoPNSdVDDKfzsooJReYHDZ4Pbcw",
+        "pubkey": "9Zt5mJkS1AhLaHyimcbVNwX5E1N5Sf9hHmE2DM5Z91Sq",
         "isSigner": false,
         "isWritable": false
       },

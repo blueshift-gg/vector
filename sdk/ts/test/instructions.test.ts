@@ -444,12 +444,11 @@ function prepareVerifies(approval: Approval, feePayer: PublicKey, sign: () => Ui
   return prepared.finish(prepared.messages.map(sign)).slice(0, 1);
 }
 
-test("a wallet's tags, and the instruction that carries one, are fixtures/tags.json", () => {
+test("a wallet's tag, and the instruction that lists an account under it, are fixtures/tags.json", () => {
   const fixture = read("fixtures/tags.json");
-  const secret = Uint8Array.from(Buffer.from(fixture.secret, "hex"));
-  const tags = [0, 1, 2].map((index) => tag(secret, index));
-  expect(tags.map((t) => t.toBase58())).toEqual(fixture.tags);
-  const ix = createTagInstruction(new PublicKey(fixture.payer), tags[0], new PublicKey(fixture.vector));
+  const owner = new PublicKey(fixture.owner);
+  expect(tag(owner).toBase58()).toBe(fixture.tag);
+  const ix = createTagInstruction(owner, new PublicKey(fixture.vector));
   expect({
     programId: ix.programId.toBase58(),
     keys: ix.keys.map(({ pubkey, isSigner, isWritable }) => ({ pubkey: pubkey.toBase58(), isSigner, isWritable })),
