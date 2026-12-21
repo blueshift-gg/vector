@@ -12,8 +12,8 @@
 //!
 //! The program builds with no default features: only what it shares with its
 //! clients. The `client` feature, on by default, adds signers and
-//! transactions. The `rpc` feature adds [`fetch_vector_account`] and
-//! [`fetch_nonce_account`], which read the program's accounts through
+//! transactions. The `rpc` feature adds [`fetch_vector_account`],
+//! [`fetch_nonce_account`] and [`fetch_tagged`], which read the chain through
 //! solana-rpc-client.
 #![cfg_attr(not(feature = "client"), no_std)]
 
@@ -181,8 +181,10 @@ mod execute;
 mod instructions;
 #[cfg(feature = "client")]
 mod key;
+#[cfg(feature = "client")]
+mod tag;
 /// What a key signs: `"vector:" || digest`.
 #[cfg(feature = "client")]
 pub use vector_interface::signed;
 #[cfg(feature = "client")]
-pub use {address::*, execute::*, instructions::*, key::*};
+pub use {address::*, execute::*, instructions::*, key::*, tag::*};

@@ -129,6 +129,26 @@ const migrated = vector(mldsa44(publicKey), account.address);
 - **Don't close a migrated account that still owns anything.** Its address can be created again, with its first key.
 - **Keep the address.** It is no longer the one the new key derives, so name it: `vector(key, address)` / `Account::from_address(address, key)`.
 
+### Find your accounts again
+
+A wallet that numbers its keys finds every account it ever gave one, from one secret: on a new device, after any number of migrations, with no index to keep. The transaction that gives an account key number `index`, its first `Initialize` or a `Migrate`, carries a tag instruction:
+
+```ts
+import { createTagInstruction, fetchTagged, tag } from "@blueshift-gg/vector";
+
+// Creating an account with key `index`; for a migration, pass it in `before`.
+const instructions = [...account.initialize(feePayer), createTagInstruction(feePayer, tag(secret, index), account.address)];
+
+// Later, anywhere: every account and the key it was given, in key order.
+for (const { index, vector } of await fetchTagged(connection, secret)) { ... }
+```
+
+`tag(secret, index)` is `SHA256("vector:tag" || secret || index)` as an address no account is at, and the instruction is a transfer of nothing from the fee payer to itself that names it, then the account: 150 compute units. Every RPC indexes the addresses a transaction names, so `fetchTagged` asks for the signatures of each tag in turn, `TAG_GAP` unused ones in a row ending the search, and reads the account from each. Rust has the same, `fetch_tagged` behind the `rpc` feature.
+
+- **The secret is 32 bytes only the wallet knows, the same on every device:** derive it from the seed phrase, apart from any key. Whoever has it finds the accounts, and nothing else: it signs nothing.
+- **Without the secret, a tag is any address,** and each names one key: tags link no account to the secret, or to each other. A fee payer shared across them still does.
+- **A migrated account is found under each key it was given,** a closed one too: `fetchVectorAccount` tells which key it holds now, if it is still there.
+
 ## Verifiers
 
 Each one lives in a repository of its own, with its program, its SDK and its tests. Vector itself is `vector6ET6FCE7SuVSX4sySruk7LmVKbgrHKfGZMeny`.

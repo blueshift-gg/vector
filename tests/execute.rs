@@ -561,3 +561,46 @@ async fn an_expiry_is_the_slot_read_plus_the_slots_asked() {
     assert_eq!(valid_until(&rpc(), 10).await.unwrap(), 1010);
     assert_eq!(valid_until(&rpc(), u64::MAX).await.unwrap(), u64::MAX);
 }
+
+/// `fixtures/tags.json`, which the TypeScript SDK checks too: a wallet's tags,
+/// and the instruction that carries one.
+#[test]
+fn tags_are_the_fixtures() {
+    use serde_json::Value;
+    use vector_signer::{create_tag_instruction, tag};
+    const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/tags.json");
+    let fixture: Value = serde_json::from_str(&std::fs::read_to_string(FILE).unwrap()).unwrap();
+    let address = |value: &Value| value.as_str().unwrap().parse::<Address>().unwrap();
+    let secret = [0x7a; 32];
+    assert_eq!(fixture["secret"], "7a".repeat(32));
+    let tags: Vec<Address> = (0..3).map(|index| tag(&secret, index)).collect();
+    let expected: Vec<Address> = fixture["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(address)
+        .collect();
+    assert_eq!(tags, expected);
+
+    let ix = create_tag_instruction(
+        &address(&fixture["payer"]),
+        &tags[0],
+        &address(&fixture["vector"]),
+    );
+    let json = |meta: &AccountMeta| {
+        serde_json::json!({
+            "pubkey": meta.pubkey.to_string(),
+            "isSigner": meta.is_signer,
+            "isWritable": meta.is_writable,
+        })
+    };
+    let data: String = ix.data.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(
+        serde_json::json!({
+            "programId": ix.program_id.to_string(),
+            "keys": ix.accounts.iter().map(json).collect::<Vec<_>>(),
+            "data": data,
+        }),
+        fixture["instruction"]
+    );
+}

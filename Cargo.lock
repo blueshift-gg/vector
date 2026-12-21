@@ -5391,6 +5391,7 @@ dependencies = [
  "solana-instructions-sysvar 4.0.0",
  "solana-message",
  "solana-rpc-client",
+ "solana-transaction-status-client-types",
  "vector-interface",
 ]
 
