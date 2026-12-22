@@ -367,8 +367,7 @@ jobs:
             echo "### 1. Verify on-chain buffer before signing"
             echo '```sh'
             printf "curl -sS \"%s/resolve-hash/\$(solana-verify -u %s get-buffer-hash %s)\" | jq\n" "$osec_base" "$cluster" "$PROGRAM_BUFFER"
-            printf '# Confirm repo_url == https://github.com/%s and commit == %s\n' "$REPOSITORY" "$COMMIT_SHA"
-            printf '# (If OtterSec is still building, compare solana-verify -u %s get-buffer-hash %s against %s)\n' "$cluster" "$PROGRAM_BUFFER" "$VERIFY_HASH"
+            printf '# Wait for OtterSec to finish and confirm repo_url == https://github.com/%s and commit == %s\n' "$REPOSITORY" "$COMMIT_SHA"
             echo '```'
             echo ""
             echo "If the hash or commit does not match, simulation fails, or you abort the upgrade, **do not execute**: close the unused program buffer (and IDL buffer, if created) owned by \`${MULTISIG_VAULT}\` through Squads to reclaim rent and re-run Deploy."
