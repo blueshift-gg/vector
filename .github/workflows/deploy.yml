@@ -7,8 +7,7 @@
 #     DEPLOYER_KEYPAIR   Dedicated low-balance CI payer JSON byte array (no Squads permissions)
 #   Variables:
 #     MULTISIG           Squads v4 multisig address
-#     MULTISIG_VAULT     Squads v4 Vault address (program upgrade authority; typically Vault 0)
-#     VAULT_INDEX        Optional Squads vault index (defaults to 0)
+#     MULTISIG_VAULT     Squads v4 Vault 0 address (program upgrade authority)
 name: Deploy
 
 on:
@@ -222,6 +221,7 @@ jobs:
           tool: solana-verify@0.6.1
 
       - name: Set up Node.js
+        if: inputs.upload_idl
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
@@ -273,7 +273,6 @@ jobs:
           use-squads: "true"
           vault-address: ${{ vars.MULTISIG_VAULT }}
           arch: "v3"
-          export-encoding: "base58"
 
       - name: Write program buffer
         id: program_buffer
@@ -286,14 +285,12 @@ jobs:
           buffer-authority-address: ${{ vars.MULTISIG_VAULT }}
           priority-fee: ${{ inputs.priority_fee }}
           write-timeout-minutes: "15"
-          use-rpc: "true"
 
       # Upstream write-program-buffer can skip extend/authority-transfer on transient RPC errors;
-      # verify on-chain buffer authority, hash, and program capacity before proceeding.
+      # verify on-chain buffer authority, contents, and program capacity before proceeding.
       - name: Verify staged program buffer and program capacity
         env:
           PROGRAM_NAME: ${{ needs.build.outputs.program }}
-          VERIFY_HASH: ${{ needs.build.outputs.verify_hash }}
           PROGRAM_ID: ${{ steps.config.outputs.address }}
           PROGRAM_BUFFER: ${{ steps.program_buffer.outputs.buffer }}
           RPC_URL: ${{ secrets.RPC_URL }}
@@ -301,7 +298,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          new_len=$(wc -c < "target/deploy/${PROGRAM_NAME}.so")
+          so_path="target/deploy/${PROGRAM_NAME}.so"
+          new_len=$(wc -c < "$so_path")
 
           buffer_authority=$(solana program show "$PROGRAM_BUFFER" -u "$RPC_URL" --output json | jq -r '.authority // empty')
           if [[ "$buffer_authority" != "$MULTISIG_VAULT" ]]; then
@@ -309,9 +307,12 @@ jobs:
             exit 1
           fi
 
-          buffer_hash=$(solana-verify -u "$RPC_URL" get-buffer-hash "$PROGRAM_BUFFER")
-          if [[ "$buffer_hash" != "$VERIFY_HASH" ]]; then
-            echo "::error::On-chain buffer hash (${buffer_hash}) does not match expected solana-verify hash (${VERIFY_HASH})"
+          # Dump at confirmed commitment (avoids solana-verify's finalized-commitment lag and stdout retry noise).
+          dumped=$(mktemp)
+          trap 'rm -f "$dumped"' EXIT
+          solana program dump "$PROGRAM_BUFFER" "$dumped" -u "$RPC_URL" >/dev/null
+          if ! cmp -s -- "$so_path" "$dumped"; then
+            echo "::error::On-chain buffer ${PROGRAM_BUFFER} contents do not match ${so_path}"
             exit 1
           fi
 
@@ -321,7 +322,7 @@ jobs:
             exit 1
           fi
 
-          echo "Verified buffer ${PROGRAM_BUFFER} (authority=${buffer_authority}, hash=${buffer_hash}, program_len=${program_len} B)"
+          echo "Verified buffer ${PROGRAM_BUFFER} (authority=${buffer_authority}, size=${new_len} B, program_len=${program_len} B)"
 
       - name: Write IDL metadata buffer
         id: idl_buffer
@@ -333,8 +334,6 @@ jobs:
           keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
           buffer-authority: ${{ vars.MULTISIG_VAULT }}
           program-id: ${{ steps.config.outputs.address }}
-          seed: idl
-          prefund-account: "true"
           priority-fees: ${{ inputs.priority_fee }}
 
       # export: true signs and submits nothing; keypair is passed only so reclaimed
@@ -346,12 +345,10 @@ jobs:
           rpc: ${{ secrets.RPC_URL }}
           program: ${{ steps.config.outputs.address }}
           buffer: ${{ steps.program_buffer.outputs.buffer }}
-          metadata-buffer: ${{ inputs.upload_idl && steps.idl_buffer.outputs.buffer || '' }}
+          metadata-buffer: ${{ steps.idl_buffer.outputs.buffer }}
           multisig: ${{ vars.MULTISIG }}
           keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
           pda-tx: ${{ steps.verify.outputs.pda_tx }}
-          priority-fee: ${{ inputs.priority_fee }}
-          vault-index: ${{ vars.VAULT_INDEX || '0' }}
           export: "true"
           export-encoding: "base58"
 
@@ -366,16 +363,15 @@ jobs:
           PROGRAM_SHA256: ${{ needs.build.outputs.sha256 }}
           VERIFY_HASH: ${{ needs.build.outputs.verify_hash }}
           PROGRAM_BUFFER: ${{ steps.program_buffer.outputs.buffer }}
-          IDL_BUFFER: ${{ inputs.upload_idl && steps.idl_buffer.outputs.buffer || '' }}
+          IDL_BUFFER: ${{ steps.idl_buffer.outputs.buffer }}
           MULTISIG: ${{ vars.MULTISIG }}
           MULTISIG_VAULT: ${{ vars.MULTISIG_VAULT }}
-          VAULT_INDEX: ${{ vars.VAULT_INDEX || '0' }}
           SQUADS_TX: ${{ steps.squads.outputs.tx }}
         run: |
           set -euo pipefail
 
-          if [[ ! "$SQUADS_TX" =~ ^[1-9A-HJ-NP-Za-km-z]+$ ]]; then
-            echo "::error::Exported Squads transaction is empty or not valid base58"
+          if [[ -z "$SQUADS_TX" ]]; then
+            echo "::error::Exported Squads transaction is empty"
             exit 1
           fi
 
@@ -401,7 +397,7 @@ jobs:
             else
               echo "- **IDL Metadata Buffer:** skipped (\`upload_idl=false\`)"
             fi
-            printf -- "- **Squads Multisig:** \`%s\` (Vault %s: \`%s\`)\n" "$MULTISIG" "$VAULT_INDEX" "$MULTISIG_VAULT"
+            printf -- "- **Squads Multisig:** \`%s\` (Vault 0: \`%s\`)\n" "$MULTISIG" "$MULTISIG_VAULT"
             printf -- "- **Verify Hash (\`solana-verify\`):** \`%s\`\n" "$VERIFY_HASH"
             printf -- "- **File SHA-256:** \`%s\`\n" "$PROGRAM_SHA256"
             printf -- "- **OtterSec Status:** %s/status/%s\n" "$osec_base" "$PROGRAM_ID"
@@ -414,7 +410,7 @@ jobs:
             echo '```'
             echo ""
             echo "### 2. Import into Squads UI"
-            printf 'Open %s → **Developers → TX Builder** → **Import a base58 encoded transaction** (Vault %s), verify the decoded program/buffer addresses, simulate, then approve and execute:\n' "$squads_url" "$VAULT_INDEX"
+            printf 'Open %s → **Developers → TX Builder** → **Import a base58 encoded transaction** (Vault 0), verify the decoded program/buffer addresses, simulate, then approve and execute:\n' "$squads_url"
             echo ""
             echo '```text'
             printf '%s\n' "$SQUADS_TX"
