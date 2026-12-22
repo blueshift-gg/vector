@@ -404,10 +404,12 @@ jobs:
             echo ""
             echo "### 1. Verify on-chain buffer before signing"
             echo '```sh'
-            printf 'solana-verify -u %s get-buffer-hash %s\n' "$cluster" "$PROGRAM_BUFFER"
-            printf '# Expected: %s\n\n' "$VERIFY_HASH"
-            printf 'curl -sS %s/resolve-hash/%s | jq\n' "$osec_base" "$VERIFY_HASH"
+            printf "curl -sS \"%s/resolve-hash/\$(solana-verify -u %s get-buffer-hash %s)\" | jq\n" "$osec_base" "$cluster" "$PROGRAM_BUFFER"
+            printf '# Confirm repo_url == https://github.com/%s and commit == %s\n' "$REPOSITORY" "$COMMIT_SHA"
+            printf '# (If OtterSec is still building, compare solana-verify -u %s get-buffer-hash %s against %s)\n' "$cluster" "$PROGRAM_BUFFER" "$VERIFY_HASH"
             echo '```'
+            echo ""
+            echo "If the hash or commit does not match (or you abort the upgrade), **do not execute**: close the unused buffer(s) owned by \`${MULTISIG_VAULT}\` through Squads to reclaim rent and re-run Deploy."
             echo ""
             echo "### 2. Import into Squads UI"
             printf 'Open %s → **Developers → TX Builder** → **Import a base58 encoded transaction** (Vault 0), verify the decoded program/buffer addresses, simulate, then approve and execute:\n' "$squads_url"
