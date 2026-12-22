@@ -1,0 +1,401 @@
+# Manually prepares verifiable-build Squads v4 upgrade transactions for Vector
+# and its verifier programs from one central workflow.
+#
+# Required GitHub Environment configuration (`devnet` and `mainnet`):
+#   Secrets:
+#     RPC_URL            Solana RPC endpoint for the cluster
+#     DEPLOYER_KEYPAIR   Dedicated low-balance CI payer JSON byte array (no Squads permissions)
+#   Variables:
+#     MULTISIG           Squads v4 multisig address
+#     MULTISIG_VAULT     Squads v4 Vault 0 address (program upgrade authority)
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      program:
+        description: Program repository to deploy
+        type: choice
+        required: true
+        default: vector
+        options:
+          - vector
+          - vector-ed25519
+          - vector-mldsa44
+          - vector-eip191
+          - vector-secp256k1
+          - vector-falcon512
+          - vector-xmss
+          - vector-mayo2
+      network:
+        description: Target Solana cluster
+        type: choice
+        required: true
+        options:
+          - devnet
+          - mainnet
+      ref:
+        description: >-
+          Git tag, branch, or full commit SHA (leave blank on devnet for workflow ref / master;
+          mainnet requires a release tag)
+        type: string
+        required: false
+        default: ""
+      upload_idl:
+        description: Include canonical idl.json update (program-metadata) in the Squads transaction
+        type: boolean
+        required: false
+        default: true
+      priority_fee:
+        description: Compute unit price in microlamports
+        type: string
+        required: false
+        default: "100000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.program }}-${{ inputs.network }}
+  cancel-in-progress: false
+
+run-name: Deploy ${{ inputs.program }} to ${{ inputs.network }}${{ inputs.ref != '' && format(' ({0})', inputs.ref) || '' }}
+
+jobs:
+  # Unprivileged input validation and immutable commit pinning (runs before environment secrets load).
+  resolve:
+    name: Resolve target commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      repository: ${{ steps.resolve.outputs.repository }}
+      sdk: ${{ steps.resolve.outputs.sdk }}
+      display_ref: ${{ steps.resolve.outputs.display_ref }}
+      commit_sha: ${{ steps.resolve.outputs.commit_sha }}
+    steps:
+      - name: Validate inputs and resolve commit SHA
+        id: resolve
+        env:
+          PROGRAM_REPO: ${{ inputs.program }}
+          NETWORK: ${{ inputs.network }}
+          INPUT_REF: ${{ inputs.ref }}
+          PRIORITY_FEE: ${{ inputs.priority_fee }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$PRIORITY_FEE" =~ ^[0-9]+$ ]]; then
+            echo "::error::priority_fee must be a non-negative integer (got '${PRIORITY_FEE}')"
+            exit 1
+          fi
+
+          sdk="sdk"
+          tag_pattern='^v.+'
+          if [[ "$PROGRAM_REPO" == "vector" ]]; then
+            sdk="sdk/rust"
+            tag_pattern='^(v|crates-v).+'
+          fi
+
+          repository="blueshift-gg/${PROGRAM_REPO}"
+          ref="$INPUT_REF"
+
+          if [[ -z "$ref" && "$PROGRAM_REPO" == "vector" ]]; then
+            if [[ "$NETWORK" == "mainnet" ]] && [[ "$GITHUB_REF_TYPE" != "tag" || ! "$GITHUB_REF_NAME" =~ $tag_pattern ]]; then
+              echo "::error::Mainnet deploys require a release tag (run from a v*/crates-v* tag or pass ref explicitly)"
+              exit 1
+            fi
+            commit_sha="$GITHUB_SHA"
+            display_ref="$GITHUB_REF_NAME"
+          else
+            if [[ -z "$ref" ]]; then
+              if [[ "$NETWORK" == "mainnet" ]]; then
+                echo "::error::Mainnet deploys for ${PROGRAM_REPO} require an explicit release tag in ref (e.g. v0.1.0-rc.2)"
+                exit 1
+              fi
+              ref="master"
+            fi
+
+            fetch_ref="$ref"
+            if [[ "$NETWORK" == "mainnet" ]]; then
+              if [[ ! "$ref" =~ $tag_pattern ]]; then
+                echo "::error::Mainnet deploys require a release tag matching ${tag_pattern} (got '${ref}')"
+                exit 1
+              fi
+              fetch_ref="refs/tags/${ref}"
+            fi
+
+            git init -q
+            git fetch -q --depth 1 --no-tags -- "https://github.com/${repository}.git" "$fetch_ref"
+            commit_sha=$(git rev-parse "FETCH_HEAD^{commit}")
+            display_ref="$ref"
+          fi
+
+          {
+            echo "repository=${repository}"
+            echo "sdk=${sdk}"
+            echo "display_ref=${display_ref}"
+            echo "commit_sha=${commit_sha}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Target"
+            printf -- "- Repository: [\`%s\`](https://github.com/%s)\n" "$repository" "$repository"
+            printf -- "- Ref: \`%s\`\n" "$display_ref"
+            printf -- "- Commit: [\`%s\`](https://github.com/%s/commit/%s)\n" "$commit_sha" "$repository" "$commit_sha"
+            printf -- "- Network: \`%s\`\n" "$NETWORK"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Unprivileged deterministic build (no deployment secrets in scope).
+  build:
+    name: Verifiable build
+    needs: resolve
+    uses: ./.github/workflows/build.yml
+    with:
+      repository: ${{ needs.resolve.outputs.repository }}
+      ref: ${{ needs.resolve.outputs.commit_sha }}
+      sdk: ${{ needs.resolve.outputs.sdk }}
+
+  # Privileged buffer staging and Squads transaction export (zero Squads permissions in CI).
+  deploy:
+    name: Stage upgrade (${{ inputs.network }})
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.network }}
+    steps:
+      - name: Validate deployment configuration
+        env:
+          RPC_URL: ${{ secrets.RPC_URL }}
+          DEPLOYER_KEYPAIR: ${{ secrets.DEPLOYER_KEYPAIR }}
+          MULTISIG: ${{ vars.MULTISIG }}
+          MULTISIG_VAULT: ${{ vars.MULTISIG_VAULT }}
+        run: |
+          set -euo pipefail
+
+          for var_name in RPC_URL DEPLOYER_KEYPAIR MULTISIG MULTISIG_VAULT; do
+            if [[ -z "${!var_name}" ]]; then
+              echo "::error::Missing required environment configuration: ${var_name}"
+              exit 1
+            fi
+          done
+
+          # Upstream write-program-buffer interpolates rpc-url unquoted in bash.
+          rpc_url_re='^https://[A-Za-z0-9._~:/?%+=@-]+$'
+          if [[ ! "$RPC_URL" =~ $rpc_url_re ]]; then
+            echo "::error::RPC_URL must be an https:// URL containing only shell-safe URL characters (no whitespace, '&', or shell metacharacters)"
+            exit 1
+          fi
+
+          if ! jq -e 'type == "array" and length == 64 and all(.[]; type == "number" and . >= 0 and . <= 255 and floor == .)' >/dev/null 2>&1 <<<"$DEPLOYER_KEYPAIR"; then
+            echo "::error::DEPLOYER_KEYPAIR must be a 64-byte JSON integer array"
+            exit 1
+          fi
+
+      - name: Checkout pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.resolve.outputs.repository }}
+          ref: ${{ needs.resolve.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Download verifiable program
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: program
+          path: target/deploy
+
+      # Direct uncached tool setup: avoid actions/cache in a privileged job holding secrets.
+      - name: Read metadata and install Solana CLI
+        id: config
+        run: |
+          set -euo pipefail
+          program_id=$(jq -er '.program.publicKey' idl.json)
+          echo "address=${program_id}" >> "$GITHUB_OUTPUT"
+          solana_version=$(yq -p toml -oy -e '.workspace.metadata.cli.solana' Cargo.toml)
+          installer=$(curl -sSfL "https://release.anza.xyz/v${solana_version}/install")
+          sh -c "$installer"
+          echo "${HOME}/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Install solana-verify
+        uses: taiki-e/install-action@e1c4cd42111751368541a7cb5db3522bd1f846a4 # v2.78.0
+        with:
+          tool: solana-verify@0.6.1
+
+      - name: Set up Node.js
+        if: inputs.upload_idl
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Verify cluster and on-chain upgrade authority
+        env:
+          NETWORK: ${{ inputs.network }}
+          PROGRAM_ID: ${{ steps.config.outputs.address }}
+          RPC_URL: ${{ secrets.RPC_URL }}
+          MULTISIG_VAULT: ${{ vars.MULTISIG_VAULT }}
+        run: |
+          set -euo pipefail
+
+          # Confirm RPC_URL points to the requested cluster before sending any transactions.
+          if [[ "$NETWORK" == "mainnet" ]]; then
+            expected_genesis="5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
+          else
+            expected_genesis="EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG"
+          fi
+          actual_genesis=$(solana genesis-hash -u "$RPC_URL")
+          if [[ "$actual_genesis" != "$expected_genesis" ]]; then
+            echo "::error::RPC_URL genesis hash (${actual_genesis}) does not match ${NETWORK} (${expected_genesis})"
+            exit 1
+          fi
+
+          # Upgrade-only workflow: fail before spending SOL on buffers if the program
+          # is not deployed yet or its upgrade authority does not match MULTISIG_VAULT.
+          authority=$(solana program show "$PROGRAM_ID" -u "$RPC_URL" --output json | jq -r '.authority // empty')
+          if [[ "$authority" != "$MULTISIG_VAULT" ]]; then
+            echo "::error::On-chain upgrade authority (${authority:-none}) does not match MULTISIG_VAULT (${MULTISIG_VAULT})"
+            exit 1
+          fi
+
+          echo "Verified ${NETWORK} genesis and upgrade authority (${authority})"
+
+      # Run before writing buffers so failures do not strand funded buffers and OtterSec starts early.
+      - name: Register verifiable build and export canonical PDA tx
+        id: verify
+        uses: solana-foundation/github-actions/actions/verify-build@07e912e406abe2f2f170e56123f5899ee6cb571a
+        with:
+          program-id: ${{ steps.config.outputs.address }}
+          program: ${{ needs.build.outputs.program }}
+          rpc-url: ${{ secrets.RPC_URL }}
+          keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
+          repo-url: https://github.com/${{ needs.resolve.outputs.repository }}
+          commit-hash: ${{ needs.resolve.outputs.commit_sha }}
+          network: ${{ inputs.network }}
+          use-squads: "true"
+          vault-address: ${{ vars.MULTISIG_VAULT }}
+          arch: "v3"
+
+      - name: Write program buffer
+        id: program_buffer
+        uses: solana-foundation/github-actions/actions/write-program-buffer@07e912e406abe2f2f170e56123f5899ee6cb571a
+        with:
+          program-id: ${{ steps.config.outputs.address }}
+          program: ${{ needs.build.outputs.program }}
+          rpc-url: ${{ secrets.RPC_URL }}
+          keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
+          buffer-authority-address: ${{ vars.MULTISIG_VAULT }}
+          priority-fee: ${{ inputs.priority_fee }}
+          write-timeout-minutes: "15"
+
+      - name: Write IDL metadata buffer
+        id: idl_buffer
+        if: inputs.upload_idl
+        uses: solana-foundation/github-actions/actions/write-metadata-buffer@07e912e406abe2f2f170e56123f5899ee6cb571a
+        with:
+          idl-path: idl.json
+          rpc-url: ${{ secrets.RPC_URL }}
+          keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
+          buffer-authority: ${{ vars.MULTISIG_VAULT }}
+          program-id: ${{ steps.config.outputs.address }}
+          priority-fees: ${{ inputs.priority_fee }}
+
+      # export: true signs and submits nothing; keypair is passed only so reclaimed
+      # program and IDL buffer rent spills back to the CI payer on execution.
+      - name: Export combined Squads transaction
+        id: squads
+        uses: solana-foundation/github-actions/actions/squads-program-action@07e912e406abe2f2f170e56123f5899ee6cb571a
+        with:
+          rpc: ${{ secrets.RPC_URL }}
+          program: ${{ steps.config.outputs.address }}
+          buffer: ${{ steps.program_buffer.outputs.buffer }}
+          metadata-buffer: ${{ steps.idl_buffer.outputs.buffer }}
+          multisig: ${{ vars.MULTISIG }}
+          keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
+          pda-tx: ${{ steps.verify.outputs.pda_tx }}
+          export: "true"
+          export-encoding: "base58"
+
+      - name: Write signer handoff summary
+        env:
+          PROGRAM_REPO: ${{ inputs.program }}
+          REPOSITORY: ${{ needs.resolve.outputs.repository }}
+          DISPLAY_REF: ${{ needs.resolve.outputs.display_ref }}
+          COMMIT_SHA: ${{ needs.resolve.outputs.commit_sha }}
+          NETWORK: ${{ inputs.network }}
+          PROGRAM_ID: ${{ steps.config.outputs.address }}
+          PROGRAM_SHA256: ${{ needs.build.outputs.sha256 }}
+          VERIFY_HASH: ${{ needs.build.outputs.verify_hash }}
+          PROGRAM_BUFFER: ${{ steps.program_buffer.outputs.buffer }}
+          IDL_BUFFER: ${{ steps.idl_buffer.outputs.buffer }}
+          MULTISIG: ${{ vars.MULTISIG }}
+          MULTISIG_VAULT: ${{ vars.MULTISIG_VAULT }}
+          SQUADS_TX: ${{ steps.squads.outputs.tx }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$SQUADS_TX" ]]; then
+            echo "::error::Exported Squads transaction is empty"
+            exit 1
+          fi
+
+          if [[ "$NETWORK" == "mainnet" ]]; then
+            cluster="mainnet-beta"
+            osec_base="https://verify.osec.io"
+            squads_url="https://app.squads.so"
+          else
+            cluster="devnet"
+            osec_base="https://verify-devnet.osec.io"
+            squads_url="https://devnet.squads.so"
+          fi
+
+          {
+            echo "## Squads Upgrade Ready (${PROGRAM_REPO} — ${NETWORK})"
+            echo ""
+            printf -- "- **Repository:** [\`%s\`](https://github.com/%s) (\`%s\` @ [\`%s\`](https://github.com/%s/commit/%s))\n" \
+              "$REPOSITORY" "$REPOSITORY" "$DISPLAY_REF" "${COMMIT_SHA:0:12}" "$REPOSITORY" "$COMMIT_SHA"
+            printf -- "- **Program ID:** \`%s\`\n" "$PROGRAM_ID"
+            printf -- "- **Program Buffer:** \`%s\`\n" "$PROGRAM_BUFFER"
+            if [[ -n "$IDL_BUFFER" ]]; then
+              printf -- "- **IDL Metadata Buffer:** \`%s\`\n" "$IDL_BUFFER"
+            else
+              echo "- **IDL Metadata Buffer:** skipped (\`upload_idl=false\`)"
+            fi
+            printf -- "- **Squads Multisig:** \`%s\` (Vault 0: \`%s\`)\n" "$MULTISIG" "$MULTISIG_VAULT"
+            printf -- "- **Verify Hash (\`solana-verify\`):** \`%s\`\n" "$VERIFY_HASH"
+            printf -- "- **File SHA-256:** \`%s\`\n" "$PROGRAM_SHA256"
+            printf -- "- **OtterSec Status:** %s/status/%s\n" "$osec_base" "$PROGRAM_ID"
+            echo ""
+            echo "### 1. Verify on-chain buffer before signing"
+            echo '```sh'
+            printf "curl -sS \"%s/resolve-hash/\$(solana-verify -u %s get-buffer-hash %s)\" | jq\n" "$osec_base" "$cluster" "$PROGRAM_BUFFER"
+            printf '# Wait for OtterSec to finish and confirm builds[].repository == https://github.com/%s and commit == %s\n' "$REPOSITORY" "$COMMIT_SHA"
+            echo '```'
+            echo ""
+            echo "If the hash or commit does not match, simulation fails, or you abort the upgrade, **do not execute**: close the unused program buffer (and IDL buffer, if created) owned by \`${MULTISIG_VAULT}\` through Squads to reclaim rent and re-run Deploy."
+            echo ""
+            echo "### 2. Import into Squads UI"
+            printf 'Open %s → **Developers → TX Builder** → **Import a base58 encoded transaction** (Vault 0), verify the decoded program/buffer addresses, simulate, then approve and execute:\n' "$squads_url"
+            echo ""
+            echo '```text'
+            printf '%s\n' "$SQUADS_TX"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report created buffers on failure
+        if: (failure() || cancelled()) && (steps.program_buffer.outputs.buffer != '' || steps.idl_buffer.outputs.buffer != '')
+        env:
+          PROGRAM_BUFFER: ${{ steps.program_buffer.outputs.buffer }}
+          IDL_BUFFER: ${{ steps.idl_buffer.outputs.buffer }}
+          MULTISIG_VAULT: ${{ vars.MULTISIG_VAULT }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Deployment Interrupted — Buffers Created"
+            echo ""
+            echo "The run stopped after writing one or more buffers. Close unused buffers (owned by \`${MULTISIG_VAULT}\`, or by the CI payer if authority transfer failed) to reclaim rent:"
+            if [[ -n "$PROGRAM_BUFFER" ]]; then
+              printf -- "- **Program Buffer:** \`%s\`\n" "$PROGRAM_BUFFER"
+            fi
+            if [[ -n "$IDL_BUFFER" ]]; then
+              printf -- "- **IDL Metadata Buffer:** \`%s\`\n" "$IDL_BUFFER"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

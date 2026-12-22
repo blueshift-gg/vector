@@ -9,6 +9,14 @@ on:
         description: The crate that Codama reads the IDL from
         type: string
         default: sdk
+      repository:
+        description: Repository to check out (owner/name); defaults to the caller's repository
+        type: string
+        default: ""
+      ref:
+        description: Git ref or commit SHA to check out; defaults to the caller's ref
+        type: string
+        default: ""
     outputs:
       program:
         description: The program's library name
@@ -16,6 +24,9 @@ on:
       sha256:
         description: SHA-256 hex digest of the built .so file
         value: ${{ jobs.build.outputs.sha256 }}
+      verify_hash:
+        description: Program hash reported by solana-verify
+        value: ${{ jobs.build.outputs.verify_hash }}
   workflow_dispatch:
     inputs:
       sdk:
@@ -34,9 +45,12 @@ jobs:
     outputs:
       program: ${{ steps.program.outputs.name }}
       sha256: ${{ steps.build.outputs.sha256 }}
+      verify_hash: ${{ steps.build.outputs.verify_hash }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
@@ -82,11 +96,14 @@ jobs:
           fi
           so="target/deploy/${PROGRAM}.so"
           sha256=$(sha256sum -- "$so" | awk '{print $1}')
-          exec_hash=$(solana-verify get-executable-hash "$so")
-          echo "sha256=${sha256}" >> "$GITHUB_OUTPUT"
+          verify_hash=$(solana-verify get-executable-hash "$so")
+          {
+            echo "sha256=${sha256}"
+            echo "verify_hash=${verify_hash}"
+          } >> "$GITHUB_OUTPUT"
           {
             printf -- "- \`%s.so\` file SHA-256: \`%s\`\n" "$PROGRAM" "$sha256"
-            printf -- "- \`%s.so\` executable hash (\`solana-verify\`): \`%s\`\n" "$PROGRAM" "$exec_hash"
+            printf -- "- \`%s.so\` verify hash (\`solana-verify\`): \`%s\`\n" "$PROGRAM" "$verify_hash"
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
