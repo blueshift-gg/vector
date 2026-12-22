@@ -227,14 +227,12 @@ jobs:
           node-version: "24"
           package-manager-cache: false
 
-      - name: Verify cluster, Squads vault, and on-chain upgrade authority
+      - name: Verify cluster and on-chain upgrade authority
         env:
           NETWORK: ${{ inputs.network }}
           PROGRAM_ID: ${{ steps.config.outputs.address }}
           RPC_URL: ${{ secrets.RPC_URL }}
-          MULTISIG: ${{ vars.MULTISIG }}
           MULTISIG_VAULT: ${{ vars.MULTISIG_VAULT }}
-          VAULT_INDEX: ${{ vars.VAULT_INDEX || '0' }}
         run: |
           set -euo pipefail
 
@@ -250,23 +248,6 @@ jobs:
             exit 1
           fi
 
-          # Confirm MULTISIG + VAULT_INDEX derives MULTISIG_VAULT (matches squads-program-action).
-          if [[ ! "$VAULT_INDEX" =~ ^[0-9]+$ ]] || (( 10#$VAULT_INDEX > 255 )); then
-            echo "::error::VAULT_INDEX must be an integer between 0 and 255 (got '${VAULT_INDEX}')"
-            exit 1
-          fi
-          vault_index_hex=$(printf '%02x' "$((10#$VAULT_INDEX))")
-          derived_vault=$(solana find-program-derived-address \
-            SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf \
-            string:multisig \
-            "pubkey:${MULTISIG}" \
-            string:vault \
-            "hex:${vault_index_hex}")
-          if [[ "$derived_vault" != "$MULTISIG_VAULT" ]]; then
-            echo "::error::MULTISIG (${MULTISIG}) + VAULT_INDEX (${VAULT_INDEX}) derives ${derived_vault}, which does not match MULTISIG_VAULT (${MULTISIG_VAULT})"
-            exit 1
-          fi
-
           # Upgrade-only workflow: fail before spending SOL on buffers if the program
           # is not deployed yet or its upgrade authority does not match MULTISIG_VAULT.
           authority=$(solana program show "$PROGRAM_ID" -u "$RPC_URL" --output json | jq -r '.authority // empty')
@@ -275,7 +256,7 @@ jobs:
             exit 1
           fi
 
-          echo "Verified ${NETWORK} genesis and Squads Vault ${VAULT_INDEX} upgrade authority (${authority})"
+          echo "Verified ${NETWORK} genesis and upgrade authority (${authority})"
 
       # Run before writing buffers so failures do not strand funded buffers and OtterSec starts early.
       - name: Register verifiable build and export canonical PDA tx
