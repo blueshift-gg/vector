@@ -351,7 +351,7 @@ jobs:
       - name: Verify staged program buffer and program capacity
         env:
           PROGRAM_NAME: ${{ needs.build.outputs.program }}
-          PROGRAM_EXEC_HASH: ${{ needs.build.outputs.exec_hash }}
+          VERIFY_HASH: ${{ needs.build.outputs.verify_hash }}
           PROGRAM_ID: ${{ steps.config.outputs.address }}
           PROGRAM_BUFFER: ${{ steps.program_buffer.outputs.buffer }}
           RPC_URL: ${{ secrets.RPC_URL }}
@@ -368,8 +368,8 @@ jobs:
           fi
 
           buffer_hash=$(solana-verify -u "$RPC_URL" get-buffer-hash "$PROGRAM_BUFFER")
-          if [[ "$buffer_hash" != "$PROGRAM_EXEC_HASH" ]]; then
-            echo "::error::On-chain buffer hash (${buffer_hash}) does not match expected executable hash (${PROGRAM_EXEC_HASH})"
+          if [[ "$buffer_hash" != "$VERIFY_HASH" ]]; then
+            echo "::error::On-chain buffer hash (${buffer_hash}) does not match expected solana-verify hash (${VERIFY_HASH})"
             exit 1
           fi
 
@@ -422,7 +422,7 @@ jobs:
           NETWORK: ${{ inputs.network }}
           PROGRAM_ID: ${{ steps.config.outputs.address }}
           PROGRAM_SHA256: ${{ needs.build.outputs.sha256 }}
-          PROGRAM_EXEC_HASH: ${{ needs.build.outputs.exec_hash }}
+          VERIFY_HASH: ${{ needs.build.outputs.verify_hash }}
           PROGRAM_BUFFER: ${{ steps.program_buffer.outputs.buffer }}
           IDL_BUFFER: ${{ inputs.upload_idl && steps.idl_buffer.outputs.buffer || '' }}
           MULTISIG: ${{ vars.MULTISIG }}
@@ -460,15 +460,15 @@ jobs:
               echo "- **IDL Metadata Buffer:** skipped (\`upload_idl=false\`)"
             fi
             printf -- "- **Squads Multisig:** \`%s\` (Vault %s: \`%s\`)\n" "$MULTISIG" "$VAULT_INDEX" "$MULTISIG_VAULT"
-            printf -- "- **Executable Hash (\`solana-verify\`):** \`%s\`\n" "$PROGRAM_EXEC_HASH"
+            printf -- "- **Verify Hash (\`solana-verify\`):** \`%s\`\n" "$VERIFY_HASH"
             printf -- "- **File SHA-256:** \`%s\`\n" "$PROGRAM_SHA256"
             printf -- "- **OtterSec Status:** %s/status/%s\n" "$osec_base" "$PROGRAM_ID"
             echo ""
             echo "### 1. Verify on-chain buffer before signing"
             echo '```sh'
             printf 'solana-verify -u %s get-buffer-hash %s\n' "$cluster" "$PROGRAM_BUFFER"
-            printf '# Expected: %s\n\n' "$PROGRAM_EXEC_HASH"
-            printf 'curl -sS %s/resolve-hash/%s | jq\n' "$osec_base" "$PROGRAM_EXEC_HASH"
+            printf '# Expected: %s\n\n' "$VERIFY_HASH"
+            printf 'curl -sS %s/resolve-hash/%s | jq\n' "$osec_base" "$VERIFY_HASH"
             echo '```'
             echo ""
             echo "### 2. Import into Squads UI"
