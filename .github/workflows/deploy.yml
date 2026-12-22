@@ -286,8 +286,8 @@ jobs:
           priority-fee: ${{ inputs.priority_fee }}
           write-timeout-minutes: "15"
 
-      # Upstream write-program-buffer can skip extend/authority-transfer on transient RPC errors;
-      # verify on-chain buffer authority, contents, and program capacity before proceeding.
+      # Upstream write-program-buffer sets exists=false on any `solana program show` RPC error,
+      # silently skipping `extend` and `set-buffer-authority` while exiting 0. Verify both + bytes.
       - name: Verify staged program buffer and program capacity
         env:
           PROGRAM_NAME: ${{ needs.build.outputs.program }}
@@ -307,7 +307,7 @@ jobs:
             exit 1
           fi
 
-          # Dump at confirmed commitment (avoids solana-verify's finalized-commitment lag and stdout retry noise).
+          # Dump and byte-compare directly (avoids solana-verify's stdout retry noise on RPC hiccups).
           dumped=$(mktemp)
           trap 'rm -f "$dumped"' EXIT
           solana program dump "$PROGRAM_BUFFER" "$dumped" -u "$RPC_URL" >/dev/null
