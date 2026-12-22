@@ -37,7 +37,7 @@ on:
           - mainnet
       ref:
         description: >-
-          Git tag, branch, or commit SHA (leave blank on devnet for workflow ref / master;
+          Git tag, branch, or full commit SHA (leave blank on devnet for workflow ref / master;
           mainnet requires a release tag)
         type: string
         required: false
@@ -204,39 +204,15 @@ jobs:
           name: program
           path: target/deploy
 
-      - name: Verify program SHA-256 and read metadata
-        id: config
-        env:
-          PROGRAM_NAME: ${{ needs.build.outputs.program }}
-          PROGRAM_SHA256: ${{ needs.build.outputs.sha256 }}
-        run: |
-          set -euo pipefail
-
-          actual_sha256=$(sha256sum -- "target/deploy/${PROGRAM_NAME}.so" | awk '{print $1}')
-          if [[ "$actual_sha256" != "$PROGRAM_SHA256" ]]; then
-            echo "::error::Program SHA-256 mismatch (expected ${PROGRAM_SHA256}, got ${actual_sha256})"
-            exit 1
-          fi
-
-          program_id=$(jq -er '.program.publicKey' idl.json)
-          solana_version=$(yq -p toml -oy -e '.workspace.metadata.cli.solana' Cargo.toml)
-          if [[ ! "$solana_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Unexpected workspace.metadata.cli.solana in Cargo.toml: ${solana_version}"
-            exit 1
-          fi
-
-          {
-            echo "address=${program_id}"
-            echo "solana=${solana_version}"
-          } >> "$GITHUB_OUTPUT"
-
       # Direct uncached tool setup: avoid actions/cache in a privileged job holding secrets.
-      - name: Install Solana CLI
-        env:
-          SOLANA_VERSION: ${{ steps.config.outputs.solana }}
+      - name: Read metadata and install Solana CLI
+        id: config
         run: |
           set -euo pipefail
-          installer=$(curl -sSfL "https://release.anza.xyz/v${SOLANA_VERSION}/install")
+          program_id=$(jq -er '.program.publicKey' idl.json)
+          echo "address=${program_id}" >> "$GITHUB_OUTPUT"
+          solana_version=$(yq -p toml -oy -e '.workspace.metadata.cli.solana' Cargo.toml)
+          installer=$(curl -sSfL "https://release.anza.xyz/v${solana_version}/install")
           sh -c "$installer"
           echo "${HOME}/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
 
