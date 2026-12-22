@@ -213,7 +213,9 @@ jobs:
           solana_version=$(yq -p toml -oy -e '.workspace.metadata.cli.solana' Cargo.toml)
           installer=$(curl -sSfL "https://release.anza.xyz/v${solana_version}/install")
           sh -c "$installer"
-          echo "${HOME}/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+          solana_bin="${HOME}/.local/share/solana/install/active_release/bin"
+          "${solana_bin}/solana-keygen" new -s --no-bip39-passphrase --force >/dev/null
+          echo "${solana_bin}" >> "$GITHUB_PATH"
 
       - name: Install solana-verify
         uses: taiki-e/install-action@e1c4cd42111751368541a7cb5db3522bd1f846a4 # v2.78.0
