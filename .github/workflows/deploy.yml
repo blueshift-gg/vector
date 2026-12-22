@@ -77,7 +77,6 @@ jobs:
       - name: Validate inputs and resolve commit SHA
         id: resolve
         env:
-          GH_TOKEN: ${{ github.token }}
           PROGRAM_REPO: ${{ inputs.program }}
           NETWORK: ${{ inputs.network }}
           INPUT_REF: ${{ inputs.ref }}
@@ -116,15 +115,18 @@ jobs:
               ref="master"
             fi
 
+            fetch_ref="$ref"
             if [[ "$NETWORK" == "mainnet" ]]; then
               if [[ ! "$ref" =~ $tag_pattern ]]; then
                 echo "::error::Mainnet deploys require a release tag matching ${tag_pattern} (got '${ref}')"
                 exit 1
               fi
-              commit_sha=$(gh api "repos/${repository}/commits/refs/tags/${ref}" --jq '.sha')
-            else
-              commit_sha=$(gh api "repos/${repository}/commits/${ref}" --jq '.sha')
+              fetch_ref="refs/tags/${ref}"
             fi
+
+            git init -q
+            git fetch -q --depth 1 --no-tags -- "https://github.com/${repository}.git" "$fetch_ref"
+            commit_sha=$(git rev-parse "FETCH_HEAD^{commit}")
             display_ref="$ref"
           fi
 
