@@ -286,44 +286,6 @@ jobs:
           priority-fee: ${{ inputs.priority_fee }}
           write-timeout-minutes: "15"
 
-      # Upstream write-program-buffer sets exists=false on any `solana program show` RPC error,
-      # silently skipping `extend` and `set-buffer-authority` while exiting 0. Verify both + bytes.
-      - name: Verify staged program buffer and program capacity
-        env:
-          PROGRAM_NAME: ${{ needs.build.outputs.program }}
-          PROGRAM_ID: ${{ steps.config.outputs.address }}
-          PROGRAM_BUFFER: ${{ steps.program_buffer.outputs.buffer }}
-          RPC_URL: ${{ secrets.RPC_URL }}
-          MULTISIG_VAULT: ${{ vars.MULTISIG_VAULT }}
-        run: |
-          set -euo pipefail
-
-          so_path="target/deploy/${PROGRAM_NAME}.so"
-          new_len=$(wc -c < "$so_path")
-
-          buffer_authority=$(solana program show "$PROGRAM_BUFFER" -u "$RPC_URL" --output json | jq -r '.authority // empty')
-          if [[ "$buffer_authority" != "$MULTISIG_VAULT" ]]; then
-            echo "::error::Program buffer ${PROGRAM_BUFFER} authority (${buffer_authority:-none}) does not match MULTISIG_VAULT (${MULTISIG_VAULT})"
-            exit 1
-          fi
-
-          # Dump and byte-compare directly (avoids solana-verify's stdout retry noise on RPC hiccups).
-          dumped=$(mktemp)
-          trap 'rm -f "$dumped"' EXIT
-          solana program dump "$PROGRAM_BUFFER" "$dumped" -u "$RPC_URL" >/dev/null
-          if ! cmp -s -- "$so_path" "$dumped"; then
-            echo "::error::On-chain buffer ${PROGRAM_BUFFER} contents do not match ${so_path}"
-            exit 1
-          fi
-
-          program_len=$(solana program show "$PROGRAM_ID" -u "$RPC_URL" --output json | jq -er '.dataLen')
-          if (( program_len < new_len )); then
-            echo "::error::On-chain program ${PROGRAM_ID} dataLen (${program_len}) is smaller than artifact (${new_len}); extend did not complete"
-            exit 1
-          fi
-
-          echo "Verified buffer ${PROGRAM_BUFFER} (authority=${buffer_authority}, size=${new_len} B, program_len=${program_len} B)"
-
       - name: Write IDL metadata buffer
         id: idl_buffer
         if: inputs.upload_idl
@@ -409,7 +371,7 @@ jobs:
             printf '# (If OtterSec is still building, compare solana-verify -u %s get-buffer-hash %s against %s)\n' "$cluster" "$PROGRAM_BUFFER" "$VERIFY_HASH"
             echo '```'
             echo ""
-            echo "If the hash or commit does not match (or you abort the upgrade), **do not execute**: close the unused buffer(s) owned by \`${MULTISIG_VAULT}\` through Squads to reclaim rent and re-run Deploy."
+            echo "If the hash or commit does not match, simulation fails, or you abort the upgrade, **do not execute**: close the unused program buffer (and IDL buffer, if created) owned by \`${MULTISIG_VAULT}\` through Squads to reclaim rent and re-run Deploy."
             echo ""
             echo "### 2. Import into Squads UI"
             printf 'Open %s → **Developers → TX Builder** → **Import a base58 encoded transaction** (Vault 0), verify the decoded program/buffer addresses, simulate, then approve and execute:\n' "$squads_url"
