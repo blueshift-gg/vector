@@ -9,6 +9,14 @@ on:
         description: The crate that Codama reads the IDL from
         type: string
         default: sdk
+      repository:
+        description: Repository to check out (owner/name); defaults to the caller's repository
+        type: string
+        default: ""
+      ref:
+        description: Git ref or commit SHA to check out; defaults to the caller's ref
+        type: string
+        default: ""
     outputs:
       program:
         description: The program's library name
@@ -16,6 +24,9 @@ on:
       sha256:
         description: SHA-256 hex digest of the built .so file
         value: ${{ jobs.build.outputs.sha256 }}
+      exec_hash:
+        description: Executable hash reported by solana-verify
+        value: ${{ jobs.build.outputs.exec_hash }}
   workflow_dispatch:
     inputs:
       sdk:
@@ -34,16 +45,19 @@ jobs:
     outputs:
       program: ${{ steps.program.outputs.name }}
       sha256: ${{ steps.build.outputs.sha256 }}
+      exec_hash: ${{ steps.build.outputs.exec_hash }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ${{ inputs.repository || github.repository }}
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: stable
           cache: false
           build-warnings: ""
-      - if: github.ref_type != 'tag'
+      - if: github.ref_type != 'tag' && inputs.ref == ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/codama-rs
@@ -83,7 +97,10 @@ jobs:
           so="target/deploy/${PROGRAM}.so"
           sha256=$(sha256sum -- "$so" | awk '{print $1}')
           exec_hash=$(solana-verify get-executable-hash "$so")
-          echo "sha256=${sha256}" >> "$GITHUB_OUTPUT"
+          {
+            echo "sha256=${sha256}"
+            echo "exec_hash=${exec_hash}"
+          } >> "$GITHUB_OUTPUT"
           {
             printf -- "- \`%s.so\` file SHA-256: \`%s\`\n" "$PROGRAM" "$sha256"
             printf -- "- \`%s.so\` executable hash (\`solana-verify\`): \`%s\`\n" "$PROGRAM" "$exec_hash"
