@@ -46,6 +46,13 @@ on:
         type: boolean
         required: false
         default: true
+      skip_remote_verify:
+        description: >-
+          Skip remote verification (signers must verify the buffer hash locally and run
+          solana-verify remote submit-job later)
+        type: boolean
+        required: false
+        default: false
       priority_fee:
         description: Compute unit price in microlamports
         type: string
@@ -261,21 +268,65 @@ jobs:
 
           echo "Verified ${NETWORK} genesis and upgrade authority (${authority})"
 
-      # Run before writing buffers so failures do not strand funded buffers and OtterSec starts early.
-      - name: Register verifiable build and export canonical PDA tx
-        id: verify
-        uses: solana-foundation/github-actions/actions/verify-build@07e912e406abe2f2f170e56123f5899ee6cb571a
-        with:
-          program-id: ${{ steps.config.outputs.address }}
-          program: ${{ needs.build.outputs.program }}
-          rpc-url: ${{ secrets.RPC_URL }}
-          keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
-          repo-url: https://github.com/${{ needs.resolve.outputs.repository }}
-          commit-hash: ${{ needs.resolve.outputs.commit_sha }}
-          network: ${{ inputs.network }}
-          use-squads: "true"
-          vault-address: ${{ vars.MULTISIG_VAULT }}
-          arch: "v3"
+      # Run before writing buffers so failures do not strand funded buffers and remote verification starts early.
+      - name: Queue remote verification
+        if: ${{ !inputs.skip_remote_verify }}
+        env:
+          PROGRAM_ID: ${{ steps.config.outputs.address }}
+          PROGRAM: ${{ needs.build.outputs.program }}
+          RPC_URL: ${{ secrets.RPC_URL }}
+          DEPLOYER_KEYPAIR: ${{ secrets.DEPLOYER_KEYPAIR }}
+          REPO_URL: https://github.com/${{ needs.resolve.outputs.repository }}
+          COMMIT_SHA: ${{ needs.resolve.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          keypair_file=$(mktemp)
+          trap 'rm -f "$keypair_file"' EXIT
+          chmod 600 "$keypair_file"
+          printf '%s\n' "$DEPLOYER_KEYPAIR" > "$keypair_file"
+
+          solana-verify verify-from-repo \
+            --program-id "$PROGRAM_ID" \
+            --url "$RPC_URL" \
+            --library-name "$PROGRAM" \
+            -k "$keypair_file" \
+            --skip-build \
+            --skip-prompt \
+            --commit-hash "$COMMIT_SHA" \
+            --arch v3 \
+            "$REPO_URL"
+
+          uploader=$(solana-keygen pubkey "$keypair_file")
+          solana-verify remote submit-job \
+            --program-id "$PROGRAM_ID" \
+            --uploader "$uploader" \
+            --url "$RPC_URL"
+
+      - name: Export canonical verify PDA tx
+        id: verify_pda
+        env:
+          PROGRAM_ID: ${{ steps.config.outputs.address }}
+          PROGRAM: ${{ needs.build.outputs.program }}
+          RPC_URL: ${{ secrets.RPC_URL }}
+          REPO_URL: https://github.com/${{ needs.resolve.outputs.repository }}
+          COMMIT_SHA: ${{ needs.resolve.outputs.commit_sha }}
+          MULTISIG_VAULT: ${{ vars.MULTISIG_VAULT }}
+        run: |
+          set -euo pipefail
+          pda_tx=$(solana-verify export-pda-tx \
+            "$REPO_URL" \
+            --program-id "$PROGRAM_ID" \
+            --uploader "$MULTISIG_VAULT" \
+            --commit-hash "$COMMIT_SHA" \
+            --url "$RPC_URL" \
+            --library-name "$PROGRAM" \
+            --arch v3 \
+            --encoding base58 | tee /dev/stderr | tail -n 1)
+          if [[ ! "$pda_tx" =~ ^[1-9A-HJ-NP-Za-km-z]+$ ]]; then
+            echo "::error::Invalid base58 verify PDA transaction: ${pda_tx}"
+            exit 1
+          fi
+          echo "pda_tx=${pda_tx}" >> "$GITHUB_OUTPUT"
 
       - name: Write program buffer
         id: program_buffer
@@ -313,7 +364,7 @@ jobs:
           metadata-buffer: ${{ steps.idl_buffer.outputs.buffer }}
           multisig: ${{ vars.MULTISIG }}
           keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
-          pda-tx: ${{ steps.verify.outputs.pda_tx }}
+          pda-tx: ${{ steps.verify_pda.outputs.pda_tx }}
           export: "true"
           export-encoding: "base58"
 
@@ -325,6 +376,7 @@ jobs:
           COMMIT_SHA: ${{ needs.resolve.outputs.commit_sha }}
           NETWORK: ${{ inputs.network }}
           PROGRAM_ID: ${{ steps.config.outputs.address }}
+          PROGRAM_LIB: ${{ needs.build.outputs.program }}
           PROGRAM_SHA256: ${{ needs.build.outputs.sha256 }}
           VERIFY_HASH: ${{ needs.build.outputs.verify_hash }}
           PROGRAM_BUFFER: ${{ steps.program_buffer.outputs.buffer }}
@@ -332,6 +384,7 @@ jobs:
           MULTISIG: ${{ vars.MULTISIG }}
           MULTISIG_VAULT: ${{ vars.MULTISIG_VAULT }}
           SQUADS_TX: ${{ steps.squads.outputs.tx }}
+          SKIP_REMOTE_VERIFY: ${{ inputs.skip_remote_verify }}
         run: |
           set -euo pipefail
 
@@ -342,11 +395,11 @@ jobs:
 
           if [[ "$NETWORK" == "mainnet" ]]; then
             cluster="mainnet-beta"
-            osec_base="https://verify.osec.io"
+            verify_api_base="https://verify.osec.io"
             squads_url="https://app.squads.so"
           else
             cluster="devnet"
-            osec_base="https://verify-devnet.osec.io"
+            verify_api_base="https://verify-devnet.osec.io"
             squads_url="https://devnet.squads.so"
           fi
 
@@ -365,13 +418,30 @@ jobs:
             printf -- "- **Squads Multisig:** \`%s\` (Vault 0: \`%s\`)\n" "$MULTISIG" "$MULTISIG_VAULT"
             printf -- "- **Verify Hash (\`solana-verify\`):** \`%s\`\n" "$VERIFY_HASH"
             printf -- "- **File SHA-256:** \`%s\`\n" "$PROGRAM_SHA256"
-            printf -- "- **OtterSec Status:** %s/status/%s\n" "$osec_base" "$PROGRAM_ID"
+            if [[ "$SKIP_REMOTE_VERIFY" == "true" ]]; then
+              echo "- **Remote Verification:** skipped (\`skip_remote_verify=true\`)"
+            else
+              printf -- "- **Verification Status:** %s/status/%s\n" "$verify_api_base" "$PROGRAM_ID"
+            fi
             echo ""
             echo "### 1. Verify on-chain buffer before signing"
-            echo '```sh'
-            printf "curl -sS \"%s/resolve-hash/\$(solana-verify -u %s get-buffer-hash %s)\" | jq\n" "$osec_base" "$cluster" "$PROGRAM_BUFFER"
-            printf '# Wait for OtterSec to finish and confirm builds[].repository == https://github.com/%s and commit == %s\n' "$REPOSITORY" "$COMMIT_SHA"
-            echo '```'
+            if [[ "$SKIP_REMOTE_VERIFY" == "true" ]]; then
+              echo "> [!WARNING]"
+              echo "> Remote verification was skipped. Build the pinned commit locally and compare its hash against the on-chain buffer before signing:"
+              echo ""
+              echo '```sh'
+              printf "git checkout %s\n" "$COMMIT_SHA"
+              printf "solana-verify build --arch v3 --library-name %s\n" "$PROGRAM_LIB"
+              printf "solana-verify get-executable-hash target/deploy/%s.so\n" "$PROGRAM_LIB"
+              printf "solana-verify -u %s get-buffer-hash %s\n" "$cluster" "$PROGRAM_BUFFER"
+              printf "# Confirm both hashes match %s\n" "$VERIFY_HASH"
+              echo '```'
+            else
+              echo '```sh'
+              printf "curl -sS \"%s/resolve-hash/\$(solana-verify -u %s get-buffer-hash %s)\" | jq\n" "$verify_api_base" "$cluster" "$PROGRAM_BUFFER"
+              printf '# Wait for the verification service to finish and confirm builds[].repository == https://github.com/%s and commit == %s\n' "$REPOSITORY" "$COMMIT_SHA"
+              echo '```'
+            fi
             echo ""
             echo "If the hash or commit does not match, simulation fails, or you abort the upgrade, **do not execute**: close the unused program buffer (and IDL buffer, if created) owned by \`${MULTISIG_VAULT}\` through Squads to reclaim rent and re-run Deploy."
             echo ""
@@ -381,6 +451,14 @@ jobs:
             echo '```text'
             printf '%s\n' "$SQUADS_TX"
             echo '```'
+            if [[ "$SKIP_REMOTE_VERIFY" == "true" ]]; then
+              echo ""
+              echo "### 3. Submit remote verification after execution"
+              echo "Once the verification service is available, submit a remote verification job (permissionless):"
+              echo '```sh'
+              printf "solana-verify remote submit-job --program-id %s --uploader %s -u %s\n" "$PROGRAM_ID" "$MULTISIG_VAULT" "$cluster"
+              echo '```'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report created buffers on failure
