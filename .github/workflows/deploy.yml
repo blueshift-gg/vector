@@ -340,17 +340,97 @@ jobs:
           priority-fee: ${{ inputs.priority_fee }}
           write-timeout-minutes: "15"
 
+      # If create-buffer fails mid-upload before the new buffer finalizes, resume via update-buffer instead of creating another buffer.
       - name: Write IDL metadata buffer
         id: idl_buffer
         if: inputs.upload_idl
-        uses: solana-foundation/github-actions/actions/write-metadata-buffer@07e912e406abe2f2f170e56123f5899ee6cb571a
-        with:
-          idl-path: idl.json
-          rpc-url: ${{ secrets.RPC_URL }}
-          keypair: ${{ secrets.DEPLOYER_KEYPAIR }}
-          buffer-authority: ${{ vars.MULTISIG_VAULT }}
-          program-id: ${{ steps.config.outputs.address }}
-          priority-fees: ${{ inputs.priority_fee }}
+        env:
+          PROGRAM_ID: ${{ steps.config.outputs.address }}
+          RPC_URL: ${{ secrets.RPC_URL }}
+          DEPLOYER_KEYPAIR: ${{ secrets.DEPLOYER_KEYPAIR }}
+          MULTISIG_VAULT: ${{ vars.MULTISIG_VAULT }}
+          PRIORITY_FEE: ${{ inputs.priority_fee }}
+        run: |
+          set -euo pipefail
+          keypair_file=$(mktemp)
+          fetched_idl=$(mktemp)
+          trap 'rm -f "$keypair_file" "$fetched_idl"' EXIT
+          chmod 600 "$keypair_file"
+          printf '%s\n' "$DEPLOYER_KEYPAIR" > "$keypair_file"
+
+          pm=(npx --yes @solana-program/program-metadata@0.11.0)
+          pm_args=(--keypair "$keypair_file" --rpc "$RPC_URL" --priority-fees "$PRIORITY_FEE")
+
+          rc=0
+          out=$(NO_COLOR=1 "${pm[@]}" create-buffer idl.json "${pm_args[@]}" 2>&1) || rc=$?
+          echo "$out"
+          buffer=$(awk '/buffer:/ { print $NF; exit }' <<<"$out")
+          [[ "$buffer" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "::error::Missing IDL buffer address"; exit 1; }
+
+          # Wait for the new buffer to finalize so update-buffer / set-buffer-authority simulations see it.
+          finalized=false
+          for ((i = 0; i < 30; i++)); do
+            if solana account "$buffer" -u "$RPC_URL" --commitment finalized >/dev/null 2>&1; then
+              finalized=true
+              break
+            fi
+            sleep 2
+          done
+          [[ "$finalized" == true ]] || { echo "::error::IDL buffer ${buffer} never finalized"; exit 1; }
+          echo "buffer=${buffer}" >> "$GITHUB_OUTPUT"
+
+          if [[ "$rc" -ne 0 ]] || grep -q '\[Error\]' <<<"$out"; then
+            for attempt in 1 2 3; do
+              upd_rc=0
+              upd=$(NO_COLOR=1 "${pm[@]}" update-buffer "$buffer" idl.json "${pm_args[@]}" 2>&1) || upd_rc=$?
+              echo "$upd"
+              if [[ "$upd_rc" -eq 0 ]] && ! grep -q '\[Error\]' <<<"$upd"; then break; fi
+              if [[ "$attempt" -eq 3 ]]; then exit 1; fi
+              sleep 3
+            done
+            sleep 3
+          fi
+
+          for attempt in 1 2 3; do
+            if NO_COLOR=1 "${pm[@]}" fetch-buffer "$buffer" --rpc "$RPC_URL" --output "$fetched_idl" \
+              && cmp -s "$fetched_idl" idl.json; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              echo "::error::Fetched IDL buffer ${buffer} did not match idl.json"
+              exit 1
+            fi
+            sleep 3
+          done
+
+          # Pre-fund canonical IDL PDA so Squads Vault 0 needs no SOL transfer.
+          pda=$(solana find-program-derived-address ProgM6JCCvbYkfKqJYHePx4xxSUSqJp7rh8Lyv7nk7S \
+            "pubkey:${PROGRAM_ID}" "hex:69646c00000000000000000000000000")
+          len=$(solana account "$buffer" -u "$RPC_URL" --commitment finalized --output json | jq -er '.account.space')
+          req=$(solana rent "$len" --lamports -u "$RPC_URL" | awk '{ for (i=1; i<=NF; i++) if ($i ~ /^[0-9]+$/) { print $i; exit } }')
+          for attempt in 1 2 3; do
+            if cur=$(solana balance "$pda" -u "$RPC_URL" --commitment confirmed --lamports | awk '{ print $1 }') \
+              && [[ "$cur" =~ ^[0-9]+$ ]]; then
+              if (( req <= cur )); then break; fi
+              sol=$(awk "BEGIN { printf \"%.9f\", ($req - $cur) / 1000000000 }")
+              if solana transfer "$pda" "$sol" --from "$keypair_file" --keypair "$keypair_file" \
+                --with-compute-unit-price "$PRIORITY_FEE" --url "$RPC_URL" --allow-unfunded-recipient; then
+                break
+              fi
+            fi
+            if [[ "$attempt" -eq 3 ]]; then exit 1; fi
+            sleep 3
+          done
+
+          for attempt in 1 2 3; do
+            auth_rc=0
+            auth=$(NO_COLOR=1 "${pm[@]}" set-buffer-authority "$buffer" --new-authority "$MULTISIG_VAULT" "${pm_args[@]}" 2>&1) || auth_rc=$?
+            echo "$auth"
+            if [[ "$auth_rc" -eq 0 ]] && ! grep -q '\[Error\]' <<<"$auth"; then break; fi
+            if [[ "$attempt" -eq 3 ]]; then exit 1; fi
+            sleep 3
+          done
+          sleep 3
 
       # export: true signs and submits nothing; keypair is passed only so reclaimed
       # program and IDL buffer rent spills back to the CI payer on execution.
