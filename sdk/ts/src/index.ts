@@ -64,4 +64,5 @@ export {
   type SignBytes,
   type StateUpdate,
 } from "./key.js";
+export { createTagInstruction, fetchTagged, tag } from "./tag.js";
 export { createV1Transaction, type V1Limits } from "./transaction.js";

@@ -17,11 +17,13 @@ import {
   VectorInstruction,
   cancel,
   createInitializeNonceInstruction,
+  createTagInstruction,
   createWithdrawInstruction,
   execute,
   fetchVectorAccount,
   prepare,
   signed,
+  tag,
   validUntil,
   vector,
   verifierKey,
@@ -441,3 +443,15 @@ function prepareVerifies(approval: Approval, feePayer: PublicKey, sign: () => Ui
   const prepared = prepare({ signers: [approval], feePayer, instructions: [], validUntil: NEVER_EXPIRES });
   return prepared.finish(prepared.messages.map(sign)).slice(0, 1);
 }
+
+test("a wallet's tag, and the instruction that lists an account under it, are fixtures/tags.json", () => {
+  const fixture = read("fixtures/tags.json");
+  const owner = new PublicKey(fixture.owner);
+  expect(tag(owner).toBase58()).toBe(fixture.tag);
+  const ix = createTagInstruction(owner, new PublicKey(fixture.vector));
+  expect({
+    programId: ix.programId.toBase58(),
+    keys: ix.keys.map(({ pubkey, isSigner, isWritable }) => ({ pubkey: pubkey.toBase58(), isSigner, isWritable })),
+    data: Buffer.from(ix.data).toString("hex"),
+  }).toEqual(fixture.instruction);
+});

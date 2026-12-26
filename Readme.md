@@ -129,6 +129,27 @@ const migrated = vector(mldsa44(publicKey), account.address);
 - **Don't close a migrated account that still owns anything.** Its address can be created again, with its first key.
 - **Keep the address.** It is no longer the one the new key derives, so name it: `vector(key, address)` / `Account::from_address(address, key)`.
 
+### Find your accounts again
+
+A wallet lists the accounts it creates under its own address. Any device, explorer or app then finds them all from that address alone, after any number of migrations:
+
+```ts
+import { createTagInstruction, fetchTagged } from "@blueshift-gg/vector";
+
+// Creating an account: one more instruction, signed by the wallet.
+const instructions = [...account.initialize(wallet), createTagInstruction(wallet, account.address)];
+
+// Anywhere, any time: the wallet's accounts, oldest first.
+const accounts = await fetchTagged(connection, wallet);
+```
+
+The tag instruction is a transfer of nothing from the wallet to itself that names its tag, `SHA256("vector:tag" || wallet)` as an address no account is at, then the account: 150 compute units. Every RPC indexes the addresses a transaction names, so `fetchTagged` asks for the tag's signatures and reads the account from each. Rust has the same, `fetch_tagged` behind the `rpc` feature.
+
+- **Once, at creation.** A migration keeps the address, so the account stays listed whatever key it holds, from whatever device.
+- **Only the wallet lists.** Anyone can name a wallet's tag; only an instruction the wallet signed counts. To list an account later, one it takes over, the wallet sends the instruction alone.
+- **Listing is public.** Anyone who knows the wallet finds its accounts, as anyone who sees the fee payer of their transactions already does. For accounts no one can link to a wallet, list them under an address used for nothing else.
+- **A closed account stays listed:** `fetchVectorAccount` reads what each holds now.
+
 ## Verifiers
 
 Each one lives in a repository of its own, with its program, its SDK and its tests. Vector itself is `vector6ET6FCE7SuVSX4sySruk7LmVKbgrHKfGZMeny`.
