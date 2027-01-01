@@ -145,8 +145,9 @@ Each one lives in a repository of its own, with its program, its SDK and its tes
 | [**Falcon-512**](https://github.com/blueshift-gg/vector-falcon512), post-quantum | 897 B | 666 B | 165–175K | `Fa1con512JSkR6QYzxz7Sm3GVs6ETLwoSyexMSrMcHMb` |
 | [**XMSS**](https://github.com/blueshift-gg/vector-xmss), post-quantum, 256 signatures per key | 41 B | 1,037 B | 38.3K | `xmssJw63Hfa9EfEjaWf4ukGsBp2XNRYoMeyxQb1HmFt` |
 | [**MAYO-2**](https://github.com/blueshift-gg/vector-mayo2), post-quantum, the smallest post-quantum signature here | 2,928 B | 239 B | 429K | `mayo2bhketWEHZRAEsRv6WuVfdqWMkkKxJNBbxLnvw1` |
+| [**SLH-DSA-SHA2-128s**](https://github.com/pq402/vector-slhdsa128s), post-quantum (FIPS 205), hash-based, signature uploaded first | 32 B | 7,856 B | 353K | `3pCHiuhQ91QZy1XT82Yr2qjRNp6rwkfsTWb9ojWtJ1dJ` |
 
-The compute units are one signer's `Verify` and `Advance`, measured in Mollusk on the verifiable builds. They vary a little with the key and the transaction, and Falcon-512's with each signature.
+The compute units are one signer's `Verify` and `Advance`, measured in Mollusk on the verifiable builds. They vary a little with the key and the transaction, and Falcon-512's with each signature. SLH-DSA's also vary with each signature, and were measured in LiteSVM.
 
 **Write your own:** one function, on the [`vector-interface`](crates/verifier/) crate, and a test harness that runs it against Vector. Copy [vector-ed25519](https://github.com/blueshift-gg/vector-ed25519).
 
